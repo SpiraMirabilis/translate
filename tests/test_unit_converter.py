@@ -623,3 +623,22 @@ def test_zhancha_converts_at_ten_minutes():
     assert convert_units(["After two zhancha, she stood."]) == [
         "After twenty minutes, she stood."]
     assert convert_units(["a two-zhancha walk"]) == ["a twenty-minute walk"]
+
+
+# ── Book 158 (2026-11-28): 一炷香, "the time an incense stick burns" ──
+# 30 minutes, the usual gloss. The model writes it joined and spaced; a
+# capitalised "Zhu Xiang" is a name, as with every other unit.
+
+def test_zhuxiang_converts_at_thirty_minutes():
+    assert convert_units(['"You have one zhuxiang. Interpret as much as you can."']) == [
+        '"You have thirty minutes. Interpret as much as you can."']
+    assert convert_units(["A round trip would take at least two zhuxiang."]) == [
+        "A round trip would take at least an hour."]
+    assert convert_units(["the call lasted more than a full zhu xiang."]) == [
+        "the call lasted more than a full thirty minutes."]
+    assert convert_units(["a three-zhuxiang hike"]) == ["a ninety-minute hike"]
+
+
+def test_capitalised_zhu_xiang_is_a_name():
+    for line in ("Zhu Xiang bowed.", "said Zhu Xiang.", "Zhu Xiang's sword"):
+        assert convert_units([line]) == [line]
