@@ -1,5 +1,7 @@
 """Behavior lock-in tests for unit_converter.py (pure regex/format paths;
 no cleaning model is invoked when cleaning_model=None)."""
+import pytest
+
 from unit_converter import (
     _format_number,
     _int_to_words,
@@ -642,3 +644,30 @@ def test_zhuxiang_converts_at_thirty_minutes():
 def test_capitalised_zhu_xiang_is_a_name():
     for line in ("Zhu Xiang bowed.", "said Zhu Xiang.", "Zhu Xiang's sword"):
         assert convert_units([line]) == [line]
+
+
+# ── Possessives (2026-11-28) ──
+# "half a zhuxiang's time" used to be skipped (straight apostrophe) or, with a
+# curly one, converted into "fifteen minutes’s time". A replacement now carries
+# the possessive in the right form; an annotation keeps it on the source word.
+
+@pytest.mark.parametrize("src, expected", [
+    ("She would take half a zhuxiang's time.", "She would take fifteen minutes' time."),
+    ("half a zhuxiang’s time", "fifteen minutes’ time"),
+    ("two shichen’s journey", "four hours’ journey"),
+    ("a zhongtou's walk", "an hour's walk"),
+    ("Half a shichen's time passed.", "An hour's time passed."),
+    ("two or three shichen's travel", "four or six hours' travel"),
+    ("two gongli's run", "two kilometers' run"),
+    ("ten li's distance", "ten li's (5 km) distance"),
+    ("ten li’s distance", "ten li’s (5 km) distance"),
+])
+def test_possessive_units(src, expected):
+    assert convert_units([src]) == [expected]
+    assert convert_units([expected]) == [expected]
+
+
+def test_possessive_keeps_names_and_closing_quotes():
+    for line in ("Li's house", "two Li's", "Zhang's sword", "a dan's worth of rice"):
+        assert convert_units([line]) == [line]
+    assert convert_units(["‘two ke’ she said"]) == ["‘thirty minutes’ she said"]

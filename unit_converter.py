@@ -459,10 +459,23 @@ def _build_pattern(unit_names: str) -> re.Pattern:
         r"(?:(?P<more>more|" + _adj_alt + r")[\s\-]+)?"  # optional filler ("two more/whole/full shichen")
         r"(?P<unit>" + unit_names + r")"    # unit name
         r"s?"                               # optional plural
+        # Possessive ("half a zhuxiang's time"), either apostrophe. Captured so
+        # the conversion can carry it onto its output (_convert_possessive).
+        r"(?P<poss>['’]s(?![\w'’]))?"
         r"(?!\s*\()"                        # negative lookahead: not already annotated
-        r"(?!['\w])",                       # not followed by word char or apostrophe
+        # Nor by a word char or apostrophe. A curly ’ is also a closing quote, so
+        # only ’ + letter is excluded — that one is a possessive this match gave
+        # back to the annotation check above ("ten li’s (5 km)").
+        r"(?!['\w]|’\w)",
         re.IGNORECASE
     )
+
+
+def _possessive(text: str, poss: str) -> str:
+    """'fifteen minutes' + "'s" -> "fifteen minutes'"; 'an hour' -> "an hour's".
+    The apostrophe is the one the source used."""
+    return text + poss[0] if text.endswith("s") else text + poss
+
 
 # Bare unit pattern: a time unit word with no quantity at all, used as a point
 # in time ("at the appointed shichen"). Only hour-based replace units qualify —
@@ -1023,6 +1036,21 @@ def _agree_indefinite_before(prefix: str, replacement: str) -> str:
     return prefix[:m.start()] + want + m.group(2)
 
 
+def _convert_possessive(match: re.Match, uset: _UnitSet) -> str:
+    """_convert_match, keeping a possessive the match ended in.
+
+    An annotation keeps the whole phrase, so it already reads "ten li's (5 km)";
+    a replacement is rebuilt from the count and drops the "'s", which goes back
+    on here: "half a zhuxiang's time" -> "fifteen minutes' time".
+    """
+    full = match.group(0)
+    result = _convert_match(match, uset)
+    poss = match.group("poss")
+    if not poss or result == full or result.startswith(full):
+        return result
+    return _possessive(result, poss)
+
+
 def _convert_match(match: re.Match, uset: _UnitSet) -> str:
     """Replace callback for unit matches (from the unit set's pattern)."""
     full = match.group(0)
@@ -1537,7 +1565,8 @@ def _strict_rejects(match: re.Match, uset: _UnitSet) -> bool:
     info = uset.lookup(gd["unit"])
     if info is None or not info.strict:
         return False
-    if match.end() != match.end("unit"):            # took the plural "s"
+    tail_end = match.start("poss") if match.group("poss") else match.end()
+    if tail_end != match.end("unit"):               # took the plural "s"
         return True
     if match.string[match.end():match.end() + 1] == "-":
         return True
@@ -1694,7 +1723,7 @@ def convert_units(lines: List[str], cleaning_model: Optional[str] = None,
             elif kind == "keq":
                 replacement = match.group("q") + "quarter hour"
             else:
-                replacement = _convert_match(match, uset)
+                replacement = _convert_possessive(match, uset)
                 if replacement != match.group(0):
                     prefix = _agree_indefinite_before(prefix, replacement)
             line = prefix + replacement + line[match.end():]
