@@ -77,6 +77,12 @@ PROTECTED_TERMS = {
     "乾門": "乾门",
     "乾门": "乾门",
     "丁乾": "丁乾",
+    # Book 169's 乾国, the Qian Kingdom, and its ruler 乾帝 / 乾皇 (twkan serves
+    # it traditional; t2s folded all three to 干).
+    "乾國": "乾国",
+    "乾国": "乾国",
+    "乾帝": "乾帝",
+    "乾皇": "乾皇",
     # 徵 is zhǐ, the fourth note of the pentatonic scale, not 征 "levy". OpenCC
     # knows 宫商角徵羽 and 變徵 but not the scale written with 、, nor book 106's
     # 徵音/徵神音 or the names 八徵日轮 and 血徵.
@@ -207,6 +213,32 @@ def _keep_bmp(before, after):
     )
 
 
+def _t2s(text):
+    """OpenCC t2s, run twice.
+
+    One pass is not a fixed point. The phrase dictionary can claim a character
+    for a reading the context does not have, and a matched phrase can shadow a
+    character that would otherwise convert: 臨時徵調 ("requisition") comes out
+    临时徵调, because 徵調 is in the dictionary as the music term 徵调 (the zhǐ
+    mode), and 數倍於單系 comes out 数倍於单系. A second pass over the
+    now-simplified neighbours fixes both (临时征调, 数倍于单系).
+
+    The second pass must never touch 乾. The first pass keeps 乾 only where
+    its phrase dictionary recognised the qián reading on the original text
+    (乾縣 → 乾县, Qian County), and that decision cannot be re-made on
+    simplified output — 乾县 reads as gān to a second pass and folds to 干县.
+    Measured on 47M characters of stored source (2026-11-26): the second pass
+    changed 16 於/徵 for the better, 168 乾 for the worse, and a handful of
+    rare glyphs to extension-plane forms, which ``_keep_bmp`` reverts.
+    """
+    conv = _get_converter()
+    once = conv.convert(text)
+    twice = conv.convert(once)
+    if twice == once or len(twice) != len(once):
+        return once
+    return "".join(a if a == "乾" else b for a, b in zip(once, twice))
+
+
 def _convert_one(text):
     table = []
     # The masking sentinels use PUA codepoints U+E000/U+E001. If the input
@@ -217,7 +249,7 @@ def _convert_one(text):
         text = text.replace("\ue000", "").replace("\ue001", "")
     # Shield the qián proper nouns before OpenCC sees them — t2s folds 乾 to 干.
     text = _mask_map(text, PROTECTED_TERMS, table)
-    text = _keep_bmp(text, _get_converter().convert(text))
+    text = _keep_bmp(text, _t2s(text))
     # Shield the zhù words (in their post-conversion form), then normalise the
     # remaining 著 to the simplified aspect particle 着.
     text = _mask(text, ZHU_MEDIAL, table)

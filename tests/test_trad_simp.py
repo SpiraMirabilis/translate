@@ -183,6 +183,9 @@ def test_no_sentinel_leakage():
     ("羽皇昊乾", "羽皇昊乾"),
     ("乾位進，從乾門進去", "乾位进，从乾门进去"),
     ("丁乾戊坎己巽門", "丁乾戊坎己巽门"),
+    # Book 169's Qian Kingdom and its emperor.
+    ("乾國的國都，乾帝陛下", "乾国的国都，乾帝陛下"),
+    ("乾皇震怒", "乾皇震怒"),
     # ...and 乾 "dry" in the same line still folds.
     ("乾轉界很乾淨", "乾转界很干净"),
     # 徵 = zhǐ, the pentatonic note.
@@ -200,6 +203,41 @@ def test_no_sentinel_leakage():
 def test_book106_terms(src, expected):
     assert convert_text(src) == expected
     assert convert_text(expected) == expected
+
+
+@pytest.mark.parametrize("src, expected", [
+    # One OpenCC pass leaves these: 徵調 is in its dictionary as the music term
+    # 徵调, and a matched neighbouring phrase shadows 於. Book 175 ch48, book 173
+    # ch13, book 135.
+    ("臨時徵調你們七人作戰", "临时征调你们七人作战"),
+    ("直接徵調一批", "直接征调一批"),
+    ("有數倍於單系星塵的魔力容量", "有数倍于单系星尘的魔力容量"),
+    ("側重於單打獨鬥", "侧重于单打独斗"),
+    # ...while the second pass never touches a 乾 the first pass kept
+    # (乾縣 has its own test below).
+    ("乾隆年間，扭轉乾坤", "乾隆年间，扭转乾坤"),
+    ("建的，乾清宮掛的那塊匾", "建的，乾清宫挂的那块匾"),
+    # ...and 乾 "dry" still folds on the first pass.
+    ("乾淨的乾糧", "干净的干粮"),
+    # The pentatonic scale is untouched. (A bare music-term 徵調 now folds to
+    # 征调 too: requisition is the reading in every stored chapter; the music
+    # terms books actually use are masked — 變徵, 徵音.)
+    ("宮商角徵羽", "宫商角徵羽"),
+    # The second pass would emit extension-plane glyphs here (𩽾𩾌); the BMP
+    # guard still applies to the combined result.
+    ("深海鮟鱇魚", "深海鮟鱇鱼"),
+])
+def test_second_pass(src, expected):
+    assert convert_text(src) == expected
+    assert convert_text(expected) == expected
+
+
+def test_second_pass_keeps_first_pass_qian():
+    # 乾縣 (Qian County): the first pass recognises qián on the traditional
+    # text and gives 乾县; a bare second pass would fold it to 干县. Forward
+    # only — OpenCC folds an already-simplified 乾县 on any single pass, and
+    # only PROTECTED_TERMS could change that.
+    assert convert_text("乾縣的乾陵") == "乾县的乾陵"
 
 
 @pytest.mark.parametrize("src, expected", [
