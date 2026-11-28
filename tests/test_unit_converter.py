@@ -611,3 +611,15 @@ def test_capitalised_unit_inside_a_name_is_never_converted():
 
 def test_all_caps_unit_is_shouting_not_a_name():
     assert convert_units(["THREE LI AWAY!"], use_jev=False) == ["THREE LI (1.5 km) AWAY!"]
+
+
+# ── Book 158 (2026-11-28): 盏茶, "a cup of tea's time" ──
+# Settled at 10 minutes, not 15: the usual gloss, and its fractions stay whole
+# ("half a zhancha" is five minutes, not seven and a half).
+
+def test_zhancha_converts_at_ten_minutes():
+    assert convert_units(["Within half a zhancha, the rebellion had been quelled."]) == [
+        "Within five minutes, the rebellion had been quelled."]
+    assert convert_units(["After two zhancha, she stood."]) == [
+        "After twenty minutes, she stood."]
+    assert convert_units(["a two-zhancha walk"]) == ["a twenty-minute walk"]

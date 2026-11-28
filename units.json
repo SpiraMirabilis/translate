@@ -29,6 +29,7 @@
     "shichen":     { "value": 2.0,    "unit": "hour", "type": "time",   "action": "replace",  "numeral": "english" },
     "zhongtou":    { "value": 1.0,    "unit": "hour", "type": "time",   "action": "replace",  "numeral": "english" },
     "ke":          { "value": 15.0,   "unit": "minute", "type": "time", "action": "replace",  "numeral": "english" },
+    "zhancha":     { "value": 10.0,   "unit": "minute", "type": "time", "action": "replace",  "numeral": "english" },
     "sexagenary cycle": { "value": 60.0, "unit": "year", "type": "time", "action": "replace", "numeral": "english" },
     "jiazi":       { "value": 60.0,   "unit": "year", "type": "time",   "action": "replace",  "numeral": "english" }
   },
