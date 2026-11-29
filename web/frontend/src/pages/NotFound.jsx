@@ -1,9 +1,10 @@
 import { Link } from 'react-router-dom'
+import { libraryHome } from '../lib/libraryHome'
 
 // Mirror of web/frontend/public/404.html (Apache ErrorDocument 404).
 // Keep in sync if the design changes.
 export default function NotFound({ publicLibrary = false }) {
-  const homeTo = publicLibrary ? '/library' : '/'
+  const homeTo = publicLibrary ? libraryHome() : '/'
   const homeLabel = publicLibrary ? 'Library' : 'Dashboard'
 
   return (

@@ -136,7 +136,7 @@ def collect_urls(db, base_url: str, include_chapters: bool = True) -> list[dict]
                 "lastmod": _newest(ch.get("translation_date"), ch.get("published_at")),
             })
 
-    return [{"loc": f"{base}/library", "lastmod": library_lastmod, **_LIBRARY_HINTS}] + entries
+    return [{"loc": f"{base}/", "lastmod": library_lastmod, **_LIBRARY_HINTS}] + entries
 
 
 # ----------------------------------------------------------------------

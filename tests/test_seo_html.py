@@ -132,8 +132,8 @@ class TestServedHtml:
         assert "Draft line." not in resp.text
 
     def test_library_route_links_the_book(self, pub_client, seo_book):
-        for path in ("/", "/library"):
-            resp = pub_client.get(path)
+        for path in ("/", "/library"):  # /library 301s to "/"
+            resp = pub_client.get(path, follow_redirects=True)
             assert resp.status_code == 200
             assert f'href="/library/book/{seo_book}"' in resp.text
 

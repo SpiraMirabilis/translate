@@ -20,6 +20,7 @@ import BookDetail from './pages/BookDetail'
 import Login from './pages/Login'
 import NotFound from './pages/NotFound'
 import { api } from './services/api'
+import { libraryHome, setPublicOnly } from './lib/libraryHome'
 
 // Admin pages are route-split: they (and their heavy deps) load on demand,
 // keeping the entry chunk lean for public readers.
@@ -186,7 +187,7 @@ function UnknownRoute() {
   const { authState } = useContext(AuthContext)
   const needsLogin = authState.auth_required && !authState.authenticated
   if (needsLogin && authState.public_library) {
-    return <Navigate to="/library" replace />
+    return <Navigate to={libraryHome()} replace />
   }
   return <NotFound publicLibrary={authState.public_library} />
 }
@@ -249,7 +250,7 @@ export default function App() {
 
   useEffect(() => {
     api.authStatus()
-      .then(setAuthState)
+      .then(state => { setPublicOnly(state?.public_only); setAuthState(state) })
       .catch(() => setAuthState({ auth_required: false, authenticated: true, public_library: true }))
   }, [])
 

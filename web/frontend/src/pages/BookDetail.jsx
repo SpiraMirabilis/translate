@@ -15,6 +15,7 @@ import ReportErrorModal from '../components/ReportErrorModal'
 import { loadIdentity } from '../components/CommentForm'
 import TagChips from '../components/TagChips'
 import ProtagonistBadge from '../components/ProtagonistBadge'
+import { libraryHome } from '../lib/libraryHome'
 
 // Sentinel chapter_number for book-level discussions. Translated novels
 // don't have a real "chapter 0" (prologues are conventionally Chapter 1
@@ -223,7 +224,7 @@ export default function BookDetail() {
       <div className={`min-h-screen ${theme.bg} ${theme.text} flex flex-col items-center justify-center gap-4`}>
         <BookText size={48} className="opacity-30" />
         <p className={`${t.subtitle} text-lg`}>Book not found</p>
-        <Link to="/library" className={`${t.link} text-sm`}>Back to Library</Link>
+        <Link to={libraryHome()} className={`${t.link} text-sm`}>Back to Library</Link>
       </div>
     )
   }
@@ -233,11 +234,11 @@ export default function BookDetail() {
       {/* Header */}
       <header className={`${t.headerBg} border-b ${t.headerBorder} shadow-sm transition-colors duration-300`}>
         <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
-          <Link to="/library" className={`flex items-center gap-1.5 text-sm ${t.link} transition-colors`}>
+          <Link to={libraryHome()} className={`flex items-center gap-1.5 text-sm ${t.link} transition-colors`}>
             <ArrowLeft size={16} />
             Library
           </Link>
-          <Link to="/library" className="flex items-center gap-2">
+          <Link to={libraryHome()} className="flex items-center gap-2">
             <BookOpen size={22} className="text-indigo-500" />
             <span className={`text-lg font-bold ${t.title} tracking-tight hidden sm:inline`}>{public_site_name}</span>
           </Link>
@@ -332,7 +333,7 @@ export default function BookDetail() {
                   tags={book.tags}
                   size="md"
                   theme={prefs.theme}
-                  onTagClick={(tag) => navigate(`/library?tag=${encodeURIComponent(tag)}`)}
+                  onTagClick={(tag) => navigate(libraryHome(`?tag=${encodeURIComponent(tag)}`))}
                 />
               </div>
             )}

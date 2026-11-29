@@ -26,6 +26,7 @@ import { useSite } from '../App'
 import {
   ArrowLeft, List, Settings2, ChevronLeft, ChevronRight, Loader2, Maximize, Minimize, Search, MessageCircle, Languages, Flag
 } from 'lucide-react'
+import { libraryHome } from '../lib/libraryHome'
 
 // How long a chapter must stay open (and visible) before it counts as read.
 // Short enough that skimming counts; long enough that tapping through to a
@@ -79,7 +80,7 @@ export default function Reader({ isPublic = false }) {
   // Detect if we're under the /library prefix so links stay consistent
   const libraryPrefix = location.pathname.startsWith('/library/')
   // List path for error/not-found recovery; title-bar back goes to book detail
-  const listPath = isPublic ? '/library' : '/books'
+  const listPath = isPublic ? libraryHome() : '/books'
   const backPath = isPublic ? `/library/book/${bookId}` : `/books/${bookId}`
   // Where chapter URLs live. The admin reader has its own route behind the
   // login gate — the public one only serves public books and published

@@ -40,6 +40,44 @@ from web.api import (health, public, recommendations_public, comments_public,
                      error_reports_public)
 
 # ------------------------------------------------------------------
+# HEAD support for pages
+# ------------------------------------------------------------------
+
+class HeadAsGetMiddleware:
+    """Answer HEAD on every non-API path the way its GET would, minus the body.
+
+    FastAPI's ``@app.get`` routes don't register HEAD (Starlette's plain
+    ``Route`` does, FastAPI's ``APIRoute`` doesn't), so every page, sitemap
+    and SPA route answered HEAD with a 405. Crawlers, sitemap validators and
+    uptime monitors probe with HEAD and read that as "the URL is broken".
+
+    The request runs as a GET and only the body is dropped, so the status
+    and headers (Content-Type, Content-Length, Cache-Control, canonical
+    redirects) are the GET's own. ``/api/`` and ``/ws`` are left out on
+    purpose: an ebook download logs a reader view and may start a
+    minutes-long build when no copy exists, and a probe must do neither.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (scope["type"] != "http" or scope["method"] != "HEAD"
+                or scope["path"].startswith(("/api/", "/ws"))):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_headers_only(message):
+            if message["type"] == "http.response.body":
+                # Keep more_body so the response still completes properly.
+                message = {"type": "http.response.body", "body": b"",
+                           "more_body": message.get("more_body", False)}
+            await send(message)
+
+        await self.app(dict(scope, method="GET"), receive, send_headers_only)
+
+
+# ------------------------------------------------------------------
 # Application setup
 # ------------------------------------------------------------------
 
@@ -200,6 +238,25 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     # (/feed, /feed/, /feed/rss-chapters…) is a permanent move: the old
     # WordPress site's feeds land here via www.boondollars.com, and a
     # subscriber (NovelUpdates included) should update the URL it holds.
+    #
+    # Fictioneer's archive-sort parameters (?post_type=fcn_story&orderby=…&
+    # ago=…) are leftovers too: before the novels.boondollars.com fallback
+    # learned QSD it forwarded them onto /library, and Google still recrawls
+    # dozens of those URLs. The Library ignores them, so each one was a 200
+    # duplicate of the Library. 301 them to the clean URL, keeping any of the
+    # Library's own parameters.
+    #
+    # The public reader's Library lives at "/" — its one canonical URL — and
+    # /library 301s there with its query intact, so old links and shared
+    # filter URLs (/library?tag=…) land on the same view. Two URLs serving
+    # one page, both naming /library as canonical while Google preferred the
+    # root, failed Search Console validation (2026-11). /library was only
+    # ever a prefix for the old single-process vhost whitelist. Book and
+    # chapter pages keep their /library/… URLs. The admin host keeps
+    # /library: its "/" is the dashboard.
+    _WP_LISTING_PARAMS = frozenset(("post_type", "orderby", "order", "ago"))
+    _library_home = "/" if public_only else "/library"
+
     class FeedRedirectMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):
             path = request.url.path
@@ -209,6 +266,16 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 feed = request.query_params.get("feed", "").lower()
                 if feed in ("rss", "rss2", "atom", "rdf"):
                     return RedirectResponse("/api/public/feed.rss", status_code=302)
+                if path in ("/", "/library", "/library/"):
+                    params = request.query_params
+                    legacy = bool(_WP_LISTING_PARAMS.intersection(params.keys()))
+                    moved = public_only and path != "/"
+                    if legacy or moved:
+                        from urllib.parse import urlencode
+                        kept = [(k, v) for k, v in params.multi_items()
+                                if k not in _WP_LISTING_PARAMS]
+                        target = _library_home + (f"?{urlencode(kept)}" if kept else "")
+                        return RedirectResponse(target, status_code=301)
             return await call_next(request)
 
     app.add_middleware(FeedRedirectMiddleware)
@@ -653,7 +720,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             page = seo_html.library_page(payload["books"], _site_name())
             base = sitemap_builder.resolve_base_url(config)
             html = _with_head_tags(_index_html_text,
-                                   [_canonical_tag(f"{base}/library")] if base else [])
+                                   [_canonical_tag(f"{base}/")] if base else [])
             html = seo_html.splice(html, page)
             html = html.replace("</body>", _inline_json("library-data", payload) + "</body>", 1)
             return HTMLResponse(_public_page(html))
@@ -679,17 +746,17 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 chapter = int(m.group("chapter")) if m.group("chapter") else None
                 return _index_for_book(m.group("kind"), int(m.group("book")), chapter)
             if _library_path_re.match(full_path) or (public_only and not full_path):
-                # The public root IS the library, served in place: a root
-                # that 302s to another path is a redirect on the site's
-                # most-linked URL, which Google treats as the weaker signal
-                # (and it costs every reader an extra round trip). The
-                # canonical tag still names /library, so the two paths
-                # don't compete for indexing.
+                # The public root IS the library, served in place, and is its
+                # canonical URL; on the public host /library never gets here
+                # (FeedRedirectMiddleware 301s it to "/").
                 return _index_for_library()
             if public_only and full_path and not _is_public_spa_path(full_path):
                 return _not_found()
             if public_only:
                 return HTMLResponse(_public_page(_index_html_text))
             return FileResponse(index_html)
+
+    # Outermost layer (added last): every middleware inside sees a GET.
+    app.add_middleware(HeadAsGetMiddleware)
 
     return app

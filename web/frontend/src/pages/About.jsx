@@ -4,6 +4,7 @@ import { ArrowLeft, BookOpen, Github, Mail, Sun, Moon, Sunset } from 'lucide-rea
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useSite } from '../App'
 import { LIBRARY_THEME } from '../components/library/theme'
+import { libraryHome } from '../lib/libraryHome'
 
 const REPO_URL = 'https://github.com/SpiraMirabilis/translate'
 
@@ -30,7 +31,7 @@ export default function About() {
     <div className={`min-h-screen ${theme.bg} ${theme.text} transition-colors duration-300`}>
       <header className={`${t.headerBg} border-b ${t.headerBorder} shadow-sm transition-colors duration-300`}>
         <div className="max-w-3xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
-          <Link to="/library" className={`inline-flex items-center gap-2 text-sm ${t.subtitle} hover:text-indigo-500 transition-colors`}>
+          <Link to={libraryHome()} className={`inline-flex items-center gap-2 text-sm ${t.subtitle} hover:text-indigo-500 transition-colors`}>
             <ArrowLeft size={16} /> Library
           </Link>
           <div className={`flex items-center gap-0.5 ${t.toggleBg} rounded-lg p-1 transition-colors duration-300`}>
@@ -97,7 +98,7 @@ export default function About() {
         <h2 className={h2}>Suggest a novel</h2>
         <p className={p}>
           Know a novel we should pick up? Use{' '}
-          <Link to="/library?modal=recommend" className="text-indigo-500 hover:underline">Recommend a Novel</Link>.
+          <Link to={libraryHome('?modal=recommend')} className="text-indigo-500 hover:underline">Recommend a Novel</Link>.
           We read every suggestion, though we can only take on a few.
         </p>
 

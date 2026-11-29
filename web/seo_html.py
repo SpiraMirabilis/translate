@@ -207,7 +207,7 @@ def book_page(book: dict, chapters: list, site_name: str) -> dict:
         f"<h1>{_text(book['title'])}</h1>"
         f'<h2>{"by " + _text(book["author"]) if book.get("author") else ""}'
         f'{" · " if book.get("author") else ""}{len(chapters)} chapters</h2>'
-        f'<nav><a href="/library">← Library</a></nav>'
+        f'<nav><a href="/">← Library</a></nav>'
         f"{aka_html}{desc_html}"
         f'<ol class="chapters">{items}</ol>'
         f"</article></div>"

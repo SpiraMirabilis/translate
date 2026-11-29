@@ -54,7 +54,8 @@ def seeded_book(db):
 class TestCollectUrls:
     def test_library_book_and_published_chapters(self, db, seeded_book):
         locs = [e["loc"] for e in sm.collect_urls(db, BASE)]
-        assert f"{BASE}/library" in locs
+        assert locs[0] == f"{BASE}/"          # the Library is the root
+        assert f"{BASE}/library" not in locs   # ...and /library 301s there
         assert f"{BASE}/library/book/{seeded_book}" in locs
         for n in (1, 2, 3):
             assert f"{BASE}/library/read/{seeded_book}/{n}" in locs
@@ -71,7 +72,7 @@ class TestCollectUrls:
 
     def test_trailing_slash_on_base_is_normalised(self, db, seeded_book):
         locs = [e["loc"] for e in sm.collect_urls(db, BASE + "/")]
-        assert f"{BASE}/library" in locs
+        assert f"{BASE}/" in locs and f"{BASE}//" not in locs
 
     def test_no_duplicate_locs(self, db, seeded_book):
         locs = [e["loc"] for e in sm.collect_urls(db, BASE)]
@@ -276,6 +277,19 @@ class TestPublicSitemapFile:
         assert public_client.get("/sitemap-1.xml").content == b"<urlset/>"
         assert public_client.get("/sitemap-9.xml").status_code == 404
 
+    def test_head_answers_like_get_without_a_body(self, sitemap_dir, public_client):
+        # Sitemap validators and uptime monitors probe with HEAD; a 405 reads
+        # to them as a broken sitemap.
+        sm.write_files([("sitemap.xml", b"<sitemapindex/>"), ("sitemap-1.xml", b"<urlset/>")],
+                       sitemap_dir)
+        for path in ("/sitemap.xml", "/sitemap-1.xml"):
+            resp = public_client.request("HEAD", path)
+            assert resp.status_code == 200, path
+            assert resp.content == b""
+            assert resp.headers["content-type"].startswith("application/xml")
+            assert int(resp.headers["content-length"]) > 0
+        assert public_client.request("HEAD", "/sitemap-9.xml").status_code == 404
+
     def test_no_path_traversal(self, sitemap_dir, public_client):
         resp = public_client.get("/sitemap-..%2F..%2Fetc%2Fpasswd.xml")
         assert resp.status_code == 404
@@ -322,13 +336,14 @@ class TestCanonicalTags:
         html = public_client.get(f"/read/{seeded_book}").text
         assert self._canonical(html) == f"{BASE}/library/book/{seeded_book}"
 
-    def test_library_route(self, public_client):
-        assert self._canonical(public_client.get("/library").text) == f"{BASE}/library"
+    def test_library_route_redirects_to_the_root(self, public_client):
+        resp = public_client.get("/library", follow_redirects=False)
+        assert resp.status_code == 301 and resp.headers["location"] == "/"
 
-    def test_root_canonicalises_to_the_library(self, public_client):
-        # The reader root serves the Library in place, so it needs the
-        # canonical tag or "/" and "/library" compete as two URLs for one page.
-        assert self._canonical(public_client.get("/").text) == f"{BASE}/library"
+    def test_root_is_the_library_canonical(self, public_client):
+        # The root IS the Library: it names itself, and /library 301s here,
+        # so the two never compete as two URLs for one page.
+        assert self._canonical(public_client.get("/").text) == f"{BASE}/"
 
     def test_rss_autodiscovery_still_spliced(self, public_client, seeded_book):
         html = public_client.get(f"/library/read/{seeded_book}/2").text

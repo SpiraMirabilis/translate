@@ -237,6 +237,18 @@ The reader's front page. One payload (`GET /api/public/books?sort=`) feeds every
 filtering and shelving are client-side in `web/frontend/src/lib/libraryFilter.js` (pure,
 unit-tested) and the parts live in `components/library/` (`BookCard`, `BookShelf`,
 `ContinueReadingCard`, `LibraryToolbar`, `theme.js` with the per-theme tokens).
+- ⚠️ **On the public host the Library's URL is `/`** (2026-11-29). `/library` (and
+  `/library/`) 301s to `/` with its query kept (`/library?tag=x` → `/?tag=x`); the
+  canonical tag and the sitemap name `/`. Before this, `/` and `/library` served one
+  page that both named `/library` canonical while Google preferred the root, and
+  Search Console validation failed. Book/chapter/about pages stay under `/library/…`.
+  The admin host keeps `/library` (its `/` is the dashboard). Frontend links go
+  through `lib/libraryHome.js` (`libraryHome('?tag=…')`, flag set from
+  `/api/auth/status.public_only`) — never hard-code `/library` for the landing page.
+  Fictioneer listing params (`post_type`, `order`, `orderby`, `ago` — leftovers
+  Google still recrawls from the WordPress era) 301 to the clean Library URL too
+  (`FeedRedirectMiddleware`). HEAD is answered like GET on every non-`/api/` path
+  (`HeadAsGetMiddleware`); `/api/` keeps 405 so a probe can't log a view or build an ebook.
 - **Default view is shelves**: Continue reading (from the `reader-progress` localStorage
   entry, both shapes), Recently updated (48 h), New this month (31 d), Editor's choice,
   then the full grid with the chosen sort. Any search/filter collapses to one result grid.
@@ -1186,7 +1198,8 @@ public book (~38k URLs, ~20s, 5 MB), so no crawler may trigger a build.
   `<link rel="canonical">` into the served index.html for both, pointing at the
   `/library` form, alongside the per-book RSS autodiscovery tag — React-injected
   tags are invisible to crawlers, which never run the JS. A chapterless
-  `/read/{id}` canonicalises to the book page.
+  `/read/{id}` canonicalises to the book page. The Library itself is listed and
+  canonicalised as the root `/` (see "Public Library page").
 
 ### API-call log retention (`prune_api_calls.py`, 60 days)
 `api_calls` holds the full prompt and response of every model call — the largest

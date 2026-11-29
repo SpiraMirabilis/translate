@@ -147,23 +147,45 @@ _dist = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 @pytest.mark.skipif(not os.path.isdir(_dist), reason="frontend dist not built")
 class TestSpaCatchAll:
     def test_library_serves_spa(self, pub_client):
-        resp = pub_client.get("/library")
+        resp = pub_client.get("/")
         assert resp.status_code == 200
         assert "<html" in resp.text.lower()
+
+    def test_library_path_moved_to_the_root(self, pub_client):
+        # "/" is the Library's one URL on the public host; /library links
+        # (and shared filter URLs) must keep landing on the same view.
+        cases = {"/library": "/", "/library/": "/",
+                 "/library?tag=xianxia&q=sword": "/?tag=xianxia&q=sword",
+                 "/library?modal=recommend": "/?modal=recommend"}
+        for src, dest in cases.items():
+            resp = pub_client.get(src, follow_redirects=False)
+            assert resp.status_code == 301, src
+            assert resp.headers["location"] == dest, src
+        # Book, chapter and about pages stay under /library/.
+        for path in ("/library/about", "/library/book/1"):
+            assert pub_client.get(path, follow_redirects=False).status_code != 301, path
 
     def test_reader_route_serves_spa(self, pub_client, public_book):
         resp = pub_client.get(f"/read/{public_book}/1")
         assert resp.status_code == 200
         assert "<html" in resp.text.lower()
 
+    def test_head_on_pages_matches_get(self, pub_client, public_book):
+        for path in ("/", "/library", f"/library/read/{public_book}/1", "/queue"):
+            got = pub_client.get(path)
+            head = pub_client.request("HEAD", path)
+            assert head.status_code == got.status_code, path
+            assert head.content == b"", path
+            for h in ("content-type", "location"):  # /library is a 301
+                assert head.headers.get(h) == got.headers.get(h), (path, h)
+
     def test_admin_spa_routes_404(self, pub_client):
         for path in ("/queue", "/books", "/entities", "/settings"):
             assert pub_client.get(path).status_code == 404, path
 
     def test_root_serves_the_library_without_redirecting(self, pub_client):
-        # "/" must answer with the page, not a hop to /library: a redirecting
-        # root is the weaker signal for crawlers and an extra round trip for
-        # every reader who types the bare domain.
+        # "/" must answer with the page itself: it is the Library's canonical
+        # URL, and a redirecting root is the weaker signal for crawlers.
         resp = pub_client.get("/", follow_redirects=False)
         assert resp.status_code == 200
         assert "<html" in resp.text.lower()
@@ -179,7 +201,7 @@ class TestSpaCatchAll:
     def test_library_shell_inlines_the_api_payload(self, pub_client, public_book):
         # The SPA seeds its book query from this, so it must be exactly the
         # API's payload for the default sort — no second request on first paint.
-        data = self._inline_library_data(pub_client.get("/library").text)
+        data = self._inline_library_data(pub_client.get("/").text)
         assert data is not None
         assert data["sort"] == "trending"
         api = pub_client.get("/api/public/books?sort=trending").json()
@@ -188,7 +210,7 @@ class TestSpaCatchAll:
 
     def test_inline_payload_cannot_close_its_script(self, pub_client, db):
         db.create_book("Evil </script><script>alert(1)</script> & <!-- Book", author="A")
-        html = pub_client.get("/library").text
+        html = pub_client.get("/").text
         assert "</script><script>alert(1)" not in html
         data = self._inline_library_data(html)
         assert any(b["title"].startswith("Evil </script>") for b in data["books"])
@@ -198,7 +220,7 @@ class TestSpaCatchAll:
 
         settings_store.update({"public_library": False})
         try:
-            html = pub_client.get("/library").text
+            html = pub_client.get("/").text
         finally:
             settings_store.update({"public_library": True})
         assert self._inline_library_data(html) is None
@@ -289,7 +311,7 @@ def test_with_gtm_needs_a_valid_configured_id(monkeypatch, value):
 
 @pytest.mark.skipif(not os.path.isdir(_dist), reason="frontend dist not built")
 def test_spa_routes_and_404_carry_gtm(pub_client, public_book, gtm_id):
-    for path in ("/", "/library", f"/library/book/{public_book}",
+    for path in ("/", "/library/about", f"/library/book/{public_book}",
                  f"/library/read/{public_book}/1", "/library/whatever", "/queue"):
         assert pub_client.get(path).text.count(gtm_id) == 2, path
 
@@ -440,6 +462,23 @@ def test_wordpress_feed_paths_redirect_to_the_feed(pub_client):
     assert pub_client.get("/feedback", follow_redirects=False).status_code != 301
 
 
+def test_fictioneer_listing_urls_redirect_to_the_clean_library(pub_client):
+    # Google still recrawls /library?post_type=fcn_story&orderby=…&ago=… from
+    # the WordPress era; each must 301 to the Library ("/"), keeping our own params.
+    cases = {
+        "/library?post_type=fcn_chapter&order=desc&orderby=date&ago=1%20week%20ago": "/",
+        "/library?order=asc&orderby=modified&post_type=any": "/",
+        "/?post_type=fcn_story&order=asc&orderby=title": "/",
+        "/library?orderby=date&tag=xianxia&q=sword": "/?tag=xianxia&q=sword",
+    }
+    for src, dest in cases.items():
+        resp = pub_client.get(src, follow_redirects=False)
+        assert resp.status_code == 301, src
+        assert resp.headers["location"] == dest, src
+    for clean in ("/?tag=xianxia", "/library/read/1/1?order=asc"):
+        assert pub_client.get(clean, follow_redirects=False).status_code != 301, clean
+
+
 def test_feed_items_carry_the_nu_title_as_a_category(pub_client, public_book, db):
     xml = pub_client.get("/api/public/feed.rss").text
     assert xml.count("<category>") == 1                      # our title only
@@ -472,3 +511,15 @@ def test_book_and_chapter_pages_carry_alternate_names(pub_client, public_book, d
     data = ld(chapter)
     assert data["@type"] == "Chapter" and data["isPartOf"]["alternateName"] == ["The NU Name", "原名"]
     assert "Also known as" not in chapter                  # hidden on chapter pages
+
+
+def test_head_is_not_run_on_the_api(pub_client, public_book, monkeypatch):
+    # An ebook download logs a view and may build the file; a HEAD probe
+    # must do neither, so /api/ keeps FastAPI's own 405.
+    from web.api import public as public_api
+
+    logged = []
+    monkeypatch.setattr(public_api, "_log_view", lambda *a: logged.append(a))
+    assert pub_client.request("HEAD", f"/api/public/books/{public_book}/epub").status_code == 405
+    assert pub_client.request("HEAD", "/api/public/books").status_code == 405
+    assert logged == []
