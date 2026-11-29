@@ -1219,7 +1219,8 @@ class TranslationEngine:
             nested = entities.pop(field, None)
             top = reply.get(field)
             if field in reply and not isinstance(top, field_type):
-                self.logger.warning(f"Ignoring malformed top-level '{field}'")
+                if top is not None:
+                    self.logger.warning(f"Ignoring malformed top-level '{field}'")
                 del reply[field]
                 top = None
 
@@ -1239,11 +1240,14 @@ class TranslationEngine:
                 self.logger.warning(f"Ignoring malformed glossary category {category!r}")
                 del entities[category]
                 continue
+            had_entries = bool(entries)
             for key, entry in list(entries.items()):
                 translation = entry.get("translation") if isinstance(entry, dict) else None
                 if not isinstance(translation, str) or not translation.strip():
                     self.logger.warning(f"Ignoring malformed glossary entry {category!r}/{key!r}")
                     del entries[key]
+            if had_entries and not entries:
+                del entities[category]
 
     def combine_json_chunks(self, chunk1_data, chunk2_data, current_chapter):
         """

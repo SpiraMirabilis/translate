@@ -1,6 +1,7 @@
 """The engine closes a provider stream it abandons, before retrying or letting a
 cancellation propagate. A CLI provider's stream owns a running process (codex,
 claude, agy); left open, it keeps running beside its replacement."""
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -197,3 +198,166 @@ def test_misplaced_footnotes_and_note_updates_do_not_break_glossary_processing()
     assert EntitiesRepo.find_new_entities(None, {}, reply["entities"]) == {
         "characters": {"林舟": {"translation": "Lin Zhou"}},
     }
+
+
+def test_normalize_reply_metadata_edge_cases():
+    eng = _engine(_Provider())
+
+    with pytest.raises(ValueError, match="JSON object"):
+        eng.normalize_reply_metadata(["not", "a", "dict"])
+
+    # Explicit JSON null for optional top-level fields is cleaned silently.
+    eng.logger.warning.reset_mock()
+    reply_nulls = {
+        "content": ["Line."],
+        "entities": None,
+        "note_updates": None,
+        "footnote_candidates": None,
+    }
+    eng.normalize_reply_metadata(reply_nulls)
+    assert reply_nulls == {"content": ["Line."], "entities": {}}
+    eng.logger.warning.assert_not_called()
+
+    # Malformed non-null top-level fields warn and are dropped (and nested valid
+    # ones still recover); non-dict entities resets to {}.
+    eng.logger.warning.reset_mock()
+    reply_bad_top = {
+        "entities": [],
+        "note_updates": ["bad"],
+        "footnote_candidates": {"not": "a list"},
+    }
+    eng.normalize_reply_metadata(reply_bad_top)
+    assert reply_bad_top == {"entities": {}}
+    assert eng.logger.warning.call_count == 3
+
+    # Top-level and nested footnote_candidates concatenate in top + nested order,
+    # malformed glossary entries are pruned, and emptied bogus categories are dropped
+    # while genuinely empty categories are kept.
+    f1 = {"term_zh": "刍狗", "term_en": "straw dogs"}
+    f2 = {"term_zh": "长河关", "term_en": "Long River Pass"}
+    reply_mixed = {
+        "entities": {
+            "characters": {
+                "林舟": {"translation": "Lin Zhou"},
+                "坏项1": "not a dict",
+                "坏项2": {"translation": "   "},
+                "坏项3": {"translation": 123},
+            },
+            "places": {},
+            "misplaced_block": {"foo": "bar"},
+            "footnote_candidates": [f2],
+        },
+        "footnote_candidates": [f1],
+    }
+    eng.normalize_reply_metadata(reply_mixed)
+    assert reply_mixed["footnote_candidates"] == [f1, f2]
+    assert reply_mixed["entities"] == {
+        "characters": {"林舟": {"translation": "Lin Zhou"}},
+        "places": {},
+    }
+
+
+class _JsonReplyProvider(_Provider):
+    """Returns a fixed JSON reply for both non-streaming and streaming calls."""
+
+    def __init__(self, payload):
+        super().__init__()
+        self._text = json.dumps(payload, ensure_ascii=False)
+
+    def chat_completion(self, **kwargs):
+        if kwargs.get("stream"):
+            return StreamingResponse(iter([SimpleNamespace(text=self._text, done=True)]))
+        return {"content": self._text}
+
+    def get_response_content(self, response):
+        return response["content"]
+
+    def validate_json_response(self, content):
+        return json.loads(content)
+
+
+def _wire_real_entity_helpers(eng, existing):
+    eng.config.entity_note_updates = True
+    eng.entity_manager.get_entities_snapshot.return_value = existing
+    eng.entity_manager.find_new_entities.side_effect = (
+        lambda old, new: EntitiesRepo.find_new_entities(None, old, new)
+    )
+    eng.entity_manager.combine_json_entities.side_effect = (
+        lambda old, new: EntitiesRepo.combine_json_entities(None, old, new)
+    )
+    eng._inline_footnote_section = lambda *a, **k: "FOOTNOTE CANDIDATES:"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_translate_chapter_recovers_misplaced_metadata(stream):
+    existing = {"characters": {"陈元": {"translation": "Chen Yuan", "note": "Outer disciple."}}}
+    payload = {
+        "title": "Chapter 5",
+        "chapter": 5,
+        "summary": "A clash.",
+        "content": ["Chen Yuan watched the straw dogs."],
+        "entities": {
+            "characters": {
+                "林舟": {"translation": "Lin Zhou"},
+                "坏项": "not a dict",
+            },
+            "places": [],
+            "note_updates": {
+                "陈元": {"note": "Inner disciple.", "reason": "promoted"},
+            },
+            "footnote_candidates": [
+                {
+                    "term_zh": "刍狗",
+                    "term_en": "straw dogs",
+                    "body": "From the Daodejing.",
+                    "sentence": "陈元看着刍狗。",
+                }
+            ],
+        },
+    }
+    eng = _engine(_JsonReplyProvider(payload))
+    _wire_real_entity_helpers(eng, existing)
+
+    res = eng.translate_chapter(["陈元看着刍狗。"], book_id=1, chapter_number=5, stream=stream)
+
+    assert res["end_object"]["content"] == ["Chen Yuan watched the straw dogs."]
+    assert set(res["totally_new_entities"]["characters"]) == {"林舟"}
+    assert [u["untranslated"] for u in res["note_updates"]] == ["陈元"]
+    assert res["note_updates"][0]["new_note"] == "Inner disciple."
+    assert [c["term_zh"] for c in res["footnote_candidates"]] == ["刍狗"]
+
+
+def test_extract_entities_recovers_misplaced_metadata():
+    existing = {"characters": {"陈元": {"translation": "Chen Yuan", "note": "Outer disciple."}}}
+    payload = {
+        "entities": {
+            "characters": {
+                "林舟": {"translation": "Lin Zhou"},
+                "坏项": {"translation": ""},
+            },
+            "places": [],
+            "note_updates": {
+                "陈元": {"note": "Inner disciple.", "reason": "promoted"},
+            },
+            "footnote_candidates": [
+                {
+                    "term_zh": "刍狗",
+                    "term_en": "straw dogs",
+                    "body": "From the Daodejing.",
+                    "sentence": "陈元看着刍狗。",
+                }
+            ],
+        },
+    }
+    eng = _engine(_JsonReplyProvider(payload))
+    _wire_real_entity_helpers(eng, existing)
+
+    new_entities, note_updates, footnotes = eng.extract_entities(
+        ["陈元看着刍狗。"], book_id=1, chapter_number=5, return_note_updates=True
+    )
+
+    assert set(new_entities["characters"]) == {"林舟"}
+    assert new_entities["characters"]["林舟"]["last_chapter"] == 5
+    assert [u["untranslated"] for u in note_updates] == ["陈元"]
+    assert note_updates[0]["new_note"] == "Inner disciple."
+    assert [c["term_zh"] for c in footnotes] == ["刍狗"]
