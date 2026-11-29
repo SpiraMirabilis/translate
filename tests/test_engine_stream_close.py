@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from db.entities_repo import EntitiesRepo
 from providers.base import OverloadedError, SessionLimitError, StreamingResponse
 from translation_engine import TranslationCancelled, TranslationEngine
 
@@ -171,3 +172,28 @@ def test_unparseable_account_limit_uses_long_pause():
     eng._interruptible_sleep = lambda seconds, should_cancel: waits.append(seconds)
     eng._sleep_for_session_limit(SessionLimitError("daily quota exceeded", kind="account"))
     assert waits == [30 * 60]
+
+
+def test_misplaced_footnotes_and_note_updates_do_not_break_glossary_processing():
+    eng = _engine(_Provider())
+    existing_update = {"note": "The confirmed rank", "reason": "Named in the chapter"}
+    footnote = {"term_zh": "長河關", "term_en": "Long River Pass"}
+    reply = {
+        "content": ["He struck."],
+        "entities": {
+            "characters": {"林舟": {"translation": "Lin Zhou"}},
+            "footnote_candidates": [footnote],
+            "note_updates": {"林舟": {"note": "Old rank"}, "葉寧": {"note": "New rank"}},
+            "places": [],
+        },
+        "note_updates": {"林舟": existing_update},
+    }
+
+    eng.normalize_reply_metadata(reply)
+
+    assert reply["content"] == ["He struck."]
+    assert reply["footnote_candidates"] == [footnote]
+    assert reply["note_updates"] == {"林舟": existing_update, "葉寧": {"note": "New rank"}}
+    assert EntitiesRepo.find_new_entities(None, {}, reply["entities"]) == {
+        "characters": {"林舟": {"translation": "Lin Zhou"}},
+    }
