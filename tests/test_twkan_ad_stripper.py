@@ -27,6 +27,10 @@ SCRIPTS = [pytest.param(lambda s: s, id="trad"), pytest.param(convert_text, id="
     ("「哦。𝟨𝟫𝕤𝕙𝕦𝕩.𝕔𝕠𝕞」", "「哦。」"),
     # uukanshu: literal backslash-n plus a full-width COM after the sentence
     ("炎炎八月。.\\nＣＯＭ", "炎炎八月。"),
+    # ixdzs.tw (book 177): the site name glued onto the end of a sentence…
+    ("可她萬沒想到，這還不是最離譜的。新筆趣閣", "可她萬沒想到，這還不是最離譜的。"),
+    # …or between a sentence and its closing quote
+    ("「大師兄好強啊！」新筆趣閣", "「大師兄好強啊！」"),
 ])
 def test_inline_markers_are_cut_and_the_sentence_kept(script, ad, cleaned):
     assert strip(["前一行。", script(ad), "後一行。"]) == ["前一行。", script(cleaned), "後一行。"]
@@ -49,6 +53,7 @@ def test_ad_lines_are_deleted(script, ad):
     "這章的內容還沒有結束。",
     "他打開網頁，輸入了一個.com結尾的網址。",
     "這本繁體小說很好看。",
+    "他在筆趣閣看過這本書。",   # the bare site name without 新 is left alone
 ])
 def test_real_text_is_left_alone(script, line):
     lines = ["前一行。", script(line)]

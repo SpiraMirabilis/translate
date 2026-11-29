@@ -29,8 +29,9 @@ same canonical form before matching. Patterns are confusable-aware globs
 
 Both defaults ship as *editable per-book settings*: the whole-line list defaults
 to ``twkan`` plus twkan's page-break notice and novels.com.tw's watermark line,
-and the substring list to ``69shux.com`` (also with twkan's trailing ``閱讀``)
-plus uukanshu's ``.\\nＣＯＭ`` remnant; CJK patterns come in both scripts.
+and the substring list to ``69shux.com`` (also with twkan's trailing ``閱讀``),
+uukanshu's ``.\\nＣＯＭ`` remnant and ixdzs's ``新笔趣阁``; CJK patterns come in
+both scripts.
 Users add site-specific markers to either list (one glob per line, ``#`` for
 comments) through the Modules settings dialog; clearing a list disables that
 strategy. When a book has no stored settings, the schema defaults apply; a book
@@ -78,6 +79,9 @@ _DEFAULT_SUBSTRING_PATTERNS = "\n".join([
     "69shux.com阅读",
     "# uukanshu: a literal backslash-n, then a lookalike COM (…。.\\nＣＯＭ)",
     ".\\ncom",
+    "# ixdzs.tw: the site name glued onto a sentence (…最离谱的。新笔趣阁)",
+    "新筆趣閣",
+    "新笔趣阁",
 ])
 
 
@@ -271,7 +275,8 @@ class TwkanModule(TranslationModule):
                   "place, keeping the rest of the line — use for markers spliced "
                   "into real sentences. Lines starting with # are comments. "
                   "Clear to disable. Defaults: 69shux.com (with twkan's "
-                  "trailing 閱讀), uukanshu's .\\nCOM remnant.")},
+                  "trailing 閱讀), uukanshu's .\\nCOM remnant, ixdzs's "
+                  "新笔趣阁.")},
     ]
 
     def _matchers(self, ctx):
