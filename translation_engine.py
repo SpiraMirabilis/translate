@@ -1204,6 +1204,47 @@ class TranslationEngine:
             self.logger.info(f"footnote_candidates: {len(kept)} candidate(s) collected")
         return kept
 
+    def normalize_reply_metadata(self, reply):
+        """Recover misplaced optional fields before processing the glossary."""
+        if not isinstance(reply, dict):
+            raise ValueError("Translation reply must be a JSON object")
+
+        entities = reply.get("entities")
+        if not isinstance(entities, dict):
+            if entities is not None:
+                self.logger.warning("Ignoring 'entities' because it is not a JSON object")
+            entities = reply["entities"] = {}
+
+        for field, field_type in (("note_updates", dict), ("footnote_candidates", list)):
+            nested = entities.pop(field, None)
+            top = reply.get(field)
+            if field in reply and not isinstance(top, field_type):
+                self.logger.warning(f"Ignoring malformed top-level '{field}'")
+                del reply[field]
+                top = None
+
+            if isinstance(nested, field_type):
+                self.logger.warning(f"Recovered '{field}' from inside 'entities'")
+                if not top:
+                    reply[field] = nested
+                elif field == "note_updates":
+                    reply[field] = {**nested, **top}
+                else:
+                    reply[field] = top + nested
+            elif nested is not None:
+                self.logger.warning(f"Ignoring malformed '{field}' inside 'entities'")
+
+        for category, entries in list(entities.items()):
+            if not isinstance(entries, dict):
+                self.logger.warning(f"Ignoring malformed glossary category {category!r}")
+                del entities[category]
+                continue
+            for key, entry in list(entries.items()):
+                translation = entry.get("translation") if isinstance(entry, dict) else None
+                if not isinstance(translation, str) or not translation.strip():
+                    self.logger.warning(f"Ignoring malformed glossary entry {category!r}/{key!r}")
+                    del entries[key]
+
     def combine_json_chunks(self, chunk1_data, chunk2_data, current_chapter):
         """
         Combine two JSON-like chapter data chunks into one by merging their
@@ -1590,7 +1631,8 @@ class TranslationEngine:
                     continue
                 raise
 
-        raw_entities = (parsed or {}).get("entities", {}) or {}
+        self.normalize_reply_metadata(parsed)
+        raw_entities = parsed["entities"]
         # Filter to only newly-seen entities (same logic translate_chapter uses on each chunk)
         new_entities = self.entity_manager.find_new_entities(old_entities, raw_entities)
 
@@ -2138,6 +2180,7 @@ class TranslationEngine:
                     f"Chunk {chunk_index}/{len(split_text)}: retries exhausted "
                     f"without a valid translation response.")
 
+            self.normalize_reply_metadata(parsed_chunk)
             self.logger.info(f"Translation of chunk {chunk_index} complete.")
             self.logger.debug(f"API call completed for chunk {chunk_index}")
 
