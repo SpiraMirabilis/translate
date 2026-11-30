@@ -175,21 +175,43 @@ def split_prose_and_defs(lines):
     return lines[:prose_end], defs
 
 
+_STRIP_MARKER_RE = re.compile(r'(`+)[\s\S]*?\1|\[(\d+)\](?!\()')
+
+
 def strip_footnotes(lines):
     """Return clean prose: the trailing definition block removed AND the inline
     "[n]" markers stripped from the remaining prose lines.
 
     Only markers whose number has a definition in the trailing block are
     stripped — a bracketed numeric with no matching definition (danmaku counts
-    like "[666]", citations) is prose and survives."""
+    like "[666]", citations), markers inside inline/fenced code, and markdown
+    links like `[1](url)` survive verbatim."""
     prose, defs = split_prose_and_defs(lines)
     if not defs:
         return list(prose)
     nums = set(defs)
-    return [
-        MARKER_RE.sub(lambda m: "" if int(m.group(1)) in nums else m.group(0), line)
-        for line in prose
-    ]
+
+    def _sub(m):
+        if m.group(1) is not None:
+            return m.group(0)
+        return "" if int(m.group(2)) in nums else m.group(0)
+
+    out = []
+    fence = None
+    for line in prose:
+        stripped = line.lstrip()
+        if fence is None:
+            fm = re.match(r'^(`{3,}|~{3,})', stripped)
+            if fm:
+                fence = fm.group(1)[0] * len(fm.group(1))
+                out.append(line)
+            else:
+                out.append(_STRIP_MARKER_RE.sub(_sub, line))
+        else:
+            out.append(line)
+            if stripped.startswith(fence) and stripped.strip(fence[0]).strip() == "":
+                fence = None
+    return out
 
 
 def find_occurrence(prose_lines, anchor, occurrence):
@@ -235,7 +257,7 @@ def occurrence_at(prose_lines, anchor, line_idx, col_end):
             if li == line_idx and marker_position(line, idx, idx + len(anchor)) == col_end:
                 return count
             start = idx + len(anchor)
-    return count or 1
+    return 1
 
 
 def render_footnotes(lines, rows):

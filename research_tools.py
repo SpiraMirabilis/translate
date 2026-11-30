@@ -76,7 +76,12 @@ def _mcp_reachable(url):
                       and data.get("research_scope_version") == RESEARCH_SCOPE_VERSION)
         if not ok:
             ok = incompatibility
-    except (HTTPError, ValueError, TypeError, AttributeError):
+    except HTTPError as e:
+        # 5xx (service restarting/overloaded) is temporarily unreachable, not
+        # a version incompatibility that should fail translation.
+        if e.code < 500:
+            ok = incompatibility
+    except (ValueError, TypeError, AttributeError):
         ok = incompatibility
     except OSError:
         pass

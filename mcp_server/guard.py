@@ -35,6 +35,13 @@ def book_job(status: dict, book_id: int) -> Optional[dict]:
     return job
 
 
+def book_pending(status: dict, book_id: int) -> bool:
+    """Whether this book has a start queued in the admin start queue."""
+    if book_id in (status.get("pending_book_ids") or ()):
+        return True
+    return any(p.get("book_id") == book_id for p in (status.get("pending") or ()))
+
+
 def _processing_rows(db, book_id: int) -> int:
     """Queue rows claimed for this book — catches CLI `translator.py --resume`
     runs, which the admin server's job registry never sees."""
@@ -67,6 +74,12 @@ def ensure_book_idle(app: AppContext, book_id: int, force: bool = False) -> None
             "entity changes, then t9_resume_translation. Prose and footnote edits are not "
             "blocked.")
 
+    if book_pending(status, book_id):
+        raise BookBusyError(
+            f"Book {book_id} has a queued translation start waiting for a slot. "
+            "Call t9_pause_translation first to drop the waiting start, apply the "
+            "entity changes, then t9_resume_translation.")
+
     n = _processing_rows(app.ensure_db(), book_id)
     if n:
         raise BookBusyError(
@@ -88,7 +101,8 @@ RESUME_KEYS = ("translation_model", "advice_model", "cleaning_model", "no_review
 
 def pause_book(admin, book_id: int, *, wait: bool = True, timeout_seconds: float = 900,
                poll_seconds: float = 10, sleep: Callable[[float], None] = time.sleep,
-               progress: Optional[Callable[[float, str], None]] = None) -> dict:
+               progress: Optional[Callable[[float, str], None]] = None,
+               db=None) -> dict:
     """Stop auto-process for one book and (optionally) wait for it to drain.
 
     stop-auto lets the in-flight chapter finish — it never cancels one, so no
@@ -96,16 +110,44 @@ def pause_book(admin, book_id: int, *, wait: bool = True, timeout_seconds: float
     """
     status = admin.status()
     job = book_job(status, book_id)
-    if job is None:
+    pending = book_pending(status, book_id)
+    if job is None and not pending:
+        if db is not None:
+            n = _processing_rows(db, book_id)
+            if n:
+                return {
+                    "book_id": book_id,
+                    "already_idle": False,
+                    "stopped": False,
+                    "external_processing": True,
+                    "message": (
+                        f"Book {book_id} has {n} queue row(s) claimed as 'processing' "
+                        "outside the admin server (likely a CLI `translator.py --resume` "
+                        "run or stale claim). Stop that run before editing entities."
+                    ),
+                }
         return {"book_id": book_id, "already_idle": True, "stopped": True}
+
+    if job is None and pending:
+        admin.stop_auto(book_id)
+        return {
+            "book_id": book_id,
+            "already_idle": False,
+            "stopped": True,
+            "stop_auto_sent": True,
+            "dropped_pending": True,
+            "message": "Dropped waiting translation start from the start queue.",
+        }
 
     before = job_snapshot(job)
     result = {"book_id": book_id, "already_idle": False, "before": before,
               "run_options": before.get("run_options")}
 
-    if job.get("auto_process"):
+    if job.get("auto_process") or pending:
         admin.stop_auto(book_id)
         result["stop_auto_sent"] = True
+        if pending:
+            result["dropped_pending"] = True
     else:
         result["stop_auto_sent"] = False
         result["note"] = ("Single-chapter run (not auto-processing): nothing to stop, "
@@ -116,14 +158,25 @@ def pause_book(admin, book_id: int, *, wait: bool = True, timeout_seconds: float
         result["message"] = "Stop requested; the in-flight chapter is still running."
         return _with_resume_hint(result)
 
+    started = time.monotonic()
     waited = 0.0
     last = job
     while True:
-        if waited >= timeout_seconds:
-            result.update(stopped=False, timed_out=True, waited_seconds=round(waited),
+        st = last.get("status") or ""
+        if st.startswith("awaiting_"):
+            elapsed = max(waited, time.monotonic() - started)
+            result.update(stopped=False, needs_human=True, waited_seconds=round(elapsed),
+                          last_status=st, last_chapter=last.get("chapter_number"),
+                          message=(f"The run is parked on '{st}' — a decision is needed in "
+                                   "the admin GUI before the chapter can finish. Auto-process "
+                                   "is already stopped, so it will not start another chapter."))
+            return _with_resume_hint(result)
+        elapsed = max(waited, time.monotonic() - started)
+        if elapsed >= timeout_seconds:
+            result.update(stopped=False, timed_out=True, waited_seconds=round(elapsed),
                           last_status=last.get("status"),
                           last_chapter=last.get("chapter_number"),
-                          message=f"Still running after {round(waited)}s; call again to keep waiting.")
+                          message=f"Still running after {round(elapsed)}s; call again to keep waiting.")
             return _with_resume_hint(result)
         sleep(poll_seconds)
         waited += poll_seconds
@@ -132,17 +185,12 @@ def pause_book(admin, book_id: int, *, wait: bool = True, timeout_seconds: float
             break
         last = current
         st = current.get("status") or ""
+        elapsed = max(waited, time.monotonic() - started)
         if progress:
-            progress(waited, f"book {book_id}: {st}, chapter {current.get('chapter_number')}")
-        if st.startswith("awaiting_"):
-            result.update(stopped=False, needs_human=True, waited_seconds=round(waited),
-                          last_status=st, last_chapter=current.get("chapter_number"),
-                          message=(f"The run is parked on '{st}' — a decision is needed in "
-                                   "the admin GUI before the chapter can finish. Auto-process "
-                                   "is already stopped, so it will not start another chapter."))
-            return _with_resume_hint(result)
+            progress(elapsed, f"book {book_id}: {st}, chapter {current.get('chapter_number')}")
 
-    result.update(stopped=True, waited_seconds=round(waited),
+    elapsed = max(waited, time.monotonic() - started)
+    result.update(stopped=True, waited_seconds=round(elapsed),
                   last_chapter=last.get("chapter_number"))
     return _with_resume_hint(result)
 

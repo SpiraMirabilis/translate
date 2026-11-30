@@ -156,7 +156,7 @@ class OpenAIProvider(ModelProvider):
         else:
             # Convert to dict format for consistency
             #print(f"API Finish reason: {response.choices[0].finish_reason}, Usage: {response.usage}")
-            raw_content = response.choices[0].message.content
+            raw_content = response.choices[0].message.content or ""
             # Strip markdown fences from JSON responses — some backends
             # ignore response_format (or had it dropped above) and wrap
             # JSON in ```json ... ``` blocks.

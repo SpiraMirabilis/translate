@@ -52,6 +52,12 @@ def verify_scope(current, db):
             raise ToolError("Research chapter scope could not be verified")
 
 
+def _scope_arg_chapter(value, *, allow_zero: bool = False):
+    if allow_zero and not isinstance(value, bool) and str(value) == "0":
+        return 0
+    return scope_number(value)
+
+
 def check_call(current, name, arguments, db):
     if current is None:
         return
@@ -68,7 +74,7 @@ def check_call(current, name, arguments, db):
         value = (arguments or {}).get(key)
         if value is not None:
             try:
-                number = scope_number(value)
+                number = _scope_arg_chapter(value, allow_zero=(key in ("chapter", "as_of_chapter")))
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
             if number > current.chapter:

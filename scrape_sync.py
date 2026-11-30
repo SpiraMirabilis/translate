@@ -1091,7 +1091,14 @@ class ScrapeEngine:
             return
         if task["kind"] == "toc":
             if status == "done":
-                self.on_toc(task, sc.result(job["id"]))
+                try:
+                    toc_result = sc.result(job["id"])
+                except (urllib.error.URLError, OSError):
+                    return  # transient network error; retry next tick
+                except ScraperError as e:
+                    self._fail(task, f"could not read TOC result: {e}", retryable=True, drop_job=True)
+                    return
+                self.on_toc(task, toc_result)
             elif status == "cancelled" or task["status"] == "cancelling":
                 self.db.update_scrape_task(task["id"], status="cancelled", finished_at=self._now())
             else:
@@ -1101,9 +1108,14 @@ class ScrapeEngine:
         result = {}
         try:
             result = sc.result(job["id"]) or {}
-        except (ScraperError, urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError) as e:
             if status == "done":
-                return  # result not readable yet; poll again next tick
+                return  # transient network error; poll again next tick
+            self._log("warning", f"task {task['id']}: no partial result: {e}")
+        except ScraperError as e:
+            if status == "done":
+                self._fail(task, f"could not read scraper result: {e}", retryable=True, drop_job=True)
+                return
             self._log("warning", f"task {task['id']}: no partial result: {e}")
         report = self.ingest(task, result) if result.get("chapters") else None
 
@@ -1303,7 +1315,8 @@ class ScrapeEngine:
         last_url = report.get("last_url")
         cur_idx = cursor_index(state, toc_chs)
         if last_url and cur_idx is not None:
-            new_idx = toc_index(toc_chs, last_url)
+            candidates = [i for i in toc_indices(toc_chs, last_url) if i >= cur_idx]
+            new_idx = candidates[0] if candidates else toc_index(toc_chs, last_url)
             if (new_idx is not None and new_idx > cur_idx) or \
                     (new_idx is None and task.get("reason") == "catchup"):
                 fields["cursor_url"] = last_url
@@ -1407,9 +1420,15 @@ class ScrapeEngine:
     def on_chapters_done(self, task, job, report):
         book_id = task["book_id"]
         opts = task.get("options") or {}
-        chain_added = (opts.get("chain_added") or 0) + len((report or {}).get("added") or [])
+        prior_added = len((task.get("result_summary") or {}).get("added") or [])
+        this_added = len((report or {}).get("added") or [])
+        chain_added = (opts.get("chain_added") or 0) + prior_added + this_added
         self.db.update_scrape_task(task["id"], status="done", finished_at=self._now(),
                                    result_summary=report)
+        if (report or {}).get("rejected"):
+            # verify_cursor / reject_backwards_batch already held the book and
+            # recorded last_error — do not wipe last_error or request autostart.
+            return
         self.db.update_book_scrape(book_id, consecutive_failures=0, last_error=None)
 
         state = self.db.get_book_scrape(book_id, include_toc=True)
@@ -1418,8 +1437,15 @@ class ScrapeEngine:
         remaining = []
         last_url = (report or {}).get("last_url")
         if stop == "maxChapters" and last_url:
-            start = toc_index(toc_chs, last_url)
-            end = toc_index(toc_chs, task.get("to_url")) if task.get("to_url") else len(toc_chs) - 1
+            from_idxs = toc_indices(toc_chs, task.get("from_url"))
+            floor_idx = min(from_idxs) if from_idxs else 0
+            start_cands = [i for i in toc_indices(toc_chs, last_url) if i >= floor_idx]
+            start = start_cands[0] if start_cands else toc_index(toc_chs, last_url)
+            if task.get("to_url"):
+                end_cands = toc_indices(toc_chs, task.get("to_url"))
+                end = max(end_cands) if end_cands else None
+            else:
+                end = len(toc_chs) - 1
             if start is not None and end is not None and end > start:
                 remaining = toc_chs[start + 1:end + 1]
         if remaining:

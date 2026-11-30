@@ -945,13 +945,18 @@ def apply_inline_candidates(db, book_id, chapter_number, chapter_id, incoming=()
         if not fn or fn.get("status") != "orphaned" or fn.get("chapter_id") != chapter_id:
             continue
         term = ((fresh.get(first_mention_key(r)) or {}).get("term_en") or "").strip()
-        if not term or term.lower() in anchors:
+        other_anchors = {
+            (f.get("anchor") or "").strip().lower()
+            for f in footnotes if f["id"] != fn["id"]
+        }
+        if not term or term.lower() in other_anchors:
             continue
         loc = locate_anchor(prose, term, langs)
         if loc is None:
             continue
         if db.update_footnote(fn["id"], anchor=term, occurrence=loc[2]):
             db.update_footnote_candidate(r["id"], term_en=term)
+            fn["anchor"] = term
             anchors.add(term.lower())
             out["reanchored"].append(dict(r, term_en=term))
             changed = True
@@ -981,21 +986,28 @@ def apply_inline_candidates(db, book_id, chapter_number, chapter_id, incoming=()
         if reason:
             out["unplaced"].append((r, reason))
             continue
-        # Two candidates sharing one English term would upsert one footnote.
-        anchors.add(r["term_en"].strip().lower())
         placeable.append((loc, r))
+    # Sort into reading order BEFORE deduplicating anchors/enforcing budget so
+    # an earlier-in-chapter candidate isn't blocked by a later duplicate that
+    # would then be dropped by the cap.
     placeable.sort(key=lambda p: (p[0][0], p[0][1], p[1]["id"]))
-    for i, (loc, r) in enumerate(placeable):
-        if i >= budget:
+    placed_count = 0
+    for loc, r in placeable:
+        term = r["term_en"].strip()
+        if term.lower() in anchors:
+            out["unplaced"].append((r, "term already footnoted in this book"))
+            continue
+        if placed_count >= budget:
             out["unplaced"].append((r, f"over the per-chapter cap of {cap}"))
             continue
-        term = r["term_en"].strip()
         fid = db.add_footnote(book_id, chapter_id, term, r["body"].strip(),
                               source_term=(r.get("term_zh") or "").strip() or None,
                               occurrence=loc[2])
         if fid is None:
             out["unplaced"].append((r, "footnote write failed"))
             continue
+        anchors.add(term.lower())
+        placed_count += 1
         db.update_footnote_candidate(r["id"], status="applied", footnote_id=fid)
         out["placed"].append(dict(r, status="applied", footnote_id=fid))
         changed = True
@@ -1162,7 +1174,7 @@ def scan_single_chapter(db, config, book, chapter_number, model_spec=None,
     if prev is not None and not force and prev["content_hash"] == content_hash:
         return None
 
-    entities_by_cat = db.reload_entities(book_id)
+    entities_by_cat = db.get_entities_snapshot(book_id)
     glossary = entity_glossary(db, entities_by_cat, lines, chapter_number)
     if registry is None:
         registry = covered_registry_for_book(db, book_id)

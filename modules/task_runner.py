@@ -73,22 +73,12 @@ class ModuleTaskRunner:
         exception from ``fn`` is caught, logged, and recorded on the finished
         task info (the thread never propagates).
         """
-        with self._lock:
-            info = self._active.get(book_id)
-            if info is None or info.get("state") != "pending":
-                raise RuntimeError(
-                    f"start() without a pending claim for book {book_id}")
-            if label:
-                info["label"] = label
-            info["state"] = "running"
-            info["started_at"] = datetime.datetime.now().isoformat()
-
         def run():
             error = None
             try:
                 fn()
-            except Exception as e:  # noqa: BLE001 - must never kill the thread
-                error = str(e)
+            except BaseException as e:  # noqa: BLE001 - record failure before exit
+                error = str(e) or type(e).__name__
                 if logger:
                     logger.error(
                         f"Module task for book {book_id} failed: {e}")
@@ -103,11 +93,32 @@ class ModuleTaskRunner:
                         "finished_at": datetime.datetime.now().isoformat(),
                     }
 
-        t = threading.Thread(
-            target=run, name=f"module-task-book-{book_id}", daemon=False)
         with self._lock:
+            info = self._active.get(book_id)
+            if info is None or info.get("state") != "pending":
+                raise RuntimeError(
+                    f"start() without a pending claim for book {book_id}")
+            if label:
+                info["label"] = label
+            info["state"] = "running"
+            info["started_at"] = datetime.datetime.now().isoformat()
+            t = threading.Thread(
+                target=run, name=f"module-task-book-{book_id}", daemon=False)
             self._threads[book_id] = t
-        t.start()
+
+        try:
+            t.start()
+        except BaseException as e:
+            with self._lock:
+                done = self._active.pop(book_id, info)
+                self._threads.pop(book_id, None)
+                self._last[book_id] = {
+                    **done,
+                    "state": "error",
+                    "error": str(e),
+                    "finished_at": datetime.datetime.now().isoformat(),
+                }
+            raise
 
     # -- inspection ----------------------------------------------------------
 

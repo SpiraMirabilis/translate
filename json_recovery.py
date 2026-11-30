@@ -64,7 +64,8 @@ def classify(text: str) -> str:
     """
     depth = 0
     in_str = esc = False
-    for ch in strip_fences(text):
+    stripped = strip_fences(text)
+    for ch in stripped:
         if in_str:
             if esc:
                 esc = False
@@ -78,7 +79,13 @@ def classify(text: str) -> str:
         elif ch in '{[':
             depth += 1
         elif ch in '}]':
-            depth -= 1
+            depth = max(0, depth - 1)
+    # A stray unescaped quote inside a complete response flips `in_str` so the
+    # closing `}` is scanned inside the string. If the text cleanly ends with
+    # `}` and has an odd quote count (stray quote), treat it as COMPLETE so
+    # try_repair can inspect and losslessly repair it.
+    if in_str and stripped.endswith('}') and depth <= 1:
+        return COMPLETE
     return TRUNCATED if (depth > 0 or in_str) else COMPLETE
 
 
@@ -143,7 +150,7 @@ def try_repair(text: str, required_list_key: str = "content") -> Tuple[Optional[
 _KEY = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 _RESIDUE = re.compile(r'[\s\[\]{},:"]+')          # a "line" made only of JSON punctuation
 _KEY_FRAGMENT = re.compile(r'"[a-z_]+"\s*:')       # a `"key":` swallowed into prose
-_SEPARATOR = re.compile(r'"\s*,\s*"')              # between two array items
+_SEPARATOR = re.compile(r'(?<!\\)(?:\\\\)*"\s*,\s*"')  # between two array items (ignores escaped \")
 
 
 def _expected_items(raw: str, key: str) -> Optional[int]:

@@ -9,7 +9,7 @@ from pydantic import Field
 
 from ..deps import AdminHTTPError, app
 from ..formatting import json_out
-from ..guard import book_job, job_snapshot, pause_book
+from ..guard import book_job, book_pending, job_snapshot, pause_book
 from ._common import report, tool
 from .books import book_progress
 
@@ -31,8 +31,10 @@ def register(mcp) -> None:
                "max_concurrent": status.get("max_concurrent"), "jobs": jobs}
         if book_id is not None:
             job = book_job(status, book_id)
+            pending = book_pending(status, book_id)
             out["book"] = {"id": book_id, "translating": job is not None,
-                           "entity_writes_safe": job is None,
+                           "pending_start": pending,
+                           "entity_writes_safe": job is None and not pending,
                            **book_progress(app().ensure_db(), book_id)}
         return json_out(out)
 
@@ -51,6 +53,7 @@ def register(mcp) -> None:
         needs_human=true if the run parks on a GUI decision (entity review, JSON
         fix, chapter conflict). Other books keep translating."""
         admin = app().admin
+        db_ref = app().ensure_db()
         loop_token = anyio.lowlevel.current_token()
 
         def progress(waited, message):
@@ -59,7 +62,7 @@ def register(mcp) -> None:
 
         result = await anyio.to_thread.run_sync(
             lambda: pause_book(admin, book_id, wait=wait, timeout_seconds=timeout_seconds,
-                               poll_seconds=poll_seconds, progress=progress))
+                               poll_seconds=poll_seconds, progress=progress, db=db_ref))
         return json_out(result)
 
     @tool(mcp, "t9_resume_translation", "Resume a book's translation", read_only=False,

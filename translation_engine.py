@@ -188,7 +188,7 @@ class TranslationEngine:
             except Exception as e:
                 if isinstance(e, ClassifiedProviderError):
                     raise
-                if looks_session_limited(str(e)):
+                if looks_session_limited(str(e), strict=False):
                     self._sleep_for_session_limit(e, progress_callback, should_cancel=should_cancel)
                     continue
                 if looks_overloaded(str(e), strict=False):
@@ -1041,6 +1041,11 @@ class TranslationEngine:
                 continue
 
             category, data = by_key[key]
+            # Never let one book's translation rewrite a global (book_id IS NULL) entity.
+            if book_id is not None and "book_id" in data and data["book_id"] is None:
+                self.logger.warning(
+                    f"note_updates: '{key}' is a global entity — dropped to protect other books")
+                continue
 
             # ── the gender half ──────────────────────────────────────────────
             new_gender = None
@@ -1267,7 +1272,7 @@ class TranslationEngine:
         chunk2_data.setdefault("content", [])
         chunk1_data["content"].extend(chunk2_data["content"])
         
-        chunk1_data["summary"] = f"{chunk1_data.get('summary', '')} {chunk2_data.get('summary', '')}".strip()
+        chunk1_data["summary"] = f"{chunk1_data.get('summary') or ''} {chunk2_data.get('summary') or ''}".strip()
         
         # Process each entity category
         for category, entities in chunk2_data.get("entities", {}).items():
@@ -1330,8 +1335,14 @@ class TranslationEngine:
                         # was silently dropped on the way to the database.
                         chunk1_data["entities"][category][key]["note"] = data["note"]
                 else:
-                    # Update existing entity's last_chapter field
-                    chunk1_data["entities"][category][key]["last_chapter"] = current_chapter
+                    # Update existing entity's last_chapter field and fill any
+                    # newly volunteered note/gender that chunk 1 lacked.
+                    existing_ent = chunk1_data["entities"][category][key]
+                    existing_ent["last_chapter"] = current_chapter
+                    if data.get("gender") and not existing_ent.get("gender"):
+                        existing_ent["gender"] = data["gender"]
+                    if data.get("note") and not existing_ent.get("note"):
+                        existing_ent["note"] = data["note"]
 
         # Merge the note-update channel across chunks; a later chunk saw more of
         # the chapter, so it wins on a key both chunks touched.
@@ -1342,9 +1353,8 @@ class TranslationEngine:
 
         # Footnote candidates concatenate rather than merge: they are per
         # occurrence, not per key, and each chunk only ever saw its own slice of
-        # the chapter. Duplicates are collapsed later, once the whole chapter's
-        # list is in hand.
-        if chunk2_data.get("footnote_candidates"):
+        # the chapter. Preserve [] vs None so a chunk-2 empty scan still counts.
+        if chunk2_data.get("footnote_candidates") is not None:
             chunk1_data["footnote_candidates"] = (
                 list(chunk1_data.get("footnote_candidates") or [])
                 + list(chunk2_data["footnote_candidates"]))
@@ -1500,13 +1510,13 @@ class TranslationEngine:
         """
         session_id = str(uuid.uuid4())
 
+        # Strip common scraping artifacts before checking emptiness
+        if chapter_text and chapter_text[-1].strip() == '(本章完)':
+            chapter_text = chapter_text[:-1]
+
         if not chapter_text:
             self.logger.warning("extract_entities: empty chapter_text")
-            return {}
-
-        # Strip common scraping artifacts (matches translate_chapter's behavior)
-        if chapter_text[-1].strip() == '(本章完)':
-            chapter_text = chapter_text[:-1]
+            return ({}, [], None) if return_note_updates else {}
 
         book_prompt_template = None
         source_language = 'zh'
@@ -1837,11 +1847,13 @@ class TranslationEngine:
 
                 MAX_STREAM_RETRIES = 2
                 parsed_chunk = None
+                attempt = 0
+                max_attempt = MAX_STREAM_RETRIES
 
-                for attempt in range(MAX_STREAM_RETRIES + 1):
+                while attempt <= max_attempt:
                     self._check_cancel(should_cancel)
                     if attempt > 0:
-                        print(f"🔄 Retrying chunk {chunk_index} (attempt {attempt + 1}/{MAX_STREAM_RETRIES + 1})...")
+                        print(f"🔄 Retrying chunk {chunk_index} (attempt {attempt + 1}/{max_attempt + 1})...")
 
                     # A genuine connection error consumes a retry from the
                     # MAX_STREAM_RETRIES budget. A 529 "Overloaded" does not:
@@ -1876,7 +1888,7 @@ class TranslationEngine:
                                 temperature=1,
                                 top_p=1,
                                 response_format=self._entity_response_format(
-                                    None, book_categories, gendered_categories,
+                                    _mode, book_categories, gendered_categories,
                                     note_updates=(not pass2_only) and getattr(self.config, 'entity_note_updates', True),
                                     footnote_candidates=bool(footnote_section)),
                                 stream=True,
@@ -1947,7 +1959,7 @@ class TranslationEngine:
                             overloaded = e
                         except Exception as e:
                             classified = isinstance(e, ClassifiedProviderError)
-                            if not classified and looks_session_limited(str(e)):
+                            if not classified and looks_session_limited(str(e), strict=False):
                                 session_limited = e
                             elif not classified and looks_overloaded(str(e), strict=False):
                                 overloaded = e
@@ -1962,7 +1974,7 @@ class TranslationEngine:
                                     duration_ms=int((time.time() - call_start_time) * 1000),
                                     success=0, attempt=attempt,
                                 )
-                                if attempt < MAX_STREAM_RETRIES:
+                                if attempt < max_attempt:
                                     connection_failed = True
                                     break
                                 raise
@@ -1990,12 +2002,13 @@ class TranslationEngine:
                         break  # streamed without an overload / session limit
 
                     if connection_failed:
+                        attempt += 1
                         continue  # consume one retry from the outer budget
 
                     print("")
                     token_count = len(response_text) // 4
                     total_output_tokens += token_count
-                    self.logger.info(f"Chunk {chunk_index}/{len(split_text)} attempt {attempt + 1} - Input chars: {len(chunk_str)}, Output tokens (est): {token_count}, Ratio: {token_count / len(chunk_str):.2f}")
+                    self.logger.info(f"Chunk {chunk_index}/{len(split_text)} attempt {attempt + 1} - Input chars: {len(chunk_str)}, Output tokens (est): {token_count}, Ratio: {token_count / max(1, len(chunk_str)):.2f}")
 
                     # Log the API call to the database
                     self.entity_manager.log_api_call(
@@ -2010,14 +2023,16 @@ class TranslationEngine:
                         attempt=attempt,
                     )
 
-                    if repetition_detected and attempt < MAX_STREAM_RETRIES:
+                    if repetition_detected and attempt < max_attempt:
+                        attempt += 1
                         continue  # retry the chunk
 
                     # Empty response — treat as a transient failure and retry
                     if not response_text.strip():
                         self.logger.warning(f"Empty response on chunk {chunk_index} (attempt {attempt + 1})")
-                        if attempt < MAX_STREAM_RETRIES:
+                        if attempt < max_attempt:
                             print(f"\n⚠️  Empty response on chunk {chunk_index}. Retrying...")
+                            attempt += 1
                             continue
                         # Last attempt — fall through to JSON parse with empty string
                         # (don't substitute a fake string that masks the real problem)
@@ -2029,11 +2044,12 @@ class TranslationEngine:
                         parsed_chunk = provider.validate_json_response(response_text)
                     except json.JSONDecodeError as e:
                         outcome, recovered = self._recover_unparseable_chunk(
-                            response_text, attempt, MAX_STREAM_RETRIES,
+                            response_text, attempt, max_attempt,
                             chunk_index, len(split_text), progress_callback)
                         if outcome == 'parsed':
                             parsed_chunk = recovered
                         elif outcome == 'retry':
+                            attempt += 1
                             continue  # consumes a retry from the outer budget; no modal
                         elif json_fix_callback:
                             fix_action = None
@@ -2057,12 +2073,20 @@ class TranslationEngine:
                                         response_text = fix_result["json"]
                                         continue
                             if fix_action == "retry":
-                                continue  # re-enter attempt loop
+                                # User explicitly requested a retry: grant a fresh attempt.
+                                attempt += 1
+                                max_attempt = max(max_attempt, attempt)
+                                continue
                             # "fix" falls through with parsed_chunk set
                         else:
-                            print("Failed to parse JSON. Writing response to json_fail_debug.txt")
-                            with open('json_fail_debug.txt', 'w', encoding='utf-8') as f:
-                                f.write(str(response_text))
+                            dbg_path = os.path.join(self.config.script_dir, "logs", "json_fail_debug.txt")
+                            print(f"Failed to parse JSON. Writing response to {dbg_path}")
+                            try:
+                                os.makedirs(os.path.dirname(dbg_path), exist_ok=True)
+                                with open(dbg_path, 'w', encoding='utf-8') as f:
+                                    f.write(str(response_text))
+                            except OSError:
+                                pass
                             print(f"Error: {e}")
                             raise
                     break  # parsed successfully — exit attempt loop
@@ -2074,10 +2098,12 @@ class TranslationEngine:
 
                 MAX_RETRIES = 2
                 parsed_chunk = None
-                for attempt in range(MAX_RETRIES + 1):
+                attempt = 0
+                max_attempt = MAX_RETRIES
+                while attempt <= max_attempt:
                     self._check_cancel(should_cancel)
                     if attempt > 0:
-                        print(f"🔄 Retrying chunk {chunk_index} (attempt {attempt + 1}/{MAX_RETRIES + 1})...")
+                        print(f"🔄 Retrying chunk {chunk_index} (attempt {attempt + 1}/{max_attempt + 1})...")
                     call_start_time = time.time()
                     try:
                         response = self._chat_completion_overload_aware(
@@ -2098,13 +2124,14 @@ class TranslationEngine:
                             temperature=1,
                             top_p=1,
                             response_format=self._entity_response_format(
-                                None, book_categories, gendered_categories,
+                                _mode, book_categories, gendered_categories,
                                 note_updates=(not pass2_only) and getattr(self.config, 'entity_note_updates', True),
                                 footnote_candidates=bool(footnote_section)),
                             **mcp_kwargs,
                         )
                         response_content = provider.get_response_content(response)
                         usage = response.get("usage", {}) if isinstance(response, dict) else {}
+                        total_output_tokens += usage.get("completion_tokens") or (len(response_content or "") // 4)
                         self.entity_manager.log_api_call(
                             session_id=session_id, book_id=book_id, chapter_number=chapter_number,
                             chunk_index=chunk_index, total_chunks=len(split_text),
@@ -2121,12 +2148,13 @@ class TranslationEngine:
                         break
                     except json.JSONDecodeError as e:
                         outcome, recovered = self._recover_unparseable_chunk(
-                            response_content, attempt, MAX_RETRIES,
+                            response_content, attempt, max_attempt,
                             chunk_index, len(split_text), progress_callback)
                         if outcome == 'parsed':
                             parsed_chunk = recovered
                             break
                         if outcome == 'retry':
+                            attempt += 1
                             continue  # consumes a retry from the budget; no modal
                         if json_fix_callback:
                             fix_action = None
@@ -2150,13 +2178,20 @@ class TranslationEngine:
                                         response_content = fix_result["json"]
                                         continue
                             if fix_action == "retry":
-                                continue  # re-enter attempt loop
+                                attempt += 1
+                                max_attempt = max(max_attempt, attempt)
+                                continue
                             # "fix" falls through with parsed_chunk set
                             break
                         else:
-                            print("Failed to parse JSON. Writing response to json_fail_debug.txt")
-                            with open('json_fail_debug.txt', 'w', encoding='utf-8') as f:
-                                f.write(str(response_content))
+                            dbg_path = os.path.join(self.config.script_dir, "logs", "json_fail_debug.txt")
+                            print(f"Failed to parse JSON. Writing response to {dbg_path}")
+                            try:
+                                os.makedirs(os.path.dirname(dbg_path), exist_ok=True)
+                                with open(dbg_path, 'w', encoding='utf-8') as f:
+                                    f.write(str(response_content))
+                            except OSError:
+                                pass
                             print(f"Error: {e}")
                             raise
                     except TranslationCancelled:
@@ -2171,8 +2206,9 @@ class TranslationEngine:
                             duration_ms=int((time.time() - call_start_time) * 1000),
                             success=0, attempt=attempt,
                         )
-                        if attempt < MAX_RETRIES:
+                        if attempt < max_attempt:
                             print(f"⚠️  Connection error: {e}. Retrying...")
+                            attempt += 1
                         else:
                             raise
             
@@ -2208,20 +2244,19 @@ class TranslationEngine:
                 # Update old_entities with the newly processed chunk's combined entities
                 old_entities = self.entity_manager.combine_json_entities(old_entities, end_object['entities'])
 
-                # Regenerate the system prompt for the next chunk to maintain consistency.
-                # Pass the running summary accumulated so far (end_object['summary']
-                # holds every prior chunk's summary) so the next chunk has continuity.
-                if chunk_index < len(split_text):
-                    system_prompt = self.generate_system_prompt(chapter_text, old_entities, do_count=False,
-                                                               book_prompt_template=book_prompt_template, provider=provider,
-                                                               chapter_number=chapter_number, source_language=source_language,
-                                                               mode=_mode, chapter_title=chapter_title,
-                                                               gendered_categories=gendered_categories, book=book_info,
-                                                               chunk_index=chunk_index + 1, total_chunks=len(split_text),
-                                                               previous_summary=end_object.get('summary', ''),
-                                                               footnote_section=footnote_section,
-                                                               retranslation_reason=retranslation_reason,
-                                                               chapter_instructions=chapter_instructions)
+            # Regenerate the system prompt for the next chunk to maintain consistency
+            # (both single-pass and pass2_only need updated chunk_index + previous_summary).
+            if chunk_index < len(split_text):
+                system_prompt = self.generate_system_prompt(chapter_text, old_entities, do_count=False,
+                                                           book_prompt_template=book_prompt_template, provider=provider,
+                                                           chapter_number=chapter_number, source_language=source_language,
+                                                           mode=_mode, chapter_title=chapter_title,
+                                                           gendered_categories=gendered_categories, book=book_info,
+                                                           chunk_index=chunk_index + 1, total_chunks=len(split_text),
+                                                           previous_summary=end_object.get('summary', ''),
+                                                           footnote_section=footnote_section,
+                                                           retranslation_reason=retranslation_reason,
+                                                           chapter_instructions=chapter_instructions)
         
         self.logger.debug("Finished processing all chunks")
 

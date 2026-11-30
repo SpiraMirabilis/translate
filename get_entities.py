@@ -220,11 +220,18 @@ def fetch_entities(db_manager, book_id, chapter_clause, chapter_params,
 
     grouped = {}
     for row in rows:
+        last_ch = row["last_chapter"]
+        if origin_boundary is not None and last_ch is not None:
+            try:
+                if int(last_ch) > origin_boundary:
+                    last_ch = None
+            except (TypeError, ValueError):
+                pass
         entry = {
             "untranslated": row["untranslated"],
             "translation": row["translation"],
             "origin_chapter": row["origin_chapter"],
-            "last_chapter": row["last_chapter"],
+            "last_chapter": last_ch,
         }
         if row["incorrect_translation"]:
             entry["incorrect_translation"] = row["incorrect_translation"]

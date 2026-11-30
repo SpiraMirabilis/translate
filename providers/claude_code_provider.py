@@ -239,18 +239,30 @@ class ClaudeCodeProvider(ModelProvider):
                 # logs; if we never read them, claude blocks on the stderr
                 # write while we're blocked reading stdout.
                 stderr_buf: deque = deque(maxlen=200)
-                _drain_stderr(proc, stderr_buf)
+                stderr_thread = _drain_stderr(proc, stderr_buf)
                 try:
                     proc.stdin.write(user_prompt)
                     proc.stdin.close()
-                except BrokenPipeError as e:
-                    proc.kill()
+                except Exception as e:
+                    self._signal_stream_process(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+                    try:
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
+                    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                        if pipe:
+                            try:
+                                pipe.close()
+                            except Exception:
+                                pass
                     self._unlink(sys_path)
                     raise RuntimeError(f"claude CLI stdin closed unexpectedly: {e}")
                 # Ownership of sys_path passes to the iterator's finally block.
                 handed_off = True
                 return StreamingResponse(self._stream_iter(proc, sys_path, stderr_buf,
-                                                           tools=bool(mcp_tools)))
+                                                           tools=bool(mcp_tools),
+                                                           stderr_thread=stderr_thread,
+                                                           close_pipes=True))
 
             try:
                 try:
@@ -322,9 +334,20 @@ class ClaudeCodeProvider(ModelProvider):
             "type": "http", "url": mcp_tools["url"], "headers": headers}}})
 
     def _stream_iter(self, proc: subprocess.Popen, sys_path: Optional[str],
-                     stderr_buf: Optional[deque] = None, tools: bool = False):
+                     stderr_buf: Optional[deque] = None, tools: bool = False,
+                     stderr_thread=None, close_pipes: bool = False):
         got_partial = False
         got_result = False
+        timed_out = threading.Event()
+        timer = None
+        if self.timeout and self.timeout > 0:
+            def _on_timeout():
+                timed_out.set()
+                if proc.poll() is None:
+                    self._signal_stream_process(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+            timer = threading.Timer(self.timeout, _on_timeout)
+            timer.daemon = True
+            timer.start()
         # With tools a call spans several assistant messages, and one that ends
         # in a tool call may open with prose ("Let me check the glossary") that
         # must not reach the JSON. So in tools mode a message's text is held
@@ -415,10 +438,12 @@ class ClaudeCodeProvider(ModelProvider):
                     self._unlink(sys_path)
                     sys_path = None
                     result_text = event.get("result", "")
-                    if event.get("is_error") and looks_session_limited(result_text):
-                        raise SessionLimitError(str(result_text).strip()[:300], reset_text=str(result_text))
-                    if event.get("is_error") and looks_overloaded(result_text, strict=False):
-                        raise OverloadedError(str(result_text).strip()[:200])
+                    if event.get("is_error"):
+                        if looks_session_limited(result_text, strict=False):
+                            raise SessionLimitError(str(result_text).strip()[:300], reset_text=str(result_text))
+                        if looks_overloaded(result_text, strict=False):
+                            raise OverloadedError(str(result_text).strip()[:200])
+                        raise RuntimeError(f"claude CLI error: {str(result_text).strip()[:2000] or 'unknown error'}")
                     yield _Chunk(done=True)
                     break
         except BaseException:
@@ -427,19 +452,43 @@ class ClaudeCodeProvider(ModelProvider):
                 self._signal_stream_process(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
             raise
         finally:
+            if timer is not None:
+                timer.cancel()
             try:
                 try:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     self._signal_stream_process(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
-                    proc.wait(timeout=2)
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        pass
             finally:
+                if close_pipes:
+                    for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+                        if pipe:
+                            try:
+                                pipe.close()
+                            except Exception:
+                                pass
+                if stderr_thread is not None:
+                    try:
+                        stderr_thread.join(timeout=1)
+                    except Exception:
+                        pass
                 self._unlink(sys_path)
                 self._schedule_orphan_cleanup()
 
+        if timed_out.is_set():
+            stderr = "".join(stderr_buf) if stderr_buf else ""
+            raise RuntimeError(
+                f"claude CLI timed out after {self.timeout}s. "
+                f"Last stderr: {stderr.strip()[-2000:] or '(empty)'}"
+            )
+
         if proc.returncode not in (0, None):
             stderr = "".join(stderr_buf) if stderr_buf else ""
-            if looks_session_limited(stderr):
+            if looks_session_limited(stderr, strict=False):
                 raise SessionLimitError(stderr.strip()[-300:], reset_text=stderr)
             if looks_overloaded(stderr, strict=False):
                 raise OverloadedError(stderr.strip()[-200:] or "529 Overloaded")

@@ -7,17 +7,26 @@ from pydantic import Field
 
 from ..deps import db as get_db
 from ..formatting import json_out, page_footer, paginate, truncate
+from ..research_scope import scope
 from ._common import CHAPTERS_DESC, Format, chapter_predicate, require_book, tool
 
 
 def book_progress(db, book_id: int) -> dict:
+    current = scope.get()
     with db._conn(dict_rows=True) as conn:
         cur = conn.cursor()
-        cur.execute("SELECT COUNT(*) AS n, MAX(chapter_number) AS hi FROM chapters "
-                    "WHERE book_id = ?", (book_id,))
-        row = cur.fetchone()
-        cur.execute("SELECT COUNT(*) AS n FROM queue WHERE book_id = ?", (book_id,))
-        queued = cur.fetchone()["n"]
+        if current is not None:
+            cur.execute("SELECT COUNT(*) AS n, MAX(chapter_number) AS hi FROM chapters "
+                        "WHERE book_id = ? AND chapter_number <= ?",
+                        (book_id, current.chapter))
+            row = cur.fetchone()
+            queued = 0
+        else:
+            cur.execute("SELECT COUNT(*) AS n, MAX(chapter_number) AS hi FROM chapters "
+                        "WHERE book_id = ?", (book_id,))
+            row = cur.fetchone()
+            cur.execute("SELECT COUNT(*) AS n FROM queue WHERE book_id = ?", (book_id,))
+            queued = cur.fetchone()["n"]
     return {"translated": row["n"], "highest_chapter": row["hi"], "queued": queued}
 
 

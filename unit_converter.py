@@ -1317,12 +1317,12 @@ def _extract_sentence_context(line: str, match_start: int, match_end: int,
 
     # Cap at max_len centered on match if sentence is very long
     if len(context) > max_len:
-        match_center = (match_start + match_end) // 2 - sent_start
+        match_center = (match_start + match_end) // 2 - ctx_offset
         half = max_len // 2
         ctx_start = max(0, match_center - half)
         ctx_end = min(len(context), ctx_start + max_len)
         context = context[ctx_start:ctx_end]
-        ctx_offset = sent_start + ctx_start
+        ctx_offset = ctx_offset + ctx_start
 
     return context, ctx_offset
 

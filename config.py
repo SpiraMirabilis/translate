@@ -44,7 +44,7 @@ class TranslationConfig:
         self.mysql_user = os.getenv("MYSQL_USER", "")
         self.mysql_pass = os.getenv("MYSQL_PASS", "")
         self.mysql_db = os.getenv("MYSQL_DB", "t9")
-        self.mysql_port = int(os.getenv("MYSQL_PORT", "3306"))
+        self.mysql_port = int((os.getenv("MYSQL_PORT") or "").strip() or "3306")
 
         # Cloudflare (Turnstile + user-firewall API for comment IP bans)
         self.cf_turnstile_site_key = os.getenv("CF_TURNSTILE_SITE_KEY", "")
@@ -112,7 +112,7 @@ class TranslationConfig:
 
         # Translation settings (now per-provider via models.json)
         # Legacy fallback for MAX_CHARS env var if needed
-        self._fallback_max_chars = int(os.getenv("MAX_CHARS", "5000"))
+        self._fallback_max_chars = int((os.getenv("MAX_CHARS") or "").strip() or "5000")
 
     def get_client(self, model_spec=None):
         """

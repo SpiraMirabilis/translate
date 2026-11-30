@@ -146,8 +146,8 @@ class CodexProvider(ModelProvider):
             raise RuntimeError("codex CLI not found. Install Codex or set CODEX_BIN.")
 
         self.timeout = kwargs.get("timeout", 1800)
-        # An empty working root, so Codex has no project to look at.
-        self.workdir = tempfile.mkdtemp(prefix="t9-codex-")
+        # Per-call workdir created in chat_completion and deleted in cleanup().
+        self.workdir = None
 
     def _split_messages(self, messages: List[Dict[str, Any]]) -> tuple:
         """Split messages into (system_prompt, user_prompt) strings."""
@@ -252,14 +252,18 @@ class CodexProvider(ModelProvider):
                 os.unlink(sys_path)
                 raise
 
+        call_workdir = tempfile.mkdtemp(prefix="t9-codex-")
+        self.workdir = call_workdir
         cmd = self._build_cmd(model, sys_path, mcp_tools)
         logger.info(
             "codex CLI call: model=%s stream=%s json_mode=%s sys_chars=%d user_chars=%d timeout=%ss mcp=%s",
             model, stream, json_mode, len(system_prompt), len(user_prompt), self.timeout, bool(mcp_tools),
         )
 
-        handed_off = False  # sys_path ownership passed to the stream iterator
+        handed_off = False  # sys_path/workdir ownership passed to the stream iterator
         cleanup = None
+        timed_out = threading.Event()
+        timer = None
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -270,6 +274,17 @@ class CodexProvider(ModelProvider):
                 bufsize=1,
                 start_new_session=os.name == "posix",
             )
+            if self.timeout and self.timeout > 0:
+                def _on_timeout():
+                    timed_out.set()
+                    self._stop_process(proc)
+                timer = threading.Timer(self.timeout, _on_timeout)
+                timer.daemon = True
+                timer.start()
+
+            stderr_buf: deque = deque(maxlen=200)
+            stderr_thread = _drain_stderr(proc, stderr_buf)
+
             cleanup_lock = threading.Lock()
             cleaned = False
 
@@ -279,20 +294,33 @@ class CodexProvider(ModelProvider):
                     if cleaned:
                         return
                     cleaned = True
+                    if timer is not None:
+                        timer.cancel()
                     try:
                         self._stop_process(proc)
                     finally:
+                        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                            if pipe:
+                                try:
+                                    pipe.close()
+                                except Exception:
+                                    pass
+                        if stderr_thread is not None:
+                            try:
+                                stderr_thread.join(timeout=1)
+                            except Exception:
+                                pass
                         self._unlink(sys_path)
+                        shutil.rmtree(call_workdir, ignore_errors=True)
 
-            stderr_buf: deque = deque(maxlen=200)
-            _drain_stderr(proc, stderr_buf)
             try:
                 proc.stdin.write(user_prompt)
                 proc.stdin.close()
             except BrokenPipeError as e:
                 raise RuntimeError(f"codex CLI stdin closed unexpectedly: {e}")
 
-            events = self._events(proc, stderr_buf, cleanup, lookup_budget=lookup_budget)
+            events = self._events(proc, stderr_buf, cleanup, lookup_budget=lookup_budget,
+                                  timed_out=timed_out)
             handed_off = True
             if stream:
                 return _CodexStream(self._stream_iter(events, json_mode), cleanup)
@@ -303,13 +331,16 @@ class CodexProvider(ModelProvider):
             return self._wrap_response(text, model, usage)
         finally:
             if not handed_off:
+                if timer is not None:
+                    timer.cancel()
                 if cleanup is not None:
                     cleanup()
                 else:
                     self._unlink(sys_path)
+                    shutil.rmtree(call_workdir, ignore_errors=True)
 
     def _events(self, proc: subprocess.Popen, stderr_buf: deque, cleanup,
-                lookup_budget=None):
+                lookup_budget=None, timed_out=None):
         """Yield ("answer", text, usage) once the turn completes. Raises on a
         failed turn, mapping usage limits and OpenAI saturation onto the
         engine's pause/retry exceptions."""
@@ -364,6 +395,8 @@ class CodexProvider(ModelProvider):
             # and budget/error exits must not leave a CLI or its children alive.
             cleanup()
 
+        if timed_out is not None and timed_out.is_set():
+            raise RuntimeError(f"codex CLI timed out after {self.timeout}s")
         if answer is not None:
             yield answer
             return
@@ -372,6 +405,11 @@ class CodexProvider(ModelProvider):
 
     @staticmethod
     def _stop_process(proc):
+        # Never signal a process group after its leader has already been reaped
+        # (PID reuse hazard): only call killpg while proc.poll() is None.
+        if proc.poll() is not None:
+            return
+
         def stop(sig):
             try:
                 if os.name == "posix":
@@ -386,12 +424,10 @@ class CodexProvider(ModelProvider):
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
             stop(getattr(signal, "SIGKILL", signal.SIGTERM))
-            proc.wait(timeout=2)
-        finally:
-            # A wrapper can exit before its child. The whole isolated process
-            # group belongs to this call, including children ignoring SIGTERM.
-            if os.name == "posix":
-                stop(signal.SIGKILL)
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
 
     @staticmethod
     def _raise_failure(message: str):

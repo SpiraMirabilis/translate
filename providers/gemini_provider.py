@@ -113,7 +113,11 @@ class GeminiProvider(ModelProvider):
             # No "last_chapter": the response contract stopped asking for it
             # (it is stamped in code from the run's chapter number), and leaving
             # it in the schema would keep Gemini paying output tokens for it.
-            inner = {"translation": {"type": "string"}}
+            inner = {
+                "translation": {"type": "string"},
+                "note": {"type": "string"},
+                "incorrect_translation": {"type": "string"},
+            }
             if extra_props:
                 inner.update(extra_props)
             return {

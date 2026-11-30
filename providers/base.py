@@ -112,14 +112,20 @@ _RESET_LOOSE_RE = re.compile(
 _MAX_RESET_WAIT_SECONDS = 8 * 24 * 60 * 60
 
 
-def looks_session_limited(text) -> bool:
+def looks_session_limited(text, *, strict: bool = True) -> bool:
     """Return True if `text` looks like a Claude Code or Codex usage-limit notice.
 
-    Covers both the per-session limit and the weekly limit; use `limit_kind`
-    if you need to tell them apart."""
+    When `strict=True` (default, for assistant/response text), refuses payloads
+    longer than 300 chars or starting with '{'/'[' so ordinary translated prose
+    mentioning e.g. "hit your weekly limit" never triggers a 30-minute sleep loop.
+    Pass `strict=False` for stderr/exception messages.
+    """
     if not text:
         return False
-    return bool(_SESSION_LIMIT_RE.search(str(text)))
+    s = str(text).strip()
+    if strict and (len(s) > 300 or s.startswith(("{", "["))):
+        return False
+    return bool(_SESSION_LIMIT_RE.search(s))
 
 
 def limit_kind(text) -> Optional[str]:
@@ -141,7 +147,7 @@ def _parse_clock(m) -> Optional[tuple]:
     hour = int(m.group("hour"))
     minute = int(m.group("minute") or 0)
     ampm = (m.group("ampm") or "").replace(".", "").lower()
-    tzname = (m.group("tz") or "").upper()
+    tzname = (m.group("tz") or "").strip()
 
     if ampm == "pm" and hour != 12:
         hour += 12
@@ -153,14 +159,22 @@ def _parse_clock(m) -> Optional[tuple]:
 
 
 def _now_in_zone(tzname: str, now: Optional[datetime]) -> datetime:
-    """Current time in the notice's timezone: an explicit "(UTC)"/"(GMT)" is
-    honoured; anything else (a named zone we can't resolve here, or no zone at
-    all) is treated as server-local, which matches how the CLI renders it for
-    interactive users."""
-    if tzname in ("UTC", "GMT", "Z"):
-        return (now.astimezone(timezone.utc)
-                if (now is not None and now.tzinfo is not None)
-                else datetime.now(timezone.utc))
+    """Current time in the notice's timezone: honours UTC/GMT/Z and IANA zones
+    (e.g. America/New_York); falls back to server-local if unknown or absent."""
+    tz_upper = (tzname or "").upper()
+    tz_obj = None
+    if tz_upper in ("UTC", "GMT", "Z"):
+        tz_obj = timezone.utc
+    elif tzname:
+        try:
+            from zoneinfo import ZoneInfo
+            tz_obj = ZoneInfo(tzname)
+        except Exception:
+            tz_obj = None
+    if tz_obj is not None:
+        if now is not None:
+            return now.astimezone(tz_obj) if now.tzinfo is not None else now.replace(tzinfo=tz_obj)
+        return datetime.now(tz_obj)
     return now if now is not None else datetime.now()
 
 
@@ -428,13 +442,25 @@ class ModelProvider(ABC):
         except json.JSONDecodeError:
             pass
 
-        # Try to find a JSON object within the response
+        # Try to find a JSON object within the response (string/escape aware)
         start_idx = stripped.find('{')
         if start_idx != -1:
             brace_count = 0
+            in_str = False
+            esc = False
             end_idx = start_idx
             for i, char in enumerate(stripped[start_idx:], start_idx):
-                if char == '{':
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif char == '\\':
+                        esc = True
+                    elif char == '"':
+                        in_str = False
+                    continue
+                if char == '"':
+                    in_str = True
+                elif char == '{':
                     brace_count += 1
                 elif char == '}':
                     brace_count -= 1

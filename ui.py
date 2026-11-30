@@ -367,8 +367,11 @@ class UserInterface(ABC):
                         self.reviewed_note_updates = []
                         # Pass 2 is translate-only and carries no channel for
                         # them, so pass 1's candidates are the chapter's.
-                        self._pending_footnote_candidates = list(
-                            pre_footnote_candidates or [])
+                        # Preserve None vs [] (None = scanning off / omitted).
+                        self._pending_footnote_candidates = (
+                            list(pre_footnote_candidates)
+                            if pre_footnote_candidates is not None else None
+                        )
                         pass2_only = True
 
                 # Perform translation
@@ -478,9 +481,12 @@ class UserInterface(ABC):
                     for category, keys in self._cleaned_entity_keys.items():
                         for key in keys:
                             end_object['entities'].get(category, {}).pop(key, None)
+                    self._cleaned_entity_keys = {}
 
                 # Lowercase any capitalised generic terms that were auto-cleaned
                 end_object['content'] = self._decase_cleaned_entities(end_object['content'])
+                if hasattr(self, '_cleaned_translations'):
+                    self._cleaned_translations = {}
 
                 # Per-book module transforms of the translated text (partial-translation
                 # repair, unit conversion, spacing, …). Fired here at the post-translation
@@ -549,12 +555,17 @@ class UserInterface(ABC):
                                 )
 
                                 # Update end_object so direct SQL save stays consistent
+                                # (including human-edited notes and cleared genders so the
+                                # direct SQL loop below does not overwrite them with stale
+                                # pre-review model values).
                                 if category in end_object['entities'] and key in end_object['entities'][category]:
                                     end_object['entities'][category][key]['translation'] = translation
                                     if incorrect_translation:
                                         end_object['entities'][category][key]['incorrect_translation'] = incorrect_translation
-                                    if gender:
+                                    if "gender" in node:
                                         end_object['entities'][category][key]['gender'] = gender
+                                    if "note" in node:
+                                        end_object['entities'][category][key]['note'] = note
 
                                 if not result:
                                     self.logger.warning(f"Failed to add entity '{key}' to '{category}' - may already exist elsewhere")
@@ -1155,6 +1166,8 @@ class UserInterface(ABC):
 
         def make_replacer(paragraph, lower):
             def replacer(match):
+                if match.start() == 0 or not paragraph[:match.start()].strip():
+                    return match.group(0)  # paragraph start — leave capitalised
                 preceding = paragraph[max(0, match.start() - 2):match.start()]
                 if re.search(r'[.!?\n"\'"\u2018\u201C]\s?$', preceding):
                     return match.group(0)  # sentence start — leave capitalised

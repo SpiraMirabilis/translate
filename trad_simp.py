@@ -23,8 +23,10 @@ Two things ``t2s`` cannot get right on its own, both handled below:
 """
 
 import re
+import threading
 
 _converter = None
+_conv_lock = threading.Lock()
 
 # Proper nouns whose 乾 is the qián trigram, not gān "dry". Simplified keeps 乾.
 # These are shielded from OpenCC entirely.
@@ -150,14 +152,16 @@ _SENTINEL_RE = re.compile("(\\d+)")
 def _get_converter():
     global _converter
     if _converter is None:
-        try:
-            from opencc import OpenCC
-        except ImportError as e:
-            raise ImportError(
-                "OpenCC is required for traditional→simplified conversion. "
-                "Install with: pip install opencc-python-reimplemented"
-            ) from e
-        _converter = OpenCC('t2s')
+        with _conv_lock:
+            if _converter is None:
+                try:
+                    from opencc import OpenCC
+                except ImportError as e:
+                    raise ImportError(
+                        "OpenCC is required for traditional→simplified conversion. "
+                        "Install with: pip install opencc-python-reimplemented"
+                    ) from e
+                _converter = OpenCC('t2s')
     return _converter
 
 
@@ -285,6 +289,8 @@ def to_traditional(text):
     if not text:
         return text
     if _s2t is None:
-        from opencc import OpenCC
-        _s2t = OpenCC('s2t')
+        with _conv_lock:
+            if _s2t is None:
+                from opencc import OpenCC
+                _s2t = OpenCC('s2t')
     return _s2t.convert(text)

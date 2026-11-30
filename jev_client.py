@@ -103,19 +103,29 @@ def short_label(model: str = None) -> str:
 
 
 def _retry_wait(resp, attempt: int) -> float:
+    import math
     raw = resp.headers.get("retry-after") if resp is not None else None
     try:
         wait = float(raw) if raw is not None else 2.0 ** attempt
     except ValueError:
         wait = 2.0 ** attempt
+    if not math.isfinite(wait):
+        wait = 2.0 ** attempt
     return max(0.0, min(wait, MAX_RETRY_WAIT_SECONDS))
 
 
 def _post(url, body, headers, timeout, retry_statuses, label):
-    """POST with retries on transient statuses; returns the decoded JSON."""
+    """POST with retries on transient statuses/network errors; returns decoded JSON."""
     for attempt in range(MAX_RETRIES + 1):
         try:
             resp = requests.post(url, json=body, headers=headers, timeout=timeout)
+        except (requests.Timeout, requests.ConnectionError) as e:
+            if attempt < MAX_RETRIES:
+                wait = _retry_wait(None, attempt)
+                logger.info(f"{label} transient network error ({e}); retrying in {wait:.1f}s")
+                time.sleep(wait)
+                continue
+            raise JevError(f"request failed: {e}") from e
         except requests.RequestException as e:
             raise JevError(f"request failed: {e}") from e
 

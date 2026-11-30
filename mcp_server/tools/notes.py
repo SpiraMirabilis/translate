@@ -7,7 +7,7 @@ from pydantic import Field
 from ..deps import db as get_db
 from ..formatting import json_out, page_footer, paginate, truncate
 from ..research_scope import scope
-from ._common import Format, require_book, resolve_entity, tool
+from ._common import Format, entity_rows, require_book, resolve_entity, tool
 
 
 def register(mcp) -> None:
@@ -39,10 +39,23 @@ def register(mcp) -> None:
             page, meta = paginate(items, limit, offset)
             return truncate(json_out({**meta, "chapter": chapter, "entities": page}))
         if entity:
-            ent = resolve_entity(db, book_id, entity, category)
-            if current is not None and (ent["origin_chapter"] is None
-                                        or ent["origin_chapter"] > min(chapter, current.chapter)):
-                raise ToolError("No entity matches within the chapter boundary")
+            if current is not None:
+                boundary = min(chapter, current.chapter)
+                rows = [
+                    r for r in entity_rows(db, book_id, entity, category)
+                    if r["origin_chapter"] is not None and r["origin_chapter"] <= boundary
+                ]
+                book_rows = [r for r in rows if r["book_id"] is not None]
+                rows = book_rows or rows
+                if not rows:
+                    raise ToolError("No entity matches within the chapter boundary")
+                if len(rows) > 1:
+                    cats = ", ".join(sorted({r["category"] for r in rows}))
+                    raise ToolError(f"'{entity}' is ambiguous in book {book_id} (categories: {cats}); "
+                                    "pass category.")
+                ent = rows[0]
+            else:
+                ent = resolve_entity(db, book_id, entity, category)
             note = db.notes_as_of(book_id, chapter, entity_ids=[ent["id"]]).get(ent["id"])
             out = {"untranslated": entity, "translation": ent["translation"],
                    "chapter": chapter, "note": note, "current_note": ent.get("note")}

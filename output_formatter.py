@@ -183,26 +183,64 @@ _STRIKE_EXT = None
 # the `<` is followed by something tag-shaped: an optional '/', a tag name,
 # then whitespace / '>' / '/' — plus comments/declarations (`<!`, `<?`).
 _RAW_HTML_TOKEN_RE = re.compile(r'<(?=/?[a-zA-Z][a-zA-Z0-9-]*(?:[\s>/])|!|\?)')
+_CODE_SPAN_RE = re.compile(r'(`+)([\s\S]*?)\1')
 
 
 def _escape_raw_html(text):
+    """Escape tag-like `<` outside fenced code blocks and inline code spans so
+    python-markdown matches markdown-it (html:false) without double-escaping
+    literal `<tag>` inside code."""
     if '<' not in text:
         return text
-    return _RAW_HTML_TOKEN_RE.sub('&lt;', text)
+
+    def _escape_noncode_segment(seg: str) -> str:
+        if '<' not in seg:
+            return seg
+        out = []
+        last = 0
+        for m in _CODE_SPAN_RE.finditer(seg):
+            if m.start() > last:
+                out.append(_RAW_HTML_TOKEN_RE.sub('&lt;', seg[last:m.start()]))
+            out.append(m.group(0))
+            last = m.end()
+        if last < len(seg):
+            out.append(_RAW_HTML_TOKEN_RE.sub('&lt;', seg[last:]))
+        return "".join(out)
+
+    # Track fenced code blocks (``` / ~~~) line by line.
+    lines = text.split("\n")
+    out_lines = []
+    fence = None
+    for line in lines:
+        stripped = line.lstrip()
+        if fence is None:
+            m = re.match(r'^(`{3,}|~{3,})', stripped)
+            if m:
+                fence = m.group(1)[0] * len(m.group(1))
+                out_lines.append(line)
+            else:
+                out_lines.append(_escape_noncode_segment(line))
+        else:
+            out_lines.append(line)
+            if stripped.startswith(fence) and stripped.strip(fence[0]).strip() == "":
+                fence = None
+    return "\n".join(out_lines)
 
 
-_MD_INSTANCE = None
+import threading as _threading
+_MD_LOCAL = _threading.local()
+_STRIKE_EXT_LOCK = _threading.Lock()
 
 
 def _md_convert(text, _markdown):
-    """Shared, reused Markdown converter (parity fix for per-cell/per-run
-    `markdown.markdown()` construction, which rebuilds the whole extension
-    stack on every call — noticeable at EPUB build over chatgroup books)."""
-    global _MD_INSTANCE
-    if _MD_INSTANCE is None:
-        _MD_INSTANCE = _markdown.Markdown(extensions=_md_extensions(_markdown))
-    _MD_INSTANCE.reset()
-    return _MD_INSTANCE.convert(_escape_raw_html(text))
+    """Thread-local reusable Markdown converter (avoids cross-thread htmlStash
+    corruption while keeping extension reuse fast for EPUB builds)."""
+    md = getattr(_MD_LOCAL, "instance", None)
+    if md is None:
+        md = _markdown.Markdown(extensions=_md_extensions(_markdown))
+        _MD_LOCAL.instance = md
+    md.reset()
+    return md.convert(_escape_raw_html(text))
 
 
 def _md_extensions(_markdown):
@@ -395,19 +433,22 @@ def _mark_footnote_refs(lines, fn_ids):
 
 def _linkify_footnotes(html):
     """Swap ⟦FN:n⟧ sentinels in rendered + sanitized HTML for noteref links.
-    Only digits are interpolated, so the markup can't be injected from content."""
+    Only digits are interpolated, so the markup can't be injected from content.
+    Emits `id="fnref{n}"` only on the first occurrence per chapter to preserve
+    XHTML/EPUB3 ID uniqueness."""
     if not html or '⟦FN:' not in html:
         return html
-    # The return-anchor id lives on the wrapping <sup>, NOT on the <a>. Kindle's
-    # KF8 converter fails to assign a reading position to an id sitting on a link
-    # element, so a backlink to it resolves to position 0 (the start of the book)
-    # instead of the marker — while the forward link works because its target is a
-    # block <aside>. Anchoring the return id on the <sup> gives it a real position.
-    return _FN_SENTINEL_RE.sub(
-        lambda m: (f'<sup class="footnote-ref" id="fnref{m.group(1)}">'
-                   f'<a epub:type="noteref" href="#fn{m.group(1)}">[{m.group(1)}]</a>'
-                   f'</sup>'),
-        html)
+    seen = set()
+
+    def _repl(m):
+        n = m.group(1)
+        id_attr = f' id="fnref{n}"' if n not in seen else ''
+        seen.add(n)
+        return (f'<sup class="footnote-ref"{id_attr}>'
+                f'<a epub:type="noteref" href="#fn{n}">[{n}]</a>'
+                f'</sup>')
+
+    return _FN_SENTINEL_RE.sub(_repl, html)
 
 
 def _footnotes_section_html(defs, used_ids):
@@ -1051,7 +1092,7 @@ class OutputFormatter:
                     </head>
                     <body>
                         <h1>Introduction</h1>
-                        <p>This book was translated using the {self.config.site_name} Translator tool.</p>
+                        <p>This book was translated using the {_esc(self.config.site_name)} Translator tool.</p>
                         <p>Generation date: {datetime.datetime.now().strftime('%Y-%m-%d')}</p>
                     </body>
                     </html>
@@ -1129,11 +1170,20 @@ class OutputFormatter:
                 book.spine.append(epub_chapter)
                 book.toc.append(epub.Link(chapter_filename, display_title, chapter_id))
             
-            # Save the EPUB file
-            # Create directory if it doesn't exist
-            os.makedirs(os.path.dirname(output_path), exist_ok=True)
-            
-            epub.write_epub(output_path, book, {})
+            # Save the EPUB file atomically
+            out_dir = os.path.dirname(output_path)
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+            tmp_epub = f"{output_path}.tmp.{os.getpid()}.{_threading.get_ident()}"
+            try:
+                epub.write_epub(tmp_epub, book, {})
+                os.replace(tmp_epub, output_path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_epub)
+                except OSError:
+                    pass
+                raise
             
             self.logger.info(f"Saved EPUB output to {output_path}")
             return output_path

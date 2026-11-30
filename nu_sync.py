@@ -520,12 +520,12 @@ def resolve_release(db, book_id, chapter, action):
         db.upsert_nu_release(book_id, chapter, status="sent", submitted_at=now,
                              message="confirmed on NovelUpdates by hand", error=None)
         fields = {"last_release_label": row["label"], "last_release_at": now}
-        if state["state"] == "linked":
+        if state["state"] in ("linked", "series_submitted"):
             fields.update(state="first_release_sent", first_release_label=row["label"],
                           first_release_at=now)
     elif action == "resend":
         db.upsert_nu_release(book_id, chapter, status="queued", error=None)
-        if not db.open_nu_task(book_id, "release"):
+        if not db.open_nu_task(book_id, "release") and not db.open_nu_task(book_id, "release_batch"):
             db.create_nu_task(book_id, "release", priority=PRIORITY_RELEASE,
                               options={"chapter": chapter, "force": True})
         fields = {}
@@ -782,6 +782,7 @@ class NuEngine:
         timeout = datetime.timedelta(hours=float(setting("nu_approval_timeout_hours")))
         base = None
         self._site_feed = None
+        self._book_feeds = {}
         need_sync = need_vocab = False
         for r in self.db.list_book_nu():
             book_id, state = r["book_id"], r["state"]
@@ -901,7 +902,13 @@ class NuEngine:
         if book_n <= 0:
             return False
         key = (book_id, chapter)
-        if key not in self.db.feed_keys(book_n, book_id=book_id):
+        book_feeds = getattr(self, "_book_feeds", None)
+        if book_feeds is None:
+            book_feeds = {}
+            self._book_feeds = book_feeds
+        if book_id not in book_feeds:
+            book_feeds[book_id] = self.db.feed_keys(book_n, book_id=book_id)
+        if key not in book_feeds[book_id]:
             return False
         if site_n > 0:
             if self._site_feed is None:
@@ -1098,6 +1105,8 @@ class NuEngine:
         if status == "blocked":
             import scrape_sync
             fields["vnc_url"] = scrape_sync.vnc_url(job.get("vncUrl"))
+        else:
+            fields["vnc_url"] = None
         if task["status"] != "cancelling":
             fields["status"] = "blocked" if status == "blocked" else "running"
         self.db.update_nu_task(task["id"], **fields)
@@ -1113,8 +1122,13 @@ class NuEngine:
             return
         try:
             result = sc.result(job["id"]) or {}
-        except (ScraperError, urllib.error.URLError, OSError):
-            return  # not readable yet; next tick
+        except (urllib.error.URLError, OSError):
+            return  # transient network error; retry next tick
+        except ScraperError as e:
+            # Permanent HTTP error (e.g. 404/410 pruned result): fail via _on_error
+            # instead of wedging the lane forever.
+            self._on_error(task, f"could not read scraper result: {e}")
+            return
         handler = getattr(self, f"on_{task['kind']}", None)
         if handler:
             handler(task, result)
@@ -1171,14 +1185,42 @@ class NuEngine:
         """Classify a failed job (novelupdates-t9.md, "Errors") and act on it."""
         low = (error or "").lower()
         kind, book_id = task["kind"], task.get("book_id")
-        chapter = (task.get("options") or {}).get("chapter")
+        opts = task.get("options") or {}
+        chapter = opts.get("chapter")
         fail = {"status": "failed", "finished_at": self._now(), "last_error": error, "vnc_url": None}
+
+        # Dry-run tasks promise not to mutate nu_releases, hold the book, or alert.
+        if opts.get("dry_run"):
+            self.db.update_nu_task(task["id"], **fail)
+            return
 
         if any(s in low for s in ERR_GLOBAL):
             self.db.update_nu_task(task["id"], **fail)
             self._release_back_to_queue(task)
             set_hold(error)
             self._alert(None, "scraper login/config", f"NU posting is held: {error}")
+            return
+        if kind == "release_batch" and any(s in low for s in ERR_CHECK):
+            # Batch submit may have partially or fully gone through: never auto-retry
+            # (which would duplicate releases). Mark batch chapters 'check' and hold.
+            self.db.update_nu_task(task["id"], **fail)
+            chapters = opts.get("chapters") or []
+            for ch in chapters:
+                self.db.upsert_nu_release(book_id, ch, status="check", error=error)
+            label = release_label(chapters[0]) if chapters else "batch"
+            self._hold(book_id, "check_nu",
+                       f"{label} (batch of {len(chapters)}) may or may not have reached NU "
+                       f"({error}). Check NU, then mark sent or resend.")
+            return
+        if kind == "release_batch" and (any(s in low for s in ERR_BAD_SLUG + ERR_REFUSED)
+                                        or "didn't offer id" in low):
+            # Must precede generic ERR_REFUSED so batch chapters return to 'queued'
+            # and the book is held instead of spinning in an infinite re-queue loop.
+            self.db.update_nu_task(task["id"], **fail)
+            self._release_back_to_queue(task)
+            first = (opts.get("chapters") or [None])[0]
+            if first is not None:
+                self._release_failed(book_id, first, error)
             return
         if kind == "release" and any(s in low for s in ERR_CHECK):
             self.db.update_nu_task(task["id"], **fail)
@@ -1213,15 +1255,6 @@ class NuEngine:
             self.db.update_nu_task(task["id"], **fail)
             self.db.upsert_nu_release(book_id, chapter, status="failed", error=error)
             self._hold(book_id, "bad_slug", f"the stored NU series is wrong: {error}")
-            return
-        if kind == "release_batch" and (any(s in low for s in ERR_BAD_SLUG + ERR_REFUSED)
-                                        or "didn't offer id" in low):
-            # Fails before anything was posted: hold the book on the first chapter.
-            self.db.update_nu_task(task["id"], **fail)
-            self._release_back_to_queue(task)
-            first = ((task.get("options") or {}).get("chapters") or [None])[0]
-            if first is not None:
-                self._release_failed(book_id, first, error)
             return
         if kind == "names" and ("didn't save as sent" in low or "no answer" in low):
             self.db.update_nu_task(task["id"], **fail)
