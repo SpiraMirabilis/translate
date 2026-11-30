@@ -3,7 +3,12 @@ import datetime
 import traceback
 import unicodedata
 from itertools import zip_longest
-from db.core import DEFAULT_CATEGORIES, INCLUDE_SIMILAR_PREFIX
+from db.core import (
+    DEFAULT_CATEGORIES,
+    INCLUDE_SIMILAR_PREFIX,
+    SIMILAR_MAX_PER_ANCHOR,
+    SIMILAR_MAX_PER_CATEGORY,
+)
 
 # Sentinel: distinguishes "book_id not passed" (legacy all-books behavior)
 # from an explicit book_id=None (global entities only).
@@ -224,27 +229,22 @@ class EntitiesRepo:
         combined_text = self._normalize_text(combined_text)
 
         if not all_entities:
-            self.logger.error("all_entities is empty, querying database... we will just return a blank dict for now")
+            self.logger.debug("entities_inside_text: empty entity dict for category; returning blank buckets")
             return {"exact": {}, "similar": {}}
 
         exact = {}
         similar = {}
+        norm_keys = {}
 
-        # Pass 1: literal substring (exact) match — current behaviour.
+        # Pass 1: literal substring (exact) match. Direct substring search avoids
+        # compiling thousands of one-shot regexes per chapter.
         for key, value in all_entities.items():
             key_normalized = self._normalize_text(key)
+            norm_keys[key] = key_normalized
+            if not key_normalized:
+                continue
 
-            regex = re.compile(re.escape(key_normalized))
-            try:
-                matches = regex.findall(combined_text)
-                occurrence_count = len(matches)
-            except TypeError as e:
-                self.logger.error(f"TypeError in regex.findall: {e}")
-                self.logger.error(f"Key: {key}, Type of combined_text: {type(combined_text)}")
-                occurrence_count = 0
-
-            if occurrence_count > 0:
-                self.logger.debug(f"'{key}' ({value['translation']}) was found {occurrence_count} times.")
+            if key_normalized in combined_text:
                 if key not in exact:
                     # No "last_chapter" here either: it was only ever the current
                     # chapter restated on every entity — the field existed to feed
@@ -268,16 +268,22 @@ class EntitiesRepo:
         exact_prefixes = set()
         exact_suffixes = set()
         for ek in exact:
-            ek_norm = self._normalize_text(ek)
+            ek_norm = norm_keys[ek]
             if len(ek_norm) >= 2:
                 exact_prefixes.add(ek_norm[:2])
                 exact_suffixes.add(ek_norm[-2:])
 
         # Pass 2: prefix/suffix similarity match — reference-only consistency hints.
-        for key, value in all_entities.items():
+        # Candidates are ranked (prefix+suffix > suffix > prefix, then most recent
+        # last_chapter) and bounded per anchor and per category so common bigrams
+        # (e.g. 前輩, 純陽) don't flood the prompt with hundreds of redundant rows.
+        # Notes are omitted on "similar" entries: these entities are not in the
+        # chapter and are only shown as naming-convention references.
+        candidates = []
+        for idx, (key, value) in enumerate(all_entities.items()):
             if key in exact:
                 continue
-            key_normalized = self._normalize_text(key)
+            key_normalized = norm_keys[key]
             if len(key_normalized) < 3:
                 # 1- or 2-char keys collapse to the whole entity, already handled by pass 1.
                 continue
@@ -317,19 +323,38 @@ class EntitiesRepo:
 
             if prefix_hit and suffix_hit:
                 match_kind = "prefix+suffix"
+                rank = 2
+                anchors = (("p", prefix), ("s", suffix))
             elif suffix_hit:
                 match_kind = "suffix"
+                rank = 1
+                anchors = (("s", suffix),)
             else:
                 match_kind = "prefix"
+                rank = 0
+                anchors = (("p", prefix),)
 
+            try:
+                last_ch = int(value.get("last_chapter") or 0)
+            except (TypeError, ValueError):
+                last_ch = 0
+            candidates.append((rank, last_ch, -idx, anchors, key, value, match_kind))
+
+        candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        anchor_counts = {}
+        for _rank, _last_ch, _neg_idx, anchors, key, value, match_kind in candidates:
+            if len(similar) >= SIMILAR_MAX_PER_CATEGORY:
+                break
+            if any(anchor_counts.get(a, 0) >= SIMILAR_MAX_PER_ANCHOR for a in anchors):
+                continue
+            for a in anchors:
+                anchor_counts[a] = anchor_counts.get(a, 0) + 1
             similar[key] = {
                 "translation": value["translation"],
                 "match": match_kind,
             }
             if value.get("gender"):
                 similar[key]["gender"] = value["gender"]
-            if value.get("note"):
-                similar[key]["note"] = value["note"]
 
         return {"exact": exact, "similar": similar}
 

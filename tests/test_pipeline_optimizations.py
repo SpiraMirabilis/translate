@@ -1,0 +1,456 @@
+"""Tests for translation pipeline optimizations:
+- Bounded, note-free `similar` entity matching and compact glossary serialization
+- Cache-friendly system prompt ordering (static prefix before per-chapter suffix)
+- Claude 2-block system cache breakpoint + streaming usage capture
+- Codex CLI streaming usage capture
+- Lossless recovery of missing root `}` when note_updates/footnote_candidates were
+  nested inside `entities`, while still rejecting genuine mid-stream truncations
+- Top-level key ordering in the response template (note_updates / footnote_candidates
+  before entities)
+- Duplicate translation warning filtering for pre-existing glossary aliases
+"""
+import json
+import os
+import stat
+import sys
+import types
+from unittest.mock import MagicMock
+
+import pytest
+
+import json_recovery as jr
+from db.core import SIMILAR_MAX_PER_ANCHOR, SIMILAR_MAX_PER_CATEGORY
+from db.entities_repo import EntitiesRepo
+from providers.claude_provider import ClaudeProvider
+from providers.codex_provider import CodexProvider
+from tests.conftest import FakeLogger
+from translation_engine import TranslationEngine
+
+
+class _Config:
+    translation_model = "codex:gpt-6.2-sol"
+    json_auto_repair = True
+    entity_note_updates = True
+    footnote_inline_scan = True
+    script_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class _MiniRepo(EntitiesRepo):
+    def __init__(self, logger):
+        self.logger = logger
+
+
+def _engine(repo=None, logger=None):
+    log = logger or FakeLogger()
+    return TranslationEngine(_Config(), log, entity_manager=repo)
+
+
+# ── entities_inside_text bounds & speed ──────────────────────────────────────
+
+def test_similar_is_capped_per_anchor_and_omits_notes():
+    repo = _MiniRepo(FakeLogger())
+    entities = {
+        f"人{i}前輩": {
+            "translation": f"Senior {i}",
+            "last_chapter": i,
+            "note": f"Very long character biography for Senior {i}" * 5,
+        }
+        for i in range(1, 20)
+    }
+    res = repo.entities_inside_text(["他拜見了一位前輩。"], entities, 50, do_count=False)
+    assert res["exact"] == {}
+    assert len(res["similar"]) == SIMILAR_MAX_PER_ANCHOR
+    # Most recently seen entities win, and notes are stripped on similar hints.
+    assert set(res["similar"].keys()) == {"人19前輩", "人18前輩", "人17前輩"}
+    for entry in res["similar"].values():
+        assert "note" not in entry
+        assert entry["match"] == "suffix"
+
+
+def test_similar_is_capped_per_category():
+    repo = _MiniRepo(FakeLogger())
+    # 40 distinct anchors all present in chapter text
+    anchors = [f"{chr(0x4e00 + i)}{chr(0x4e50 + i)}" for i in range(40)]
+    chapter = " ".join(anchors)
+    entities = {
+        f"甲{a}": {"translation": f"Term {i}", "last_chapter": i}
+        for i, a in enumerate(anchors)
+    }
+    res = repo.entities_inside_text([chapter], entities, 100, do_count=False)
+    assert len(res["similar"]) == SIMILAR_MAX_PER_CATEGORY
+
+
+def test_exact_entities_still_keep_notes_and_are_uncapped():
+    repo = _MiniRepo(FakeLogger())
+    entities = {
+        "秦銘": {"translation": "Qin Ming", "last_chapter": 1, "note": "Male protagonist."},
+    }
+    res = repo.entities_inside_text(["秦銘走進大殿。"], entities, 5, do_count=False)
+    assert res["exact"]["秦銘"] == {"translation": "Qin Ming", "note": "Male protagonist."}
+
+
+def test_empty_category_does_not_log_error():
+    logger = MagicMock()
+    repo = _MiniRepo(logger)
+    res = repo.entities_inside_text(["正文"], {}, 1, do_count=False)
+    assert res == {"exact": {}, "similar": {}}
+    logger.error.assert_not_called()
+
+
+# ── cache-friendly prompt assembly ───────────────────────────────────────────
+
+SAMPLE_TEMPLATE = """\
+You are a Chinese-to-English literary translator.
+
+You are translating chapter {{CHAPTER_NUMBER}}.
+
+The source-language title of this chapter is "{{CHAPTER_TITLE}}". Translate it.
+
+---
+
+CRITICAL RULES:
+- Translate everything.
+
+---
+
+ENTITY RULES:
+Entity categories: {{ENTITY_CATEGORIES}}.
+
+---
+
+PRE-TRANSLATED ENTITIES:
+
+{{ENTITIES_JSON}}
+
+---
+
+BOOK-SPECIFIC NOTES:
+- Keep terms consistent across the whole novel.
+"""
+
+
+def test_consecutive_chapters_share_entire_static_prefix():
+    repo = _MiniRepo(FakeLogger())
+    eng = _engine(repo=repo)
+    glossary = {
+        "characters": {
+            "秦銘": {"translation": "Qin Ming", "gender": "male"},
+            "文睿": {"translation": "Wenrui", "gender": "male"},
+        },
+        "places": {},
+    }
+    fn_ch1 = (
+        "FOOTNOTE CANDIDATES:\n\nRULES HERE\n\n"
+        "ALREADY FOOTNOTED in this book — do NOT flag these again:\n鴻門宴 = Feast at Hongmen\n\n"
+        "OUTPUT: inline rules"
+    )
+    fn_ch2 = (
+        "FOOTNOTE CANDIDATES:\n\nRULES HERE\n\n"
+        "ALREADY FOOTNOTED in this book — do NOT flag these again:\n隔牆有耳 = walls have ears\n\n"
+        "OUTPUT: inline rules"
+    )
+
+    p1 = eng.generate_system_prompt(
+        ["秦銘出發。"], glossary, do_count=False, book_prompt_template=SAMPLE_TEMPLATE,
+        chapter_number=101, chapter_title="第101章 出發",
+        gendered_categories=["characters"], footnote_section=fn_ch1,
+    )
+    p2 = eng.generate_system_prompt(
+        ["文睿抵達。"], glossary, do_count=False, book_prompt_template=SAMPLE_TEMPLATE,
+        chapter_number=102, chapter_title="第102章 抵達",
+        gendered_categories=["characters"], footnote_section=fn_ch2,
+    )
+
+    boundary = "\n\n---\n\nPRE-TRANSLATED ENTITIES:"
+    assert boundary in p1 and boundary in p2
+    static1, dyn1 = p1.split(boundary, 1)
+    static2, dyn2 = p2.split(boundary, 1)
+    assert static1 == static2
+    assert "BOOK-SPECIFIC NOTES:" in static1
+    assert "ENTITY NOTES:" in static1
+    assert "FOOTNOTE CANDIDATES:" in static1
+    assert "RESPONSE FORMAT:" in static1
+    assert "ALREADY FOOTNOTED" not in static1
+    assert "ALREADY FOOTNOTED" in dyn1 and "鴻門宴" in dyn1
+    assert "ALREADY FOOTNOTED" in dyn2 and "隔牆有耳" in dyn2
+    assert "You are translating chapter 101." in dyn1
+    assert "You are translating chapter 102." in dyn2
+    assert "第102章 抵達" in dyn2
+    # Empty category ("places") is omitted in compact PRE-TRANSLATED ENTITIES JSON
+    assert '"places"' not in dyn1.split("\n\n---\n\n")[0]
+
+
+def test_response_template_places_optional_channels_before_entities():
+    eng = _engine()
+    tmpl = json.loads(eng._build_response_template(
+        ["characters", "places"],
+        {"characters": {"秦銘": {"translation": "Qin Ming", "gender": "male"}}},
+        chapter_number=3,
+        gendered_categories=["characters"],
+        note_updates_enabled=True,
+        footnote_candidates_enabled=True,
+    ))
+    keys = list(tmpl.keys())
+    assert keys.index("note_updates") < keys.index("entities")
+    assert keys.index("footnote_candidates") < keys.index("entities")
+
+
+# ── unclosed-root nested-sibling JSON recovery ───────────────────────────────
+
+def test_recovers_missing_root_brace_when_siblings_nested_in_entities():
+    raw = (
+        '{\n'
+        '  "title": "Chapter 10",\n'
+        '  "chapter": 10,\n'
+        '  "summary": "A battle.",\n'
+        '  "content": ["He drew his blade.", "", "Silence fell."],\n'
+        '  "entities": {\n'
+        '    "characters": {"秦銘": {"translation": "Qin Ming", "gender": "male"}},\n'
+        '    "footnote_candidates": [\n'
+        '      {"term_zh": "隔牆有耳", "term_en": "walls have ears", "body": "Idiom.", "sentence": "隔牆有耳。"}\n'
+        '    ]\n'
+        '  }'
+    )
+    parsed, reason = jr.try_recover_unclosed_root(raw)
+    assert reason == "unclosed_root_with_nested_siblings"
+    assert parsed["content"] == ["He drew his blade.", "", "Silence fell."]
+
+    eng = _engine()
+    outcome, recovered = eng._recover_unparseable_chunk(raw, attempt=0, max_retries=2, chunk_index=1, total_chunks=1)
+    assert outcome == "parsed"
+    eng.normalize_reply_metadata(recovered)
+    assert "footnote_candidates" in recovered
+    assert "footnote_candidates" not in recovered["entities"]
+
+
+def test_genuine_truncation_ending_in_brace_is_not_recovered():
+    """Cut off right after a category object inside entities (no nested sibling):
+    must STILL be treated as truncated and retried, never silently saved."""
+    raw = (
+        '{\n'
+        '  "title": "Chapter 10",\n'
+        '  "summary": "A battle.",\n'
+        '  "content": ["Half a chapter."],\n'
+        '  "entities": {\n'
+        '    "characters": {"秦銘": {"translation": "Qin Ming"}}'
+    )
+    parsed, reason = jr.try_recover_unclosed_root(raw)
+    assert parsed is None
+    assert reason != "unclosed_root_with_nested_siblings"
+
+    eng = _engine()
+    outcome, rec = eng._recover_unparseable_chunk(raw, attempt=0, max_retries=2, chunk_index=1, total_chunks=1)
+    assert (outcome, rec) == ("retry", None)
+
+
+def test_unclosed_root_rejects_provider_length_truncation_and_missing_required_fields():
+    raw_complete_shape = (
+        '{\n'
+        '  "title": "Chapter 10",\n'
+        '  "summary": "A battle.",\n'
+        '  "content": ["Line one."],\n'
+        '  "entities": {\n'
+        '    "characters": {"秦銘": {"translation": "Qin Ming"}},\n'
+        '    "footnote_candidates": []\n'
+        '  }'
+    )
+    # Provider reported hitting max_tokens/length -> never recover
+    assert jr.try_recover_unclosed_root(raw_complete_shape, finish_reason="max_tokens")[0] is None
+    assert jr.try_recover_unclosed_root(raw_complete_shape, finish_reason="length")[0] is None
+    assert jr.try_recover_unclosed_root(raw_complete_shape, finish_reason="MAX_TOKENS")[0] is None
+
+    # Missing title/summary -> never recover
+    raw_no_title = (
+        '{\n'
+        '  "content": ["Line one."],\n'
+        '  "entities": {"characters": {}, "footnote_candidates": []}'
+    )
+    parsed, reason = jr.try_recover_unclosed_root(raw_no_title)
+    assert parsed is None and reason == "missing_required_fields"
+
+
+def test_streamed_reasoning_tokens_do_not_skew_progress_ratio():
+    """Provider-billed completion_tokens (which include reasoning/thinking) go
+    to log_api_call, while update_token_ratio stays calibrated to visible text."""
+    from providers.base import StreamingResponse
+
+    payload = json.dumps({
+        "title": "Chapter 1",
+        "chapter": 1,
+        "summary": "Short.",
+        "content": ["Hello world."],
+        "entities": {"characters": {}},
+    })
+
+    class _ThinkingProvider:
+        provider_name = "Fake Thinking"
+        supports_mcp_tools = False
+
+        def chat_completion(self, **kwargs):
+            st = StreamingResponse(iter([
+                types.SimpleNamespace(text=payload, done=False),
+                types.SimpleNamespace(text="", done=True),
+            ]))
+            st.usage = {
+                "prompt_tokens": 2000,
+                "completion_tokens": 4000,  # includes ~3970 thinking tokens
+                "total_tokens": 6000,
+                "cached_tokens": 1500,
+            }
+            return st
+
+        def get_streaming_content(self, chunk):
+            return chunk.text
+
+        def is_stream_complete(self, chunk):
+            return chunk.done
+
+        def validate_json_response(self, text):
+            return json.loads(text)
+
+    cfg = MagicMock()
+    cfg.translation_model = "fake:thinking"
+    cfg.get_client.return_value = (_ThinkingProvider(), "thinking-1")
+    cfg.get_max_chars.return_value = 100000
+    cfg.repetition_guard = False
+    cfg.entity_note_updates = False
+    cfg.json_auto_repair = True
+
+    db = MagicMock()
+    db.get_book.return_value = {"id": 1, "source_language": "zh", "title": "T"}
+    db.get_book_prompt_template.return_value = None
+    db.get_entities_snapshot.return_value = {"characters": {}}
+    db.get_book_categories.return_value = ["characters"]
+    db.get_book_gendered_categories.return_value = ["characters"]
+    db.get_token_ratio.return_value = 1.0
+    db.find_new_entities.return_value = {}
+    db.combine_json_entities.side_effect = lambda a, b: a
+
+    eng = TranslationEngine(cfg, MagicMock(), db)
+    eng.generate_system_prompt = lambda *a, **k: "SYSTEM"
+    eng.apply_historic_notes = lambda *a, **k: False
+    eng._inline_footnote_section = lambda *a, **k: ""
+    eng._mcp_tools_kwargs = lambda *a, **k: {}
+
+    eng.translate_chapter(["你好世界。"], book_id=1, chapter_number=1, stream=True)
+
+    # API call accounting records billed tokens (4000)
+    log_kw = db.log_api_call.call_args.kwargs
+    assert log_kw["prompt_tokens"] == 2000
+    assert log_kw["completion_tokens"] == 4000
+    assert log_kw["total_tokens"] == 6000
+
+    # Progress calibration records visible-text estimate (len(payload) // 4), not 4000
+    ratio_args = db.update_token_ratio.call_args.args
+    assert ratio_args[2] == len(payload) // 4
+    assert ratio_args[2] < 200
+
+
+# ── Claude 2-block cache split & stream usage ────────────────────────────────
+
+def test_claude_splits_system_prompt_at_cache_boundary_and_tracks_stream_usage():
+    p = ClaudeProvider.__new__(ClaudeProvider)
+    p.max_output_tokens = 8192
+    calls = []
+
+    class _FakeMessages:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            return iter([
+                types.SimpleNamespace(
+                    type="message_start",
+                    message=types.SimpleNamespace(
+                        usage=types.SimpleNamespace(
+                            input_tokens=400,
+                            cache_read_input_tokens=6000,
+                            cache_creation_input_tokens=0,
+                            output_tokens=0,
+                        )
+                    ),
+                ),
+                types.SimpleNamespace(
+                    type="content_block_delta",
+                    delta=types.SimpleNamespace(text='{"ok": true}'),
+                ),
+                types.SimpleNamespace(
+                    type="message_delta",
+                    usage=types.SimpleNamespace(output_tokens=88),
+                ),
+                types.SimpleNamespace(type="message_stop"),
+            ])
+
+    p.client = types.SimpleNamespace(messages=_FakeMessages())
+    sys_prompt = "STATIC RULES\n\n---\n\nPRE-TRANSLATED ENTITIES:\n\n{}"
+    stream = p.chat_completion(
+        messages=[
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": "translate"},
+        ],
+        model="claude-sonnet-4-6",
+        stream=True,
+    )
+    assert len(list(stream)) == 4
+    sent_sys = calls[0]["system"]
+    assert isinstance(sent_sys, list) and len(sent_sys) == 2
+    assert sent_sys[0] == {
+        "type": "text",
+        "text": "STATIC RULES",
+        "cache_control": {"type": "ephemeral"},
+    }
+    assert sent_sys[1]["text"].startswith("---\n\nPRE-TRANSLATED ENTITIES:")
+    assert stream.usage["prompt_tokens"] == 6400
+    assert stream.usage["cached_tokens"] == 6000
+    assert stream.usage["completion_tokens"] == 88
+    assert stream.usage["total_tokens"] == 6488
+
+
+# ── Codex CLI stream usage ───────────────────────────────────────────────────
+
+def test_codex_stream_populates_usage_with_cached_tokens(tmp_path):
+    fake_bin = tmp_path / "codex"
+    fake_bin.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "_ = sys.stdin.read()\n"
+        'print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": \'{"content":["ok"]}\'}}), flush=True)\n'
+        'print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 5000, "cached_input_tokens": 3500, "output_tokens": 200}}), flush=True)\n'
+    )
+    fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IEXEC)
+    provider = CodexProvider(bin_path=str(fake_bin))
+    stream = provider.chat_completion(
+        messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+        model="gpt-6.2-sol",
+        stream=True,
+        response_format={"type": "json_object"},
+    )
+    chunks = list(stream)
+    assert provider.is_stream_complete(chunks[-1])
+    assert stream.usage == {
+        "prompt_tokens": 5000,
+        "completion_tokens": 200,
+        "total_tokens": 5200,
+        "cached_tokens": 3500,
+    }
+
+
+# ── Duplicate translation warning filtering ──────────────────────────────────
+
+def test_duplicate_translation_only_warns_when_new_entity_participates():
+    logger = MagicMock()
+    eng = _engine(logger=logger)
+    ents = {
+        "characters": {
+            "魏大人": {"translation": "Magistrate Wei"},
+            "魏縣令": {"translation": "Magistrate Wei"},
+        }
+    }
+    # Both already known -> debug only
+    eng._check_for_translation_duplicates(ents, new_entities={})
+    assert logger.warning.call_count == 0
+    assert logger.debug.call_count == 3
+
+    # One newly introduced -> warning fires
+    eng._check_for_translation_duplicates(
+        ents, new_entities={"characters": {"魏縣令": {"translation": "Magistrate Wei"}}}
+    )
+    assert logger.warning.call_count == 3

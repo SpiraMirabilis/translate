@@ -103,6 +103,100 @@ def describe_error(text: str) -> str:
         return f"{e.msg} at {e.pos}"
 
 
+_NESTED_SIBLING_TYPES = (
+    ("note_updates", dict),
+    ("footnote_candidates", list),
+)
+
+
+def try_recover_unclosed_root(
+    text: str,
+    required_list_key: Optional[str] = "content",
+    finish_reason: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Recover the specific failure where the model nests trailing top-level
+    sibling keys (``note_updates`` / ``footnote_candidates``) inside
+    ``entities``, closes ``entities`` with ``}``, and omits the single final
+    ``}`` of the root object.
+
+    Unlike a genuine mid-stream truncation (which must NEVER be repaired):
+      1. The provider did not report hitting the output-token limit
+         (``finish_reason`` is not ``length`` / ``max_tokens``).
+      2. No string is open and the unclosed-bracket stack is strictly ``["{"]``.
+      3. The text ends cleanly with ``}`` (the closing brace of ``entities``).
+      4. Standard ``json.loads(stripped + "}")`` succeeds with zero heuristic
+         rewriting.
+      5. ``required_list_key`` (when requested) is a non-empty list of strings,
+         ``title`` (non-empty string) and ``summary`` (string) are present for
+         full-chapter responses, and ``entities`` actually contains a valid
+         misplaced sibling key (``note_updates`` or ``footnote_candidates``).
+
+    Returns ``(dict, "unclosed_root_with_nested_siblings")`` or ``(None, reason)``.
+    """
+    if finish_reason and str(finish_reason).lower() in ("length", "max_tokens"):
+        return None, f"provider_truncated ({finish_reason})"
+
+    stripped = strip_fences(text)
+    if not stripped or not stripped.endswith("}"):
+        return None, "does_not_end_with_brace"
+
+    stack = []
+    in_str = esc = False
+    for ch in stripped:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in '{[':
+            stack.append(ch)
+        elif ch == '}':
+            if not stack or stack[-1] != '{':
+                return None, "mismatched_brackets"
+            stack.pop()
+        elif ch == ']':
+            if not stack or stack[-1] != '[':
+                return None, "mismatched_brackets"
+            stack.pop()
+
+    if in_str or stack != ['{']:
+        return None, "not_single_unclosed_root"
+
+    try:
+        parsed = json.loads(stripped + "}")
+    except json.JSONDecodeError as e:
+        return None, f"not_valid_with_closing_brace: {e.msg}"
+
+    if not isinstance(parsed, dict):
+        return None, "wrong_shape"
+    if required_list_key is not None:
+        lines = parsed.get(required_list_key)
+        if not isinstance(lines, list) or not lines or not all(isinstance(x, str) for x in lines):
+            return None, "wrong_shape"
+        if required_list_key == "content":
+            title = parsed.get("title")
+            summary = parsed.get("summary")
+            if not isinstance(title, str) or not title.strip() or not isinstance(summary, str):
+                return None, "missing_required_fields"
+
+    entities = parsed.get("entities")
+    if not isinstance(entities, dict):
+        return None, "no_entities"
+    has_nested_sibling = any(
+        isinstance(entities.get(k), expected_type)
+        for k, expected_type in _NESTED_SIBLING_TYPES
+    )
+    if not has_nested_sibling:
+        return None, "no_nested_sibling"
+
+    return parsed, "unclosed_root_with_nested_siblings"
+
+
 def try_repair(text: str, required_list_key: str = "content") -> Tuple[Optional[Dict[str, Any]], str]:
     """Repair *text* with json_repair and accept the result only if it is lossless.
 

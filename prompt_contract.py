@@ -356,8 +356,8 @@ _ENTITY_KEY_RULE = (
 )
 
 _EXACT_SIMILAR = (
-    "The PRE-TRANSLATED ENTITIES block above is split per category into two "
-    "sub-objects:\n"
+    "The PRE-TRANSLATED ENTITIES block in this prompt is split per category into up to two "
+    "sub-objects (empty categories or sub-objects are omitted):\n"
     "- \"exact\": entities whose source-language form appears literally in this "
     "chapter's source text. Use these translations exactly when they appear.\n"
     "- \"similar\": entities NOT necessarily in this chapter, but that share "
@@ -369,7 +369,9 @@ _EXACT_SIMILAR = (
     "them. Each \"similar\" entry carries a \"match\" field (\"prefix\", "
     "\"suffix\", or \"prefix+suffix\") indicating which part overlapped.\n\n"
     "Your response does NOT use the \"exact\"/\"similar\" split — it uses the "
-    "flat per-category structure shown in the template below."
+    "flat per-category structure shown in the template below. Any optional "
+    "channels shown in the template are top-level siblings of \"entities\", "
+    "NEVER nested inside \"entities\"."
 )
 
 

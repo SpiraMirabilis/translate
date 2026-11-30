@@ -183,7 +183,7 @@ def test_full_mode_renders_prose_and_example():
     out = response_contract_section("full", ["characters"], TEMPLATE_JSON)
     assert out.startswith("RESPONSE FORMAT:")
     assert "Output must be valid JSON" in out
-    assert "PRE-TRANSLATED ENTITIES block above" in out
+    assert "PRE-TRANSLATED ENTITIES block" in out
     assert "Each entity entry must include:" in out
     assert TEMPLATE_START in out and TEMPLATE_END in out
 

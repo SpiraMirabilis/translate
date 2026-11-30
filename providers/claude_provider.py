@@ -24,6 +24,34 @@ _MODELS_REJECTING_TEMPERATURE = set()
 _MODELS_REJECTING_EFFORT = set()
 
 
+class _ClaudeStream(StreamingResponse):
+    """StreamingResponse wrapper that captures token & cache usage from
+    Anthropic SSE events (message_start and message_delta)."""
+
+    def __next__(self):
+        chunk = super().__next__()
+        ctype = getattr(chunk, "type", None)
+        if ctype == "message_start":
+            msg = getattr(chunk, "message", None)
+            usage = getattr(msg, "usage", None)
+            if usage:
+                u = ClaudeProvider._usage_dict(usage)
+                u["cached_tokens"] = u.get("cache_read_input_tokens", 0)
+                self.usage.update(u)
+        elif ctype == "message_delta":
+            delta = getattr(chunk, "delta", None)
+            stop_reason = getattr(delta, "stop_reason", None)
+            if stop_reason:
+                self.finish_reason = "stop" if stop_reason == "end_turn" else stop_reason
+            usage = getattr(chunk, "usage", None)
+            if usage:
+                out_tok = getattr(usage, "output_tokens", 0) or 0
+                if out_tok:
+                    self.usage["completion_tokens"] = out_tok
+                    self.usage["total_tokens"] = self.usage.get("prompt_tokens", 0) + out_tok
+        return chunk
+
+
 class ClaudeProvider(ModelProvider):
     """
     Provider for Anthropic Claude models.
@@ -152,7 +180,27 @@ class ClaudeProvider(ModelProvider):
             request_params["temperature"] = temperature
 
         if system_message:
-            request_params["system"] = system_message
+            # Translation prompts place all static book instructions before the
+            # per-chapter PRE-TRANSLATED ENTITIES suffix. Putting an explicit
+            # cache breakpoint on the static prefix lets Anthropic reuse it at
+            # ~0.1x across consecutive chapters even though the dynamic suffix
+            # changes every chapter.
+            cache_boundary = "\n\n---\n\nPRE-TRANSLATED ENTITIES:"
+            if cache_boundary in system_message:
+                static_part, dynamic_tail = system_message.split(cache_boundary, 1)
+                request_params["system"] = [
+                    {
+                        "type": "text",
+                        "text": static_part,
+                        "cache_control": {"type": "ephemeral"},
+                    },
+                    {
+                        "type": "text",
+                        "text": cache_boundary.lstrip("\n") + dynamic_tail,
+                    },
+                ]
+            else:
+                request_params["system"] = system_message
 
         # Reasoning-effort control. Models that reason by default
         # (claude-sonnet-5) otherwise spend the entire max_tokens budget
@@ -207,7 +255,7 @@ class ClaudeProvider(ModelProvider):
                 raise
         
         if stream:
-            return StreamingResponse(response)
+            return _ClaudeStream(response)
         else:
             # Models with extended thinking (e.g. claude-sonnet-5) prepend
             # ThinkingBlocks; collect only the text blocks.

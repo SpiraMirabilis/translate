@@ -61,6 +61,14 @@ def normalize_categories(raw):
 # without benefit.
 INCLUDE_SIMILAR_PREFIX = True
 
+# Bounds on the reference-only "similar" bucket in entities_inside_text.
+# Without caps, a common bigram like 前輩 or 純陽 in an 800-chapter book dumps
+# 100+ unrelated entities (over 200k chars of prompt bloat) on a single chapter.
+# A handful of the most recent matches per anchor gives the full naming-pattern
+# signal at a fraction of the token cost.
+SIMILAR_MAX_PER_ANCHOR = 3
+SIMILAR_MAX_PER_CATEGORY = 25
+
 
 class DatabaseCore:
     """Connection lifecycle, schema init, and small shared JSON-file utilities."""
