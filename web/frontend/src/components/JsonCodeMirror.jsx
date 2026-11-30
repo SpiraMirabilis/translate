@@ -5,7 +5,7 @@
  * Lives in its own module so it (and the CodeMirror bundle it pulls in) can
  * be lazy-loaded — keeps JSON-editor JS out of routes that don't need it.
  */
-import CodeMirror from '@uiw/react-codemirror'
+import CodeMirror, { EditorView } from '@uiw/react-codemirror'
 import { json } from '@codemirror/lang-json'
 
 export default function JsonCodeMirror({ value, onChange, minHeight = '200px', maxHeight = '400px' }) {
@@ -13,7 +13,7 @@ export default function JsonCodeMirror({ value, onChange, minHeight = '200px', m
     <CodeMirror
       value={value}
       onChange={onChange}
-      extensions={[json()]}
+      extensions={[json(), EditorView.lineWrapping]}
       theme="dark"
       minHeight={minHeight}
       maxHeight={maxHeight}

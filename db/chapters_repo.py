@@ -437,6 +437,7 @@ class ChaptersRepo:
                 SELECT chapter_number, title, summary
                 FROM chapters
                 WHERE book_id = ?
+                  AND chapter_number >= 1
                   AND chapter_number < ?
                   AND summary IS NOT NULL
                   AND TRIM(summary) != ''

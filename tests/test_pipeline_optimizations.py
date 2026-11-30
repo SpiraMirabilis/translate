@@ -663,3 +663,240 @@ def test_json_recovery_handles_compact_single_line_payloads():
 
     # Complete compact payload classifies as COMPLETE
     assert jr.classify(compact_broken + "}") == jr.COMPLETE
+
+
+# ── Review follow-up fixes ──────────────────────────────────────────────────
+
+def test_duplicate_translation_detects_new_vs_existing_when_model_emits_only_new():
+    logger = MagicMock()
+    eng = _engine(logger=logger)
+    existing = {
+        "characters": {
+            "秦銘": {"translation": "Qin Ming"},
+            "魏大人": {"translation": "Magistrate Wei"},
+            "魏縣令": {"translation": "Magistrate Wei"},
+        }
+    }
+    # Model only emits newly introduced entity (PR #7 contract); collides with existing 秦銘
+    emitted = {"characters": {"小秦": {"translation": "Qin Ming"}}}
+    eng._check_for_translation_duplicates(
+        emitted, new_entities=emitted, existing_entities=existing
+    )
+    assert logger.warning.call_count == 3
+
+    # Re-echoing an existing entity must NOT self-warn against itself
+    logger.reset_mock()
+    echoed = {"characters": {"秦銘": {"translation": "Qin Ming"}}}
+    eng._check_for_translation_duplicates(
+        echoed, new_entities={}, existing_entities=existing
+    )
+    assert logger.warning.call_count == 0
+    assert logger.debug.call_count == 0
+
+
+def test_get_recent_chapter_summaries_excludes_discussion_chapter_zero():
+    import sqlite3
+    from contextlib import contextmanager
+    from db.chapters_repo import ChaptersRepo
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE chapters (book_id INT, chapter_number INT, title TEXT, summary TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO chapters VALUES (?, ?, ?, ?)",
+        [
+            (1, 0, "Book Discussion", "Sentinel discussion thread summary."),
+            (1, 1, "Chapter One", "Real chapter 1 summary."),
+        ],
+    )
+    conn.commit()
+
+    class _FakeRepo(ChaptersRepo):
+        def __init__(self):
+            self.logger = MagicMock()
+
+        @contextmanager
+        def _conn(self, dict_rows=False):
+            yield conn
+
+    res = _FakeRepo().get_recent_chapter_summaries(1, before_chapter=2, limit=3)
+    assert res == [{"chapter": 1, "title": "Chapter One", "summary": "Real chapter 1 summary."}]
+
+
+def test_gemini_unspecified_finish_reason_does_not_mask_max_tokens():
+    from providers.base import StreamingResponse
+
+    broken_nested = (
+        '{"title":"Ch 1","chapter":1,"summary":"S","content":["Line one."],'
+        '"entities":{"characters":{},"note_updates":{"林风":{"note":"Updated.","reason":"R"}}}'
+    )
+    valid_retry = json.dumps({
+        "title": "Ch 1",
+        "chapter": 1,
+        "summary": "S",
+        "content": ["Line one."],
+        "entities": {"characters": {}},
+    })
+    attempt_num = {"n": 0}
+
+    class _FakeGeminiStreamProvider:
+        provider_name = "Google Gemini"
+        supports_mcp_tools = False
+
+        def chat_completion(self, **kwargs):
+            attempt_num["n"] += 1
+            if attempt_num["n"] == 1:
+                chunks = [
+                    types.SimpleNamespace(
+                        text=broken_nested[:40],
+                        candidates=[types.SimpleNamespace(
+                            finish_reason=types.SimpleNamespace(name="FINISH_REASON_UNSPECIFIED")
+                        )],
+                        done=False,
+                    ),
+                    types.SimpleNamespace(
+                        text=broken_nested[40:],
+                        candidates=[types.SimpleNamespace(
+                            finish_reason=types.SimpleNamespace(name="MAX_TOKENS")
+                        )],
+                        done=True,
+                    ),
+                ]
+            else:
+                chunks = [
+                    types.SimpleNamespace(
+                        text=valid_retry,
+                        candidates=[types.SimpleNamespace(
+                            finish_reason=types.SimpleNamespace(name="STOP")
+                        )],
+                        done=True,
+                    ),
+                ]
+            return StreamingResponse(iter(chunks))
+
+        def get_streaming_content(self, chunk):
+            return chunk.text
+
+        def is_stream_complete(self, chunk):
+            return chunk.done
+
+        def validate_json_response(self, text):
+            return json.loads(text)
+
+    cfg = MagicMock()
+    cfg.translation_model = "gemini:test"
+    cfg.get_client.return_value = (_FakeGeminiStreamProvider(), "gemini-test")
+    cfg.get_max_chars.return_value = 100000
+    cfg.repetition_guard = False
+    cfg.entity_note_updates = False
+    cfg.json_auto_repair = True
+
+    db = MagicMock()
+    db.get_book.return_value = {"id": 1, "source_language": "zh", "title": "T"}
+    db.get_book_prompt_template.return_value = None
+    db.get_entities_snapshot.return_value = {"characters": {}}
+    db.get_book_categories.return_value = ["characters"]
+    db.get_book_gendered_categories.return_value = ["characters"]
+    db.get_token_ratio.return_value = 1.0
+    db.find_new_entities.return_value = {}
+    db.combine_json_entities.side_effect = lambda a, b: a
+
+    eng = TranslationEngine(cfg, MagicMock(), db)
+    eng.generate_system_prompt = lambda *a, **k: "SYSTEM"
+    eng.apply_historic_notes = lambda *a, **k: False
+    eng._inline_footnote_section = lambda *a, **k: ""
+    eng._mcp_tools_kwargs = lambda *a, **k: {}
+
+    res = eng.translate_chapter(["正文。"], book_id=1, chapter_number=1, stream=True)
+    # Attempt 1 hit MAX_TOKENS after an earlier FINISH_REASON_UNSPECIFIED chunk,
+    # so it must have retried rather than recovering the truncated payload.
+    assert attempt_num["n"] == 2
+    assert res["end_object"]["content"] == ["Line one."]
+
+
+def test_translate_chapter_prefers_explicit_chapter_number_over_echoed_example():
+    from providers.base import StreamingResponse
+
+    # Model mistakenly echoes chapter=3 from the static worked example while translating ch 42
+    payload = json.dumps({
+        "title": "Chapter 42",
+        "chapter": 3,
+        "summary": "S",
+        "content": ["Hello."],
+        "entities": {"characters": {"新角色": {"translation": "New Char"}}},
+    })
+
+    class _Provider:
+        provider_name = "Fake"
+        supports_mcp_tools = False
+
+        def chat_completion(self, **kwargs):
+            return StreamingResponse(iter([
+                types.SimpleNamespace(text=payload, done=True),
+            ]))
+
+        def get_streaming_content(self, chunk):
+            return chunk.text
+
+        def is_stream_complete(self, chunk):
+            return chunk.done
+
+        def validate_json_response(self, text):
+            return json.loads(text)
+
+    cfg = MagicMock()
+    cfg.translation_model = "fake:m"
+    cfg.get_client.return_value = (_Provider(), "m")
+    cfg.get_max_chars.return_value = 100000
+    cfg.repetition_guard = False
+    cfg.entity_note_updates = False
+    cfg.json_auto_repair = True
+
+    db = MagicMock()
+    db.get_book.return_value = {"id": 1, "source_language": "zh", "title": "T"}
+    db.get_book_prompt_template.return_value = None
+    db.get_entities_snapshot.return_value = {"characters": {}}
+    db.get_book_categories.return_value = ["characters"]
+    db.get_book_gendered_categories.return_value = ["characters"]
+    db.get_token_ratio.return_value = 1.0
+    db.find_new_entities.side_effect = lambda old, new: EntitiesRepo.find_new_entities(None, old, new)
+    db.combine_json_entities.side_effect = lambda a, b: EntitiesRepo.combine_json_entities(None, a, b)
+
+    eng = TranslationEngine(cfg, MagicMock(), db)
+    eng.generate_system_prompt = lambda *a, **k: "SYSTEM"
+    eng.apply_historic_notes = lambda *a, **k: False
+    eng._inline_footnote_section = lambda *a, **k: ""
+    eng._mcp_tools_kwargs = lambda *a, **k: {}
+
+    res = eng.translate_chapter(["新角色出场。"], book_id=1, chapter_number=42, stream=True)
+    assert res["current_chapter"] == 42
+    assert res["end_object"]["entities"]["characters"]["新角色"]["last_chapter"] == 42
+
+
+def test_claude_does_not_emit_empty_static_block_when_boundary_leads_prompt():
+    p = ClaudeProvider.__new__(ClaudeProvider)
+    p.max_output_tokens = 8192
+    calls = []
+
+    class _FakeMessages:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            return types.SimpleNamespace(
+                content=[types.SimpleNamespace(type="text", text="ok")],
+                stop_reason="end_turn",
+                usage=types.SimpleNamespace(input_tokens=1, output_tokens=1),
+                model="m",
+            )
+
+    p.client = types.SimpleNamespace(messages=_FakeMessages())
+    sys_prompt = "\n\n---\n\nPRE-TRANSLATED ENTITIES:\n\n{}"
+    p.chat_completion(
+        messages=[
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": "hi"},
+        ],
+        model="claude-sonnet-4-6",
+        stream=False,
+    )
+    assert calls[0]["system"] == sys_prompt

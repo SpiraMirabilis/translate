@@ -188,17 +188,20 @@ class ClaudeProvider(ModelProvider):
             cache_boundary = "\n\n---\n\nPRE-TRANSLATED ENTITIES:"
             if cache_boundary in system_message:
                 static_part, dynamic_tail = system_message.split(cache_boundary, 1)
-                request_params["system"] = [
-                    {
-                        "type": "text",
-                        "text": static_part,
-                        "cache_control": {"type": "ephemeral"},
-                    },
-                    {
-                        "type": "text",
-                        "text": cache_boundary.lstrip("\n") + dynamic_tail,
-                    },
-                ]
+                if static_part.strip():
+                    request_params["system"] = [
+                        {
+                            "type": "text",
+                            "text": static_part,
+                            "cache_control": {"type": "ephemeral"},
+                        },
+                        {
+                            "type": "text",
+                            "text": cache_boundary.lstrip("\n") + dynamic_tail,
+                        },
+                    ]
+                else:
+                    request_params["system"] = system_message
             else:
                 request_params["system"] = system_message
 

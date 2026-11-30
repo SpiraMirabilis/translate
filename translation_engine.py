@@ -2137,10 +2137,12 @@ class TranslationEngine:
                                     if _fr:
                                         chunk_finish_reason = str(_fr)
                                 _cands = getattr(stream_chunk, "candidates", None)
-                                if _cands and not chunk_finish_reason:
+                                if _cands:
                                     _fr = getattr(_cands[0], "finish_reason", None)
                                     if _fr:
-                                        chunk_finish_reason = getattr(_fr, "name", str(_fr))
+                                        _fr_name = getattr(_fr, "name", str(_fr))
+                                        if _fr_name and _fr_name != "FINISH_REASON_UNSPECIFIED":
+                                            chunk_finish_reason = _fr_name
 
                                 # Check if stream is complete
                                 if provider.is_stream_complete(stream_chunk):
@@ -2459,10 +2461,15 @@ class TranslationEngine:
             self.logger.info(f"Translation of chunk {chunk_index} complete.")
             self.logger.debug(f"API call completed for chunk {chunk_index}")
 
-            # Only trust the model's chapter number from the first chunk;
-            # tolerate a model that omits the field entirely.
+            # Prefer an explicitly supplied chapter_number over the model's
+            # self-reported chapter (the static worked example always shows
+            # chapter 3 for prefix caching); only fall back to chunk 1's field
+            # when no chapter_number was supplied.
             if chunk_index == 1:
-                current_chapter = parsed_chunk.get('chapter', current_chapter)
+                if isinstance(chapter_number, int) and not isinstance(chapter_number, bool) and chapter_number > 0:
+                    current_chapter = chapter_number
+                else:
+                    current_chapter = parsed_chunk.get('chapter', current_chapter)
 
             end_object = self.combine_json_chunks(end_object, parsed_chunk, current_chapter)
 
@@ -2514,8 +2521,13 @@ class TranslationEngine:
         # Check for duplicate entities based on translation value (only warn loudly
         # when a newly-added entity introduces or participates in the collision;
         # pre-existing glossary aliases are logged at debug to avoid log spam).
+        # Pass real_old_entities so collisions between a newly introduced entity
+        # and an existing glossary entry are still caught even when the model
+        # omits already-known entities from reply["entities"].
         self._check_for_translation_duplicates(
-            end_object['entities'], new_entities=totally_new_entities
+            end_object['entities'],
+            new_entities=totally_new_entities,
+            existing_entities=real_old_entities,
         )
         
         # Build new_entities from the categories relevant to this book
@@ -2649,7 +2661,7 @@ class TranslationEngine:
             result.insert(t + offset, make_marker(mid))
         return result
 
-    def _check_for_translation_duplicates(self, entities_dict, new_entities=None):
+    def _check_for_translation_duplicates(self, entities_dict, new_entities=None, existing_entities=None):
         """
         Check for duplicate translations across different categories or within the same category
         and log warnings for manual review.
@@ -2658,9 +2670,15 @@ class TranslationEngine:
         glossary aliases (e.g. 魏大人 / 魏縣令 -> Magistrate Wei) are logged at
         DEBUG rather than WARNING on every chapter they co-occur in.
 
+        When ``existing_entities`` is also supplied, ``translation_map`` is seeded
+        from the existing glossary so collisions between a newly introduced entity
+        and a pre-existing entity are still caught even when the model only emits
+        new entities in ``entities_dict``.
+
         Args:
             entities_dict (dict): Dictionary of entities organized by category
             new_entities (dict, optional): Newly discovered entities this chapter
+            existing_entities (dict, optional): Pre-run glossary snapshot
         """
         new_keys = None
         if new_entities is not None:
@@ -2669,18 +2687,35 @@ class TranslationEngine:
                 if isinstance(cat_ents, dict):
                     new_keys.update(cat_ents.keys())
 
-        # Create a mapping of translations to their sources
+        # Create a mapping of translations to their sources, optionally seeded
+        # with pre-existing glossary entries (never warning on pre-existing pairs).
         translation_map = {}
+        if existing_entities:
+            for category, entities in existing_entities.items():
+                if not isinstance(entities, dict):
+                    continue
+                for key, data in entities.items():
+                    if not isinstance(data, dict):
+                        continue
+                    translation = data.get('translation', '')
+                    if translation and translation not in translation_map:
+                        translation_map[translation] = (category, key)
 
         for category, entities in entities_dict.items():
+            if not isinstance(entities, dict):
+                continue
             for key, data in entities.items():
+                if not isinstance(data, dict):
+                    continue
                 translation = data.get('translation', '')
                 if not translation:
                     continue
 
                 if translation in translation_map:
-                    # Found a duplicate translation
+                    # Found a duplicate translation (skip self-match against seeded existing_entities)
                     prev_category, prev_key = translation_map[translation]
+                    if prev_key == key:
+                        continue
                     log_fn = (
                         self.logger.warning
                         if (new_keys is None or key in new_keys or prev_key in new_keys)
