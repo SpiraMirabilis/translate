@@ -258,6 +258,7 @@ def test_research_filters_events_and_preserves_isolation(fake, monkeypatch, stre
     assert 'web_search="disabled"' in overrides
     assert "book_id=7" in logged["instructions"] and "chapter 3" in logged["instructions"]
     assert "do not use `exec` / Code Mode" in logged["instructions"]
+    assert "t9_search_entities (with regex=true)" in logged["instructions"]
 
 
 @pytest.mark.parametrize("scope", [{}, {"chapter_number": None}, {"book_id": False}, {"chapter_number": 1.5}])

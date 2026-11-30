@@ -238,7 +238,8 @@ class CodexProvider(ModelProvider):
             system_prompt += (
                 "\n- Call the t9_* tools directly; do not use `exec` / Code Mode "
                 "(unavailable in this environment). Prefer combining multiple terms "
-                "into one regex in a single t9_search_entities or t9_grep_book call."
+                "into one regex in a single t9_search_entities (with regex=true) "
+                "or t9_grep_book call."
             )
         if json_mode:
             user_prompt += (
