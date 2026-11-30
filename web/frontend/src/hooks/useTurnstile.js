@@ -25,6 +25,14 @@ export function useTurnstile(siteKey, themeName = 'auto') {
   const widgetIdRef = useRef(null)
   const [token, setToken] = useState('')
 
+  const removeWidget = useCallback(() => {
+    if (widgetIdRef.current != null && window.turnstile) {
+      try { window.turnstile.remove(widgetIdRef.current) } catch { /* ignore */ }
+    }
+    widgetIdRef.current = null
+    setToken('')
+  }, [])
+
   const render = useCallback(() => {
     if (!siteKey || !containerRef.current || widgetIdRef.current != null) return
     if (!window.turnstile) return
@@ -32,35 +40,34 @@ export function useTurnstile(siteKey, themeName = 'auto') {
       sitekey: siteKey,
       callback: (t) => setToken(t),
       'expired-callback': () => setToken(''),
+      'error-callback': () => setToken(''),
       theme: themeName,
     })
   }, [siteKey, themeName])
 
   useEffect(() => {
-    if (!siteKey) return
+    if (!siteKey) {
+      removeWidget()
+      return
+    }
     const script = ensureScript()
     if (window.turnstile) {
       render()
-      return
+      return () => removeWidget()
     }
     if (script) {
       script.addEventListener('load', render)
-      return () => script.removeEventListener('load', render)
-    }
-  }, [siteKey, render])
-
-  useEffect(() => {
-    return () => {
-      if (widgetIdRef.current != null && window.turnstile) {
-        try { window.turnstile.remove(widgetIdRef.current) } catch { /* ignore */ }
-        widgetIdRef.current = null
+      return () => {
+        script.removeEventListener('load', render)
+        removeWidget()
       }
     }
-  }, [])
+    return () => removeWidget()
+  }, [siteKey, render, removeWidget])
 
   const reset = useCallback(() => {
     if (widgetIdRef.current != null && window.turnstile) {
-      window.turnstile.reset(widgetIdRef.current)
+      try { window.turnstile.reset(widgetIdRef.current) } catch { /* ignore */ }
       setToken('')
     }
   }, [])

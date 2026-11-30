@@ -20,18 +20,15 @@ function buildTree(flat) {
 
 function renderNode(node, byParent, ownUuid, theme, callbacks, level) {
   const children = byParent.get(node.id) || []
-  const indentLevel = Math.min(level, MAX_VISUAL_DEPTH)
-  const indentClass = [
-    '',
-    'ml-3 sm:ml-6 pl-2 border-l',
-    'ml-3 sm:ml-6 pl-2 border-l',
-    'ml-3 sm:ml-6 pl-2 border-l',
-    'ml-3 sm:ml-6 pl-2 border-l',
-    'ml-3 sm:ml-6 pl-2 border-l',
-  ][indentLevel]
+  // Only indent up to MAX_VISUAL_DEPTH; deeper replies stay flush with their
+  // parent so narrow mobile screens aren't squeezed into single-word columns.
+  const shouldIndent = level > 0 && level <= MAX_VISUAL_DEPTH
+  const indentClass = shouldIndent
+    ? `ml-3 sm:ml-6 pl-2 border-l ${theme.threadBorder || 'border-stone-200'}`
+    : ''
 
   return (
-    <div key={node.id} className={`${level > 0 ? `${indentClass} ${theme.threadBorder || 'border-stone-200'}` : ''}`}>
+    <div key={node.id} className={indentClass}>
       <CommentItem
         comment={node}
         ownUuid={ownUuid}

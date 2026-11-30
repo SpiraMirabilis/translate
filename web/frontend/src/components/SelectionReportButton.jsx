@@ -1,24 +1,14 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Flag } from 'lucide-react'
 
 const QUOTE_MAX = 500
+const EST_HALF_W = 96
 
-/**
- * A "Report translation error" pill that appears over a text selection inside `containerRef`.
- *
- * This is what makes the quote on an error report nearly free to supply: the
- * reader highlights the wording that's wrong and the form opens already knowing
- * which passage they mean. Reporting without a selection still works — this is
- * a shortcut into the same modal, not the only way in.
- *
- * Props:
- *   containerRef - the prose subtree; selections outside it are ignored
- *   theme        - 'dark' | 'light' | 'sepia'
- *   onReport     - called with the selected text (capped) when the pill is hit
- */
 export default function SelectionReportButton({ containerRef, theme = 'dark', onReport }) {
   const [pos, setPos] = useState(null)   // { top, left } in viewport coords
   const [text, setText] = useState('')
+  const btnRef = useRef(null)
+  const timerRef = useRef(null)
 
   const hide = useCallback(() => { setPos(null); setText('') }, [])
 
@@ -38,23 +28,49 @@ export default function SelectionReportButton({ containerRef, theme = 'dark', on
     const rect = range.getBoundingClientRect()
     if (!rect || (rect.width === 0 && rect.height === 0)) return hide()
 
+    const isCoarse = window.matchMedia?.('(pointer: coarse)').matches
+    const halfW = (btnRef.current?.offsetWidth || EST_HALF_W * 2) / 2
+    const minLeft = halfW + 8
+    const maxLeft = Math.max(minLeft, window.innerWidth - halfW - 8)
+    const placeBelow = isCoarse || rect.top < 96
+    const top = placeBelow
+      ? Math.min(window.innerHeight - 44, rect.bottom + 10)
+      : Math.max(8, rect.top - 42)
+
     setText(raw.slice(0, QUOTE_MAX))
     setPos({
-      top: Math.max(8, rect.top - 42),
-      left: Math.min(
-        Math.max(8, rect.left + rect.width / 2),
-        window.innerWidth - 8,
-      ),
+      top,
+      left: Math.min(Math.max(minLeft, rect.left + rect.width / 2), maxLeft),
     })
   }, [containerRef, hide])
 
+  // Refine horizontal clamp once the real button width is measurable.
+  useLayoutEffect(() => {
+    if (!pos || !btnRef.current) return
+    const halfW = btnRef.current.offsetWidth / 2
+    const minLeft = halfW + 8
+    const maxLeft = Math.max(minLeft, window.innerWidth - halfW - 8)
+    const clamped = Math.min(Math.max(minLeft, pos.left), maxLeft)
+    if (Math.abs(clamped - pos.left) > 1) {
+      setPos(prev => (prev ? { ...prev, left: clamped } : prev))
+    }
+  }, [pos])
+
   useEffect(() => {
-    // mouseup/touchend catch the end of a drag; selectionchange catches
-    // keyboard selection and, importantly, the click that clears one.
-    const onEnd = () => setTimeout(sync, 0)
+    const scheduleSync = (delay = 0) => {
+      clearTimeout(timerRef.current)
+      timerRef.current = setTimeout(sync, delay)
+    }
+    const onEnd = () => scheduleSync(0)
     const onSelectionChange = () => {
       const sel = window.getSelection()
-      if (!sel || sel.isCollapsed) hide()
+      if (!sel || sel.isCollapsed) {
+        clearTimeout(timerRef.current)
+        hide()
+      } else {
+        // Debounced sync catches touch-handle adjustments and keyboard selection.
+        scheduleSync(150)
+      }
     }
     const onKeyDown = (e) => { if (e.key === 'Escape') hide() }
 
@@ -67,6 +83,7 @@ export default function SelectionReportButton({ containerRef, theme = 'dark', on
     window.addEventListener('scroll', hide, true)
     window.addEventListener('resize', hide)
     return () => {
+      clearTimeout(timerRef.current)
       document.removeEventListener('mouseup', onEnd)
       document.removeEventListener('touchend', onEnd)
       document.removeEventListener('selectionchange', onSelectionChange)
@@ -87,12 +104,13 @@ export default function SelectionReportButton({ containerRef, theme = 'dark', on
 
   return (
     <button
+      ref={btnRef}
       type="button"
-      // mousedown, not click: a click would first collapse the selection.
-      onMouseDown={(e) => { e.preventDefault(); onReport(text); hide() }}
+      // pointerdown, not click: a click would first collapse the selection.
+      onPointerDown={(e) => { e.preventDefault(); onReport(text); hide() }}
       style={{ top: pos.top, left: pos.left, transform: 'translateX(-50%)' }}
       className={`fixed z-50 flex items-center gap-1.5 rounded-full border px-3 py-1.5
-                  text-xs font-medium shadow-lg transition-colors ${pill}`}
+                  text-xs font-medium shadow-lg transition-colors whitespace-nowrap ${pill}`}
     >
       <Flag size={13} />
       Report translation error

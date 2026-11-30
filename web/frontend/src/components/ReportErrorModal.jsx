@@ -90,7 +90,16 @@ function SearchPicker({
   }
 
   return (
-    <div className="relative" ref={boxRef}>
+    <div
+      className="relative"
+      ref={boxRef}
+      onBlur={(e) => {
+        if (!boxRef.current?.contains(e.relatedTarget)) {
+          setOpen(false)
+          setQuery('')
+        }
+      }}
+    >
       <input
         id={inputId}
         type="text"
@@ -191,8 +200,13 @@ function BookPicker({ value, onChange, books, tokens, inputId }) {
  *   initialQuote   - text the reader highlighted, if any
  *   theme          - 'dark' | 'light' | 'sepia'
  */
-export default function ReportErrorModal({
-  open, onClose, bookId, bookTitle, books = null, chapters = [],
+export default function ReportErrorModal(props) {
+  if (!props.open) return null
+  return <ReportErrorModalInner {...props} />
+}
+
+function ReportErrorModalInner({
+  onClose, bookId, bookTitle, books = null, chapters = [],
   defaultChapter = null, initialQuote = '', theme = 'dark',
 }) {
   const pickingBook = bookId == null && Array.isArray(books)
@@ -202,7 +216,7 @@ export default function ReportErrorModal({
   const pickedChaptersQuery = useQuery({
     queryKey: ['public', 'books', 'detail', String(effectiveBookId), 'chapters'],
     queryFn: () => publicApi.listChapters(effectiveBookId),
-    enabled: open && pickingBook && effectiveBookId != null,
+    enabled: pickingBook && effectiveBookId != null,
   })
   const chapterOptions = pickingBook ? (pickedChaptersQuery.data?.chapters || []) : chapters
   const [chapterNumber, setChapterNumber] = useState(defaultChapter)
@@ -217,6 +231,7 @@ export default function ReportErrorModal({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState(false)
+  const closeTimerRef = useRef(null)
 
   const isDark = theme === 'dark'
   const isSepia = theme === 'sepia'
@@ -224,12 +239,12 @@ export default function ReportErrorModal({
     panel: isDark ? 'bg-slate-800' : isSepia ? 'bg-amber-50' : 'bg-white',
     border: isDark ? 'border-slate-700' : isSepia ? 'border-amber-200' : 'border-stone-200',
     primary: isDark ? 'text-slate-100' : isSepia ? 'text-amber-950' : 'text-gray-900',
-    secondary: isDark ? 'text-slate-400' : isSepia ? 'text-amber-800' : 'text-gray-500',
-    muted: isDark ? 'text-slate-500' : isSepia ? 'text-amber-700/70' : 'text-gray-400',
+    secondary: isDark ? 'text-slate-400' : isSepia ? 'text-amber-800' : 'text-gray-600',
+    muted: isDark ? 'text-slate-400' : isSepia ? 'text-amber-800/75' : 'text-gray-500',
     input: isDark
       ? 'bg-slate-900 border-slate-600 text-slate-100 placeholder-slate-500'
       : isSepia
-        ? 'bg-amber-100/50 border-amber-300 text-amber-950 placeholder-amber-700/50'
+        ? 'bg-amber-100/50 border-amber-300 text-amber-950 placeholder-amber-800/50'
         : 'bg-white border-stone-300 text-gray-900 placeholder-gray-400',
     dropdown: isDark
       ? 'bg-slate-900 border-slate-600 text-slate-100'
@@ -239,25 +254,33 @@ export default function ReportErrorModal({
     pill: isDark
       ? 'border-slate-600 text-slate-300 hover:bg-slate-700/60'
       : isSepia ? 'border-amber-300 text-amber-900 hover:bg-amber-100'
-        : 'border-stone-300 text-gray-600 hover:bg-stone-100',
+        : 'border-stone-300 text-gray-700 hover:bg-stone-100',
     pillOn: 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-600',
     hover: isDark ? 'hover:bg-slate-700/60' : isSepia ? 'hover:bg-amber-100' : 'hover:bg-stone-100',
   }
-  const turnstileTheme = isDark ? 'dark' : isSepia ? 'light' : 'auto'
+  const turnstileTheme = isDark ? 'dark' : 'light'
 
   const { ref: tsRef, token: tsToken, reset: tsReset } = useTurnstile(
     interacted ? siteKey : '', turnstileTheme,
   )
 
-  // Re-seed when the host reopens the modal with a different chapter or a
-  // freshly highlighted passage.
+  // Clear auto-close timeout on unmount + Escape close + body scroll lock.
   useEffect(() => {
-    if (!open) return
-    setChapterNumber(defaultChapter)
-    setQuote(initialQuote)
-    setError('')
-    setSuccess(false)
-  }, [open, defaultChapter, initialQuote])
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => {
+      clearTimeout(closeTimerRef.current)
+      document.body.style.overflow = prevOverflow
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [onClose])
 
   // Defer the site-key fetch and the widget until the reader actually starts
   // filling the form in — most people open it, read it, and close it.
@@ -268,8 +291,6 @@ export default function ReportErrorModal({
       .then(data => setSiteKey(data.site_key || ''))
       .catch(() => {})
   }, [interacted])
-
-  if (!open) return null
 
   const markInteracted = () => { if (!interacted) setInteracted(true) }
 
@@ -295,7 +316,7 @@ export default function ReportErrorModal({
         turnstile_token: tsToken || '',
       })
       setSuccess(true)
-      setTimeout(onClose, 2500)
+      closeTimerRef.current = setTimeout(onClose, 2500)
     } catch (err) {
       setError(err.detail || err.message || 'Could not submit the report.')
       tsReset()
@@ -369,12 +390,13 @@ export default function ReportErrorModal({
             )}
 
             <div>
-              <span className={labelClass}>What kind of problem?</span>
+              <span className={labelClass}>What kind of problem? <span className="text-rose-500">*</span></span>
               <div className="flex flex-wrap gap-1.5">
                 {REPORT_TYPES.map(t => (
                   <button
                     key={t.id}
                     type="button"
+                    aria-pressed={reportType === t.id}
                     onClick={() => { setReportType(t.id); markInteracted() }}
                     className={`px-2.5 py-1 rounded-full border text-xs transition-colors ${
                       reportType === t.id ? tokens.pillOn : tokens.pill

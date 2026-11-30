@@ -13,8 +13,9 @@
     <link rel="icon" type="image/png" href="/favicon.png" />
     <meta http-equiv="refresh" content="15" />
     <style>
-      html, body { margin: 0; padding: 0; height: 100%; }
+      html, body { margin: 0; padding: 0; }
       body {
+        min-height: 100dvh;
         background: #0f172a;
         color: #cbd5e1;
         font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -25,6 +26,7 @@
         box-sizing: border-box;
       }
       .card {
+        margin: auto;
         width: 100%;
         max-width: 42rem;
         background: #1e293b;
@@ -58,7 +60,7 @@
       <div class="body">
         <p class="tagline">The library tender is mid-cultivation. Please sit patiently and try again in a moment.</p>
         <p class="subtle">This page will retry automatically every 15 seconds.</p>
-        <a class="button" href="/">Try again</a>
+        <a class="button" href="" onclick="window.location.reload(); return false;">Try again</a>
       </div>
     </div>
   </body>

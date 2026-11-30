@@ -8,10 +8,14 @@
 //
 // App.jsx sets the flag from /api/auth/status before it renders any route,
 // so every caller sees the settled value.
-let publicOnly = false
+let publicOnly = typeof document !== 'undefined' && !!document.getElementById('library-data')
 
 export function setPublicOnly(value) {
   publicOnly = !!value
+}
+
+export function isPublicOnly() {
+  return publicOnly
 }
 
 /** The Library landing path, with an optional "?query" suffix. */

@@ -17,7 +17,9 @@ const HL_CLASS = 'term-note'
 // fight with an existing interaction, and code spans are verbatim by definition.
 const SKIP_SELECTOR = `a, code, pre, sup, .footnote-ref, .${HL_CLASS}`
 
-const WORD_CHAR = /[A-Za-z0-9]/
+// Alphabetic/numeric word character for boundary checks (Latin, accented letters,
+// Cyrillic, Greek, digits) — excludes CJK scripts which don't use word spaces.
+const WORD_CHAR = /^(?!\p{Script=Han})(?!\p{Script=Hiragana})(?!\p{Script=Katakana})[\p{L}\p{N}]$/u
 
 function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -92,6 +94,8 @@ function highlightTextNode(node, matcher, colorFor) {
     const span = document.createElement('span')
     span.className = HL_CLASS
     span.textContent = key
+    span.tabIndex = 0
+    span.setAttribute('role', 'button')
     span.dataset.note = term.note
     span.dataset.term = term.translation || key
     span.style.borderBottom = `1px dotted ${colorFor(term)}`
@@ -126,10 +130,12 @@ export function applyTermHighlights(root, matcher, colorFor = () => 'currentColo
 export function clearTermHighlights(root) {
   if (!root) return
   const spans = root.querySelectorAll(`span.${HL_CLASS}`)
+  const parents = new Set()
   for (const span of spans) {
     const parent = span.parentNode
     if (!parent) continue
     parent.replaceChild(document.createTextNode(span.textContent), span)
-    parent.normalize()
+    parents.add(parent)
   }
+  for (const parent of parents) parent.normalize()
 }

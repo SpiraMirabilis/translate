@@ -29,7 +29,10 @@ export default function FootnotePopover({ footnote, theme, onClose, onMouseEnter
   useLayoutEffect(() => {
     const rect = footnote?.rect
     const box = boxRef.current
-    if (!rect || !box) return
+    if (!rect || !box) {
+      setPos(null)
+      return
+    }
     const margin = 8
     const gap = 6
     // Measure unconstrained — a previous placement may have left a cap on the box,
@@ -44,21 +47,29 @@ export default function FootnotePopover({ footnote, theme, onClose, onMouseEnter
     const spaceBelow = window.innerHeight - rect.bottom - gap - margin
     const spaceAbove = rect.top - gap - margin
 
+    let nextPos
     if (height <= spaceBelow) {
-      setPos({ left, top: rect.bottom + gap, maxHeight: null })
+      nextPos = { left, top: rect.bottom + gap, maxHeight: null }
     } else if (height <= spaceAbove) {
-      setPos({ left, top: rect.top - height - gap, maxHeight: null })
+      nextPos = { left, top: rect.top - height - gap, maxHeight: null }
     } else if (spaceAbove > spaceBelow) {
       const maxHeight = Math.max(MIN_HEIGHT, spaceAbove)
-      setPos({ left, top: Math.max(margin, rect.top - gap - maxHeight), maxHeight })
+      nextPos = { left, top: Math.max(margin, rect.top - gap - maxHeight), maxHeight }
     } else {
-      setPos({ left, top: rect.bottom + gap, maxHeight: Math.max(MIN_HEIGHT, spaceBelow) })
+      nextPos = { left, top: rect.bottom + gap, maxHeight: Math.max(MIN_HEIGHT, spaceBelow) }
     }
+    // Restore inline style before React commits so even if nextPos.left equals
+    // the previous pos.left (causing React to skip rewriting style.left), the
+    // box is never left pinned at 0px.
+    box.style.left = `${nextPos.left}px`
+    box.style.maxHeight = nextPos.maxHeight ? `${nextPos.maxHeight}px` : ''
+    setPos(nextPos)
   }, [footnote])
 
-  // Dismiss handlers. Outside click uses mousedown so it fires before any new
-  // marker's click re-opens the popover.
+  // Dismiss handlers — only attached while the popover is actually open.
+  // Uses pointerdown so touch taps outside dismiss the popover on mobile too.
   useEffect(() => {
+    if (!footnote) return
     function onDown(e) {
       if (boxRef.current && !boxRef.current.contains(e.target) &&
           !e.target.closest?.('.footnote-ref, .term-note')) {
@@ -72,17 +83,17 @@ export default function FootnotePopover({ footnote, theme, onClose, onMouseEnter
       onClose()
     }
     function onKey(e) { if (e.key === 'Escape') onClose() }
-    document.addEventListener('mousedown', onDown)
+    document.addEventListener('pointerdown', onDown)
     document.addEventListener('keydown', onKey)
     window.addEventListener('scroll', onScrollOrResize, true)
     window.addEventListener('resize', onScrollOrResize)
     return () => {
-      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('pointerdown', onDown)
       document.removeEventListener('keydown', onKey)
       window.removeEventListener('scroll', onScrollOrResize, true)
       window.removeEventListener('resize', onScrollOrResize)
     }
-  }, [onClose])
+  }, [footnote, onClose])
 
   if (!footnote) return null
 
@@ -104,6 +115,8 @@ export default function FootnotePopover({ footnote, theme, onClose, onMouseEnter
     </button>
   )
 
+  const labelAccent = isDark ? 'text-indigo-400' : isSepia ? 'text-indigo-700' : 'text-indigo-600'
+
   return (
     <div
       ref={boxRef}
@@ -112,7 +125,7 @@ export default function FootnotePopover({ footnote, theme, onClose, onMouseEnter
       onMouseLeave={onMouseLeave}
       className={`fixed z-50 max-w-[320px] rounded-lg border shadow-xl text-sm leading-relaxed overscroll-contain ${boxClass}`}
       style={{
-        left: pos ? pos.left : footnote.rect.left,
+        left: pos ? pos.left : 0,
         top: pos ? pos.top : footnote.rect.bottom + 6,
         maxHeight: pos?.maxHeight || undefined,
         overflowY: pos?.maxHeight ? 'auto' : undefined,
@@ -127,14 +140,14 @@ export default function FootnotePopover({ footnote, theme, onClose, onMouseEnter
         // when a long note scrolls.
         <>
           <div className={`sticky top-0 flex items-start gap-2 px-3 pt-3 pb-1 rounded-t-lg ${headerBg}`}>
-            <span className="font-semibold min-w-0 flex-1 break-words text-indigo-500">{footnote.label}</span>
+            <span className={`font-semibold min-w-0 flex-1 break-words ${labelAccent}`}>{footnote.label}</span>
             {closeButton}
           </div>
           <p className="px-3 pb-3 break-words">{footnote.text}</p>
         </>
       ) : (
         <div className="flex items-start gap-2 p-3">
-          <span className="font-semibold shrink-0 text-indigo-500">[{footnote.n}]</span>
+          <span className={`font-semibold shrink-0 ${labelAccent}`}>[{footnote.n}]</span>
           <span className="min-w-0 break-words">{footnote.text}</span>
           {closeButton}
         </div>

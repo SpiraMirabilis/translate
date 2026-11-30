@@ -1,6 +1,6 @@
 import {
   createBrowserRouter, createRoutesFromElements, RouterProvider,
-  Route, Navigate, Outlet, useLocation,
+  Route, Navigate, Outlet, useLocation, useRouteError, Link,
 } from 'react-router-dom'
 import {
   useState, useEffect, useRef, useCallback, createContext, useContext,
@@ -12,6 +12,7 @@ import { queryClient } from './lib/queryClient'
 import Layout from './components/Layout'
 import WsQueryBridge from './components/WsQueryBridge'
 import { JobsProvider } from './hooks/useJobs'
+import { useReaderPrefs } from './hooks/useReaderPrefs'
 // Public first-paint paths stay eager — readers should never wait on a
 // second round trip for the shell they landed on.
 import Reader from './pages/Reader'
@@ -20,7 +21,7 @@ import BookDetail from './pages/BookDetail'
 import Login from './pages/Login'
 import NotFound from './pages/NotFound'
 import { api } from './services/api'
-import { libraryHome, setPublicOnly } from './lib/libraryHome'
+import { libraryHome, setPublicOnly, isPublicOnly } from './lib/libraryHome'
 
 // Admin pages are route-split: they (and their heavy deps) load on demand,
 // keeping the entry chunk lean for public readers.
@@ -153,21 +154,63 @@ function WsProvider({ children }) {
   )
 }
 
+// Snapshot at module load before takeInlineJson() removes #library-data.
+const INITIAL_HAS_INLINE_LIBRARY =
+  typeof document !== 'undefined' && !!document.getElementById('library-data')
+
+function RouteErrorFallback() {
+  const err = useRouteError()
+  const { theme } = useReaderPrefs()
+  console.error('[RouteErrorFallback]', err)
+  return (
+    <div className={`min-h-screen ${theme.bg} ${theme.text} flex items-center justify-center p-6`}>
+      <div className="max-w-md w-full text-center space-y-4">
+        <h1 className="text-xl font-semibold">Something went wrong</h1>
+        <p className="text-sm opacity-75">
+          We ran into an unexpected error rendering this page.
+        </p>
+        <div className="flex items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium transition-colors"
+          >
+            Reload page
+          </button>
+          <Link
+            to={libraryHome()}
+            className="px-4 py-2 rounded-lg border border-current/20 text-sm font-medium hover:opacity-80 transition-opacity"
+          >
+            Back to Library
+          </Link>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ------------------------------------------------------------------
 // Auth gate — pathless layout route that guards all admin routes
 // ------------------------------------------------------------------
 function AdminGate() {
   const { authState, onLoginSuccess } = useContext(AuthContext)
   const { pathname } = useLocation()
-  const needsLogin = authState.auth_required && !authState.authenticated
-  if (needsLogin) {
-    // On the public reader process "/" IS the library: the backend serves
-    // the Library shell there rather than redirecting (a 302 on the site's
-    // root is a weak signal to crawlers), so render it in place. Only that
-    // process reports public_only, so the admin host keeps its login at "/".
-    if (authState.public_only && authState.public_library && pathname === '/') {
+  // While /api/auth/status is in flight, let the public-only root shell paint
+  // Library immediately from its inlined #library-data instead of blocking.
+  if (!authState) {
+    if (pathname === '/' && INITIAL_HAS_INLINE_LIBRARY) {
       return <Library />
     }
+    return <PageSpinner />
+  }
+  if (authState.public_only) {
+    if (authState.public_library && pathname === '/') {
+      return <Library />
+    }
+    return <NotFound publicLibrary={!!authState.public_library} />
+  }
+  const needsLogin = authState.auth_required && !authState.authenticated
+  if (needsLogin) {
     return <Login onSuccess={onLoginSuccess} />
   }
   return (
@@ -185,6 +228,7 @@ function AdminGate() {
 // 404 otherwise.
 function UnknownRoute() {
   const { authState } = useContext(AuthContext)
+  if (!authState) return <PageSpinner />
   const needsLogin = authState.auth_required && !authState.authenticated
   if (needsLogin && authState.public_library) {
     return <Navigate to={libraryHome()} replace />
@@ -200,7 +244,7 @@ function UnknownRoute() {
 // RouterProvider), so the router never needs rebuilding.
 // ------------------------------------------------------------------
 const router = createBrowserRouter(createRoutesFromElements(
-  <>
+  <Route errorElement={<RouteErrorFallback />}>
     {/* Public routes — gated server-side via auth middleware when public library is off */}
     <Route path="/library" element={<Library />} />
     <Route path="/library/about" element={lazyEl(<About />)} />
@@ -242,7 +286,7 @@ const router = createBrowserRouter(createRoutesFromElements(
     </Route>
     {/* Unknown URIs — redirect unauthenticated users to /library, else 404 */}
     <Route path="*" element={<UnknownRoute />} />
-  </>
+  </Route>
 ))
 
 export default function App() {
@@ -251,7 +295,15 @@ export default function App() {
   useEffect(() => {
     api.authStatus()
       .then(state => { setPublicOnly(state?.public_only); setAuthState(state) })
-      .catch(() => setAuthState({ auth_required: false, authenticated: true, public_library: true }))
+      .catch(() => {
+        // Fail closed for admin routes rather than mounting admin WS on transient errors.
+        setAuthState({
+          auth_required: true,
+          authenticated: false,
+          public_library: true,
+          public_only: isPublicOnly(),
+        })
+      })
   }, [])
 
   // Session expiry: any authenticated API call that gets a 401 dispatches
@@ -266,11 +318,10 @@ export default function App() {
     return () => window.removeEventListener('api:unauthorized', onUnauthorized)
   }, [])
 
-  if (!authState) {
-    return <div className="min-h-screen bg-slate-900" />
-  }
-
-  const handleLoginSuccess = () => setAuthState({ ...authState, authenticated: true })
+  const handleLoginSuccess = useCallback(
+    () => setAuthState(prev => (prev ? { ...prev, authenticated: true } : prev)),
+    []
+  )
 
   return (
     <QueryClientProvider client={queryClient}>

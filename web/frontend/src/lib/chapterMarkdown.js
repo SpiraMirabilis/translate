@@ -11,7 +11,7 @@
 // This is a SEPARATE, richer instance from components/MarkdownView.jsx (which
 // stays inline-only and tightly locked down for user-submitted comments).
 import MarkdownIt from 'markdown-it'
-import DOMPurify from 'dompurify'
+import createDOMPurify from 'dompurify'
 
 // Illustration marker: whole-line ⟦IMG:<hex>⟧ (matches illustrations.parse_marker
 // and Reader's IMG_MARKER_RE).
@@ -192,13 +192,28 @@ const PURIFY_CONFIG = {
   ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
 }
 
+// Dedicated DOMPurify instance so chapter link hooks never collide with
+// MarkdownView's comment `rel="... ugc"` hook.
+const purify = typeof window !== 'undefined' ? createDOMPurify(window) : createDOMPurify
+
 // Harden links: open in a new tab, drop referrer/page-rank.
-DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+purify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A') {
     node.setAttribute('target', '_blank')
     node.setAttribute('rel', 'nofollow noopener noreferrer')
   }
 })
+
+// markdown-it emits style="text-align:center|right|left" on GFM pipe-table cells;
+// convert to align="..." before DOMPurify strips style so pipe tables honor alignment.
+const PIPE_ALIGN_RE = /<(t[hd])\s+style="text-align:(left|center|right)">/gi
+const TABLE_WRAP_RE = /<table\b[^>]*>[\s\S]*?<\/table>/gi
+
+function sanitizeChapterHtml(rawHtml) {
+  const withAlign = rawHtml.replace(PIPE_ALIGN_RE, '<$1 align="$2">')
+  const clean = purify.sanitize(withAlign, PURIFY_CONFIG)
+  return clean.replace(TABLE_WRAP_RE, (m) => `<div class="table-wrap">${m}</div>`)
+}
 
 /**
  * Parse a Markdown document into the raw markdown-it token stream, using the
@@ -213,13 +228,13 @@ export function parseMarkdownTokens(source) {
 /** Render a Markdown document (block-level) to sanitized HTML. */
 export function renderBlock(source) {
   if (!source || !source.trim()) return ''
-  return applyInlineSentinels(DOMPurify.sanitize(md.render(source), PURIFY_CONFIG))
+  return applyInlineSentinels(sanitizeChapterHtml(md.render(source)))
 }
 
 /** Render a single line as inline-only Markdown (bold/italic/code/links). */
 export function renderInline(source) {
   if (!source || !source.trim()) return ''
-  return applyInlineSentinels(DOMPurify.sanitize(md.renderInline(source), PURIFY_CONFIG))
+  return applyInlineSentinels(purify.sanitize(md.renderInline(source), PURIFY_CONFIG))
 }
 
 /**
@@ -248,7 +263,7 @@ export function renderTable(seg) {
     (headRows.length ? `<thead>${headRows.map(rowHtml).join('')}</thead>` : '') +
     (bodyRows.length ? `<tbody>${bodyRows.map(rowHtml).join('')}</tbody>` : '') +
     '</table>'
-  return applyInlineSentinels(DOMPurify.sanitize(html, PURIFY_CONFIG))
+  return applyInlineSentinels(sanitizeChapterHtml(html))
 }
 
 /** Render any splitSegments() segment except images (those need URLs). */
@@ -266,16 +281,36 @@ const FN_DEF_RE = /^\s*\[(\d+)\]\s*[-–—]?\s*(.+)$/
 const FN_SENTINEL_RE = /⟦FN:(\d+)⟧/g
 
 /**
- * Parse footnote definitions from a content line array.
- * Returns { map: { [n]: text }, ids: Set<string> } where `ids` are the numbers
- * that have a matching definition (used to decide which inline markers to linkify).
+ * Parse footnote definitions from the trailing definition block of a content
+ * line array (mirroring backend footnotes.py::prose_end_index). Scanning from
+ * the bottom prevents mid-chapter status/chat lines like "[1] Quest started"
+ * or table cells from being hijacked as footnote definitions.
+ *
+ * Returns { map: { [n]: text }, ids: Set<string> }.
  */
 export function parseFootnotes(lines) {
-  const map = {}
-  for (const line of lines || []) {
-    if (typeof line !== 'string') continue
+  const arr = lines || []
+  const defs = []
+  let i = arr.length - 1
+  // Skip trailing blank lines
+  while (i >= 0 && typeof arr[i] === 'string' && !arr[i].trim()) i -= 1
+  // Collect contiguous trailing [n] definition lines (allowing blank lines between defs)
+  while (i >= 0) {
+    const line = arr[i]
+    if (typeof line !== 'string') break
+    if (!line.trim()) {
+      i -= 1
+      continue
+    }
     const m = line.match(FN_DEF_RE)
-    if (m) map[m[1]] = m[2].trim()
+    if (!m) break
+    defs.push([m[1], m[2].trim()])
+    i -= 1
+  }
+  const map = {}
+  for (let k = defs.length - 1; k >= 0; k -= 1) {
+    const [id, text] = defs[k]
+    map[id] = text
   }
   return { map, ids: new Set(Object.keys(map)) }
 }
@@ -356,10 +391,20 @@ export function stripFootnoteRefs(lines, fnIds) {
  * raw HTML in source, so this can't be injected pre-render). Only digits are
  * interpolated, so the markup is XSS-safe.
  */
+// Matches either an existing <a>...</a> link or a footnote sentinel so we never
+// emit invalid nested <a> tags inside an anchor.
+const ANCHOR_OR_FN_RE = /<a\b[^>]*>[\s\S]*?<\/a>|⟦FN:(\d+)⟧/gi
+
 export function linkifyFootnotes(html) {
   if (!html) return html
-  return html.replace(FN_SENTINEL_RE, (m, n) =>
-    `<a class="footnote-ref" data-fn="${n}" role="button" tabindex="0">[${n}]</a>`)
+  return html.replace(ANCHOR_OR_FN_RE, (m, n) => {
+    if (n !== undefined) {
+      return `<a class="footnote-ref" data-fn="${n}" role="button" tabindex="0">[${n}]</a>`
+    }
+    // Inside an existing <a> tag: render a non-anchor control to avoid nested <a>.
+    return m.replace(FN_SENTINEL_RE, (_, innerN) =>
+      `<span class="footnote-ref" data-fn="${innerN}" role="button" tabindex="0">[${innerN}]</span>`)
+  })
 }
 
 /**

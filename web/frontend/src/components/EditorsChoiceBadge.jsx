@@ -8,7 +8,7 @@ export default function EditorsChoiceBadge({ className = '' }) {
       className={`inline-flex items-center gap-1 rounded-full border border-amber-300/80 bg-gradient-to-b from-amber-300 to-amber-500 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-950 shadow-md ${className}`}
     >
       <Star size={10} fill="currentColor" strokeWidth={0} />
-      Editor's Choice
+      Editor&apos;s Choice
     </span>
   );
 }

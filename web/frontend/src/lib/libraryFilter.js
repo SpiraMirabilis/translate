@@ -2,7 +2,7 @@
 // Everything here takes the /api/public/books payload and returns arrays —
 // no React, so it is unit-tested directly (libraryFilter.test.js).
 import vocab from '../../../../tag_vocab.json'
-import { hasEditorsChoice } from '../utils/specialTags'
+import { hasEditorsChoice, isEditorsChoiceTag } from '../utils/specialTags'
 
 // Source-language code → display tag. Colloquial variants (kr/jp) sit beside
 // the ISO codes so a book tags correctly however it was created.
@@ -83,8 +83,10 @@ export function applyFilters(books, filters) {
     if (statuses && !statuses.includes(b.status || 'ongoing')) return false
     if (f.lang && languageTag(b) !== norm(f.lang)) return false
     if (wantTags.length) {
-      const have = new Set(tagsWithLanguage(b).map(norm))
-      if (!wantTags.every(t => have.has(t))) return false
+      const bookTags = tagsWithLanguage(b)
+      const have = new Set(bookTags.map(norm))
+      const ec = hasEditorsChoice(bookTags)
+      if (!wantTags.every(t => (isEditorsChoiceTag(t) ? ec : have.has(t)))) return false
     }
     return matchesQuery(b, f.q)
   })

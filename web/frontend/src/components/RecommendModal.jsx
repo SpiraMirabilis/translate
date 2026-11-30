@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { X, Loader2, Send, CheckCircle } from 'lucide-react'
+import { useTurnstile } from '../hooks/useTurnstile'
 
 const LANGUAGES = [
   { value: 'zh', label: 'Chinese' },
@@ -20,12 +21,15 @@ export default function RecommendModal({ onClose, theme }) {
     notes: '',
   })
   const [siteKey, setSiteKey] = useState('')
-  const [turnstileToken, setTurnstileToken] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState(false)
-  const turnstileRef = useRef(null)
-  const widgetIdRef = useRef(null)
+  const closeTimerRef = useRef(null)
+
+  const { ref: turnstileRef, token: turnstileToken, reset: resetTurnstile } = useTurnstile(
+    siteKey,
+    t?.turnstileTheme || 'light',
+  )
 
   // Fetch the Turnstile site key
   useEffect(() => {
@@ -35,47 +39,23 @@ export default function RecommendModal({ onClose, theme }) {
       .catch(() => {})
   }, [])
 
-  // Render Turnstile widget when site key is available
-  const renderTurnstile = useCallback(() => {
-    if (!siteKey || !turnstileRef.current || widgetIdRef.current != null) return
-    if (!window.turnstile) return
-    widgetIdRef.current = window.turnstile.render(turnstileRef.current, {
-      sitekey: siteKey,
-      callback: (token) => setTurnstileToken(token),
-      'expired-callback': () => setTurnstileToken(''),
-      theme: t?.turnstileTheme || 'auto',
-    })
-  }, [siteKey, t])
-
+  // Escape key close, body scroll lock, and cleanup for auto-close timer.
   useEffect(() => {
-    // Load the Turnstile script if not already loaded
-    if (document.querySelector('script[src*="turnstile"]')) {
-      // Script already loaded, render directly or wait for it
-      if (window.turnstile) {
-        renderTurnstile()
-      } else {
-        const existing = document.querySelector('script[src*="turnstile"]')
-        existing.addEventListener('load', renderTurnstile)
-        return () => existing.removeEventListener('load', renderTurnstile)
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        onClose()
       }
-      return
     }
-    const script = document.createElement('script')
-    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
-    script.async = true
-    script.onload = renderTurnstile
-    document.head.appendChild(script)
-  }, [renderTurnstile])
-
-  // Cleanup turnstile widget on unmount
-  useEffect(() => {
+    document.addEventListener('keydown', onKey)
     return () => {
-      if (widgetIdRef.current != null && window.turnstile) {
-        try { window.turnstile.remove(widgetIdRef.current) } catch { /* ignore */ }
-        widgetIdRef.current = null
-      }
+      clearTimeout(closeTimerRef.current)
+      document.body.style.overflow = prevOverflow
+      document.removeEventListener('keydown', onKey)
     }
-  }, [])
+  }, [onClose])
 
   const update = (field) => (e) => setForm(f => ({ ...f, [field]: e.target.value }))
 
@@ -103,14 +83,10 @@ export default function RecommendModal({ onClose, theme }) {
         throw new Error(data.detail || `Error ${res.status}`)
       }
       setSuccess(true)
-      setTimeout(onClose, 2500)
+      closeTimerRef.current = setTimeout(onClose, 2500)
     } catch (err) {
       setError(err.message || 'Submission failed. Please try again.')
-      // Reset turnstile on failure
-      if (widgetIdRef.current != null && window.turnstile) {
-        window.turnstile.reset(widgetIdRef.current)
-        setTurnstileToken('')
-      }
+      resetTurnstile()
     } finally {
       setSubmitting(false)
     }
@@ -129,7 +105,8 @@ export default function RecommendModal({ onClose, theme }) {
   if (success) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-        <div className={`${modalBg} rounded-xl p-8 shadow-2xl max-w-sm w-full text-center`} onClick={e => e.stopPropagation()}>
+        <div role="dialog" aria-modal="true" aria-label="Recommendation submitted"
+             className={`${modalBg} rounded-xl p-8 shadow-2xl max-w-sm w-full text-center`} onClick={e => e.stopPropagation()}>
           <CheckCircle size={48} className="mx-auto mb-4 text-emerald-500" />
           <h3 className={`text-xl font-bold ${modalText} mb-2`}>Thank you!</h3>
           <p className={subtleText}>Your recommendation has been submitted. We&apos;ll review it soon.</p>
@@ -141,13 +118,17 @@ export default function RecommendModal({ onClose, theme }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Recommend a Novel"
         className={`${modalBg} rounded-xl shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto`}
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
         <div className={`flex items-center justify-between px-6 py-4 border-b ${modalBorder}`}>
           <h2 className={`text-lg font-bold ${modalText}`}>Recommend a Novel</h2>
-          <button onClick={onClose} className={`${subtleText} hover:${modalText} transition-colors`}>
+          <button type="button" onClick={onClose} aria-label="Close"
+                  className={`${subtleText} hover:opacity-80 p-1 rounded transition-opacity`}>
             <X size={20} />
           </button>
         </div>

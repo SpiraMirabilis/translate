@@ -89,13 +89,18 @@ export function useUrlModal(name, opts = {}) {
         }
       }
       return out
-    }, { replace: false })
+    }, { replace: false, state: { urlModal: name } })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setSp, name, paramKeys.join(',')])
 
   const close = useCallback(() => {
+    // Only pop history if THIS entry was pushed by open() for this modal.
+    // A deep link (e.g. from About -> /library?modal=recommend) has idx > 0
+    // but usr.urlModal !== name, so navigate(-1) would kick the user back to
+    // the previous page instead of closing the modal in place.
     const idx = window.history.state?.idx
-    if (typeof idx === 'number' && idx > 0) {
+    const pushedByUs = window.history.state?.usr?.urlModal === name
+    if (pushedByUs && typeof idx === 'number' && idx > 0) {
       navigate(-1)
     } else {
       setSp((prev) => {
@@ -106,7 +111,7 @@ export function useUrlModal(name, opts = {}) {
       }, { replace: true })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setSp, navigate, paramKeys.join(',')])
+  }, [setSp, navigate, name, paramKeys.join(',')])
 
   // Convenience: expose id for single-key modals
   const id = paramKeys.length > 0 ? params[paramKeys[0]] : null

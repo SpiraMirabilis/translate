@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import MarkdownIt from 'markdown-it'
-import DOMPurify from 'dompurify'
+import createDOMPurify from 'dompurify'
 
 // Tight markdown allowlist for user-submitted content. Everything else
 // (images, headings, blockquotes, raw HTML, tables) is disabled at the
@@ -28,10 +28,14 @@ const PURIFY_CONFIG = {
   ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
 }
 
+// Dedicated DOMPurify instance so comment rel="... ugc" is never overwritten
+// by chapterMarkdown's afterSanitizeAttributes hook.
+const purify = typeof window !== 'undefined' ? createDOMPurify(window) : createDOMPurify
+
 // Tighten links: every <a> opens in a new tab and gets a non-followed,
 // no-referrer rel chain so user-supplied links can't pass referrer auth
 // or page-rank to the destination.
-DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+purify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A') {
     node.setAttribute('target', '_blank')
     node.setAttribute('rel', 'nofollow noopener noreferrer ugc')
@@ -42,7 +46,7 @@ export default function MarkdownView({ source, className = '' }) {
   const html = useMemo(() => {
     if (!source) return ''
     const raw = md.render(source)
-    return DOMPurify.sanitize(raw, PURIFY_CONFIG)
+    return purify.sanitize(raw, PURIFY_CONFIG)
   }, [source])
 
   return (
