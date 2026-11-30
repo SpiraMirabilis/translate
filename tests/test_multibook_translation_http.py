@@ -27,10 +27,20 @@ def gate():
 
 
 @pytest.fixture
-def stub_runs(web_app, gate, monkeypatch):
+def stub_runs(web_app, db, gate, monkeypatch):
     """Replace the per-run WebInterface factory with a blocking stub."""
     import web.api.queue_api as queue_api
     import web.api.translation as translation_api
+
+    # Seed book rows for the synthetic IDs used across these tests (with SQLite
+    # PRAGMA foreign_keys=ON matching MySQL InnoDB, translation_requests.book_id
+    # requires an existing books row).
+    with db._conn() as conn:
+        for bid in (1, 2, 3, 4, 5, 10, 14, 20, 79):
+            conn.execute(
+                "INSERT OR IGNORE INTO books (id, title) VALUES (?, ?)",
+                (bid, f"Stub Book {bid}"),
+            )
 
     def factory(job, translation_model=None, advice_model=None):
         return StubInterface(job, gate)

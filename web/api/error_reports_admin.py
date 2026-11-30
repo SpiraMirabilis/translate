@@ -118,12 +118,12 @@ def start_autofix(report_id: int):
     if not _db.get_chapter(book_id=report["book_id"], chapter_number=report["chapter_number"]):
         raise HTTPException(status_code=404, detail=f"Chapter {report['chapter_number']} not found.")
     spec = report_autofix.model_spec()
-    # One run per report: a second click re-attaches instead of paying twice.
-    if report.get("autofix_status") == "running":
-        return {"status": "running", "model": spec}
     if _config is None:
         raise HTTPException(status_code=503, detail="Auto-fix isn't configured in this process.")
-    _db.set_error_report_autofix(report_id, "running")
+    # Atomic CAS: a second click / concurrent request sees False and re-attaches
+    # instead of launching a duplicate Opus run.
+    if not _db.claim_error_report_autofix(report_id):
+        return {"status": "running", "model": spec}
     threading.Thread(
         target=report_autofix.run_autofix,
         args=(_db, _config, report_id),
@@ -158,9 +158,14 @@ def apply_autofix(report_id: int, req: AutofixApply):
     if report.get("chapter_number") is None:
         raise HTTPException(status_code=400, detail="Book-wide reports have nothing to apply.")
     with deps.chapter_save_lock(report["book_id"], report["chapter_number"]):
+        # Re-read inside the lock so a concurrent apply sees proposal["applied"]
+        # even for footnote-only or gender-only proposals that don't bump translation_date.
+        fresh_report = _db.get_error_report(report_id)
+        if not fresh_report:
+            raise HTTPException(status_code=404, detail="Error report not found")
         try:
             applied = report_autofix.apply_proposal(
-                _db, report,
+                _db, fresh_report,
                 edit_ids=req.edit_ids,
                 footnotes=[f.model_dump() for f in req.footnotes] if req.footnotes is not None else None,
                 entity_update_ids=req.entity_update_ids,

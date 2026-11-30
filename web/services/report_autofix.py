@@ -763,13 +763,17 @@ def apply_proposal(db, report: dict, *, edit_ids=None, footnotes=None,
     if ctx["translation_date"] != proposal.get("translation_date"):
         raise ChapterChanged("The chapter changed since this proposal was made — re-run Auto-fix.")
 
-    # Edits: re-validate the chosen subset against the live prose.
+    # Edits: re-validate the chosen subset against the live prose, preserving
+    # original proposal edit IDs rather than renumbering them 0..k.
     chosen = [e for e in proposal["edits"] if edit_ids is None or e["id"] in set(edit_ids)]
+    chosen_ids = [e["id"] for e in chosen]
     edits, rejected = validate_edits(
         ctx["prose"], [{k: e[k] for k in ("line", "find", "replace", "reason")} for e in chosen],
         footnote_rows=ctx["chapter_footnote_rows"], untracked=ctx["untracked_footnotes"])
     if rejected:
         raise AutofixError("Edit no longer applies: " + rejected[0]["why"])
+    for ed, orig_id in zip(edits, chosen_ids):
+        ed["id"] = orig_id
     new_prose, line_map = apply_edits(ctx["prose"], edits)
 
     # Footnotes: proposed ones, possibly edited, re-validated on the new prose.
@@ -832,6 +836,9 @@ def apply_proposal(db, report: dict, *, edit_ids=None, footnotes=None,
         if rev is not None:
             gender_done.append({"entity_id": u["entity_id"], "translation": u.get("translation"),
                                 "value": u["value"]})
+
+    if not edits and not placed and not gender_done:
+        raise AutofixError("No selected changes could be applied (already up to date or skipped).")
 
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     note_text = notes if notes is not None else proposal.get("explanation") or ""

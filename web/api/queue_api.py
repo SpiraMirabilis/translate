@@ -507,13 +507,17 @@ def upload_epub(
                 if genre_obj and genre_obj.get("source_language"):
                     source_lang = genre_obj["source_language"]
 
-            book_id = _entity_manager.create_book(
-                title=meta.get("title", file.filename),
-                author=meta.get("author", "Unknown"),
-                language="en",
-                source_language=source_lang,
-                description=f"Imported from {file.filename}",
-            )
+            try:
+                book_id = _entity_manager.create_book(
+                    title=meta.get("title", file.filename),
+                    author=meta.get("author", "Unknown"),
+                    language="en",
+                    source_language=source_lang,
+                    description=f"Imported from {file.filename}",
+                    allow_existing=False,
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=409, detail=str(e))
             if not book_id:
                 raise HTTPException(status_code=500, detail="Failed to create book from EPUB.")
 
@@ -613,13 +617,17 @@ def upload_fb2(
                 if genre_obj and genre_obj.get("source_language"):
                     source_lang = genre_obj["source_language"]
 
-            book_id = _entity_manager.create_book(
-                title=meta.get("title", file.filename),
-                author=meta.get("author", "Unknown"),
-                language="en",
-                source_language=source_lang,
-                description=f"Imported from {file.filename}",
-            )
+            try:
+                book_id = _entity_manager.create_book(
+                    title=meta.get("title", file.filename),
+                    author=meta.get("author", "Unknown"),
+                    language="en",
+                    source_language=source_lang,
+                    description=f"Imported from {file.filename}",
+                    allow_existing=False,
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=409, detail=str(e))
             if not book_id:
                 raise HTTPException(status_code=500, detail="Failed to create book from FB2.")
 
@@ -738,13 +746,17 @@ def upload_json(
         foreign_book = str(data.get("book") or "").strip()
         title = foreign_book or os.path.splitext(file.filename or "Imported book")[0]
 
-        book_id = _entity_manager.create_book(
-            title=title,
-            author="Unknown",
-            language="en",
-            source_language=source_lang,
-            description=f"Imported from {foreign_source or file.filename}",
-        )
+        try:
+            book_id = _entity_manager.create_book(
+                title=title,
+                author="Unknown",
+                language="en",
+                source_language=source_lang,
+                description=f"Imported from {foreign_source or file.filename}",
+                allow_existing=False,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e))
         if not book_id:
             raise HTTPException(status_code=500, detail="Failed to create book from JSON.")
 
@@ -935,44 +947,62 @@ def start_now(req: ProcessNextRequest):
     """Claim a slot and start the run, or raise (409 busy / 404 nothing queued).
     What the start queue calls when a waiting request reaches a free slot."""
     import threading
+    from web.services.job_manager import JobBusyError, JobCapacityError
 
-    book_id = _pick_book_to_process(req.book_id)
+    if req.book_id is not None:
+        book_id = _pick_book_to_process(req.book_id)
+        job = _begin_job_or_409(book_id)
+    else:
+        # Bookless start: pick an idle queued book and claim its job slot,
+        # retrying if another concurrent bookless start grabbed the same book.
+        book_id = None
+        job = None
+        for cand in _entity_manager.get_next_queued_book_ids():
+            try:
+                job = _registry.begin(cand)
+                book_id = cand
+                break
+            except JobBusyError:
+                continue
+            except JobCapacityError as e:
+                raise HTTPException(status_code=409, detail=str(e))
+        if job is None:
+            book_id = _pick_book_to_process(None)
+            job = _begin_job_or_409(book_id)
 
-    job = _begin_job_or_409(book_id)
-
-    # Atomic claim so CLI --resume / another worker cannot take the same row.
-    queue_item = _entity_manager.claim_next_queue_item(book_id=book_id)
-    if not queue_item:
-        _registry.end(book_id)
-        raise HTTPException(status_code=404, detail="No items in queue.")
-
-    settings = {
-        # The resolved book, not the request's: the auto-process loop reuses it
-        # to claim only this book's rows, so a run started as "whatever is next"
-        # still stays pinned to one book instead of roaming the whole queue.
-        "book_id": book_id,
-        "translation_model": req.translation_model,
-        "advice_model": req.advice_model,
-        "cleaning_model": req.cleaning_model,
-        "no_review": req.no_review,
-        "two_pass": req.two_pass,
-        "no_clean": req.no_clean,
-        "no_stream": req.no_stream,
-        "save_as_draft": req.save_as_draft,
-    }
-
-    job.clear_cancel()
-
-    # This run owns its WebInterface, engine and config clone (models baked in
-    # at construction), so the per-run overrides can neither leak into the
-    # process default nor be swapped out by another run mid-chapter.
-    web_interface = _make_web_interface(
-        job,
-        translation_model=settings["translation_model"],
-        advice_model=settings["advice_model"],
-    )
-
+    queue_item = None
     try:
+        # Atomic claim so CLI --resume / another worker cannot take the same row.
+        queue_item = _entity_manager.claim_next_queue_item(book_id=book_id)
+        if not queue_item:
+            raise HTTPException(status_code=404, detail="No items in queue.")
+
+        settings = {
+            # The resolved book, not the request's: the auto-process loop reuses it
+            # to claim only this book's rows, so a run started as "whatever is next"
+            # still stays pinned to one book instead of roaming the whole queue.
+            "book_id": book_id,
+            "translation_model": req.translation_model,
+            "advice_model": req.advice_model,
+            "cleaning_model": req.cleaning_model,
+            "no_review": req.no_review,
+            "two_pass": req.two_pass,
+            "no_clean": req.no_clean,
+            "no_stream": req.no_stream,
+            "save_as_draft": req.save_as_draft,
+        }
+
+        job.clear_cancel()
+
+        # This run owns its WebInterface, engine and config clone (models baked in
+        # at construction), so the per-run overrides can neither leak into the
+        # process default nor be swapped out by another run mid-chapter.
+        web_interface = _make_web_interface(
+            job,
+            translation_model=settings["translation_model"],
+            advice_model=settings["advice_model"],
+        )
+
         _setup_job(job, web_interface, queue_item, settings)
 
         if req.auto_process:
@@ -1003,12 +1033,13 @@ def start_now(req: ProcessNextRequest):
     except BaseException:
         # Anything failing before the worker thread owns the flag would
         # otherwise leave is_running stuck True (every request 409s).
-        try:
-            _entity_manager.release_queue_item(queue_item["id"])
-        except Exception:
-            pass
-        _registry.end(book_id)
+        if queue_item and queue_item.get("id"):
+            try:
+                _entity_manager.release_queue_item(queue_item["id"])
+            except Exception:
+                pass
         job.auto_process = False
+        _registry.end(book_id)
         raise
 
     def run():
@@ -1054,7 +1085,6 @@ def start_now(req: ProcessNextRequest):
             job.log_activity(type='error', message=f'Error: {e}')
             job.send_message_sync({"type": "error", "message": str(e)})
         finally:
-            _registry.end(book_id)
             job.auto_process = False
             if job.status not in ("error", "idle", "awaiting_review", "awaiting_json_fix", "awaiting_chapter_conflict"):
                 job.status = "complete"
@@ -1062,6 +1092,7 @@ def start_now(req: ProcessNextRequest):
             # ingests, plus any source re-ingests at save). Scoped to this book so a
             # concurrent job's pending summaries aren't flushed early against it.
             module_activity.flush(book_id=job.book_id)
+            _registry.end(book_id)
             _registry.prune()
 
     try:

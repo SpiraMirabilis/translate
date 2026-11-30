@@ -19,8 +19,11 @@ class LogsRepo:
                     (type, message, book_id, chapter, book_name, entities_json, created_at),
                 )
                 entry_id = cursor.lastrowid
-                # Cap at 500 rows
-                cursor.execute(self.backend.cap_activity_log_sql())
+                # Cap at 500 rows using a cutoff id (avoids InnoDB NOT IN gap-lock deadlocks)
+                cursor.execute('SELECT id FROM activity_log ORDER BY id DESC LIMIT 1 OFFSET 500')
+                cutoff = cursor.fetchone()
+                if cutoff:
+                    cursor.execute('DELETE FROM activity_log WHERE id <= ?', (cutoff[0],))
             return {
                 'id': entry_id, 'type': type, 'message': message,
                 'book_id': book_id, 'chapter': chapter, 'book_name': book_name,
@@ -35,7 +38,7 @@ class LogsRepo:
         try:
             with self._conn() as conn:
                 cursor = conn.cursor()
-                cursor.execute('SELECT id, type, message, book_id, chapter, book_name, entities_json, created_at FROM activity_log ORDER BY id DESC LIMIT ?', (limit,))
+                cursor.execute('SELECT id, type, message, book_id, chapter, book_name, entities_json, created_at FROM activity_log ORDER BY id DESC LIMIT ?', (int(limit),))
                 rows = cursor.fetchall()
             entries = []
             for row in reversed(rows):  # reverse so oldest is first
@@ -92,13 +95,13 @@ class LogsRepo:
                     'INSERT INTO reader_log (book_id, chapter_number, ip, viewed_at) VALUES (?, ?, ?, ?)',
                     [(b, c, ip, now) for (b, c, ip) in views]
                 )
-            for book_id, count in book_bumps.items():
+            for book_id, count in sorted(book_bumps.items()):
                 cursor.execute(
                     'UPDATE books SET view_count = view_count + ? WHERE id = ?',
                     (int(count), book_id)
                 )
 
-    def recent_book_views(self, days: int = 30):
+    def recent_book_views(self, days: int = 30, raise_on_error: bool = False):
         """Chapter views per book over the last `days` days → {book_id: count}.
 
         Drives the public Library's "Trending" sort. Index-only via
@@ -117,6 +120,8 @@ class LogsRepo:
                 return {int(b): int(n) for b, n in cursor.fetchall()}
         except Exception as e:
             self.logger.error(f"Error counting recent book views: {e}")
+            if raise_on_error:
+                raise
             return {}
 
     def increment_book_view_count(self, book_id: int):

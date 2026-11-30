@@ -11,7 +11,9 @@ class BooksRepo:
     """Book CRUD, categories/tags, prompt templates, module settings, EPUB cache, token ratios."""
 
     # Book management section 
-    def create_book(self, title, author=None, language='en', description=None, source_language='zh', target_language='en', is_original=False):
+    def create_book(self, title, author=None, language='en', description=None,
+                    source_language='zh', target_language='en', is_original=False,
+                    allow_existing=True):
         """
         Create a new book in the database.
 
@@ -24,6 +26,8 @@ class BooksRepo:
             target_language: Target language code (default: en)
             is_original: True for original works written in the web editor
                 (no source text / translation pipeline)
+            allow_existing: If True (CLI default), return existing book ID on
+                title collision. If False (web API), raise ValueError on collision.
 
         Returns:
             int: Book ID if successful, None otherwise
@@ -37,6 +41,8 @@ class BooksRepo:
                 existing = cursor.fetchone()
 
                 if existing:
+                    if not allow_existing:
+                        raise ValueError(f"A book titled '{title}' already exists (ID {existing[0]}).")
                     self.logger.info(f"Book '{title}' already exists with ID {existing[0]}")
                     return existing[0]
 
@@ -54,6 +60,8 @@ class BooksRepo:
             self.logger.info(f"Created new book: '{title}' with ID {book_id}")
             return book_id
             
+        except ValueError:
+            raise
         except Exception as e:
             self.logger.error(f"Error creating book: {e}\n{traceback.format_exc()}")
             if self.strict_writes:
@@ -737,33 +745,40 @@ class BooksRepo:
     def _purge_ebook_artifacts(self, book_id):
         """Delete a book's EPUB/AZW3 artifacts: local cache files (public and
         admin "-full", with their stamps) and every Spaces object under the
-        book's ``epub/{book_id}`` and ``azw3/{book_id}`` prefixes."""
-        cache_dir = self._epub_cache_dir()
-        # Public (published-only) and admin ("-full", drafts included) artifacts
-        # share the cache dir; each carries a ".ver" version-stamp sidecar that
-        # must be removed with it.
-        for stem in (str(book_id), f"{book_id}-full"):
-            for ext in ("epub", "azw3"):
-                cache_path = os.path.join(cache_dir, f"{stem}.{ext}")
-                removed = False
-                for path in (cache_path, cache_path + ".ver"):
-                    if os.path.exists(path):
-                        try:
-                            os.remove(path)
-                            removed = removed or path == cache_path
-                        except OSError as e:
-                            self.logger.warning(f"Failed to remove cached {ext.upper()} for book {book_id}: {e}")
-                if removed:
-                    self.logger.info(f"Invalidated {ext.upper()} cache for book {book_id} ({stem})")
+        book's ``epub/{book_id}`` and ``azw3/{book_id}`` prefixes.
 
-        # Best-effort purge of this book's EPUB/AZW3 objects from Spaces/CDN.
-        try:
-            import spaces
-            if spaces.is_enabled(self.config):
-                spaces.delete_prefix(self.config, f"epub/{book_id}")
-                spaces.delete_prefix(self.config, f"azw3/{book_id}")
-        except Exception as e:
-            self.logger.warning(f"Failed to purge Spaces EPUB/AZW3 objects for book {book_id}: {e}")
+        Acquires per-book ebook locks in EPUB -> AZW3 order so an in-flight
+        build cannot race with the purge or upload stale artifacts after it.
+        """
+        import ebook_build
+        cache_dir = self._epub_cache_dir()
+        os.makedirs(cache_dir, exist_ok=True)
+        with ebook_build.book_lock(cache_dir, book_id), \
+             ebook_build.book_lock(cache_dir, f"{book_id}-azw3"), \
+             ebook_build.book_lock(cache_dir, f"{book_id}-full"), \
+             ebook_build.book_lock(cache_dir, f"{book_id}-full-azw3"):
+            for stem in (str(book_id), f"{book_id}-full"):
+                for ext in ("epub", "azw3"):
+                    cache_path = os.path.join(cache_dir, f"{stem}.{ext}")
+                    removed = False
+                    for path in (cache_path, cache_path + ".ver"):
+                        if os.path.exists(path):
+                            try:
+                                os.remove(path)
+                                removed = removed or path == cache_path
+                            except OSError as e:
+                                self.logger.warning(f"Failed to remove cached {ext.upper()} for book {book_id}: {e}")
+                    if removed:
+                        self.logger.info(f"Invalidated {ext.upper()} cache for book {book_id} ({stem})")
+
+            # Best-effort purge of this book's EPUB/AZW3 objects from Spaces/CDN.
+            try:
+                import spaces
+                if spaces.is_enabled(self.config):
+                    spaces.delete_prefix(self.config, f"epub/{book_id}")
+                    spaces.delete_prefix(self.config, f"azw3/{book_id}")
+            except Exception as e:
+                self.logger.warning(f"Failed to purge Spaces EPUB/AZW3 objects for book {book_id}: {e}")
 
     def get_book_comments_enabled(self, book_id: int) -> bool:
         with self._conn() as conn:

@@ -94,6 +94,21 @@ class ErrorReportsRepo:
 
     # ---- auto-fix proposals (web/services/report_autofix.py) ----------------
 
+    def claim_error_report_autofix(self, report_id: int) -> bool:
+        """Atomically transition autofix_status to 'running' unless already running.
+
+        Returns True if this caller claimed the run, False if a run is already
+        in progress (or the report does not exist).
+        """
+        with self._conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE error_reports SET autofix_status = 'running' "
+                "WHERE id = ? AND (autofix_status IS NULL OR autofix_status != 'running')",
+                (report_id,),
+            )
+            return (cursor.rowcount or 0) > 0
+
     def set_error_report_autofix(self, report_id: int, status: str, result=None):
         """Store an auto-fix run's state. `result` (dict) is JSON-encoded; None
         leaves the previous proposal in place (a re-run keeps showing the old

@@ -25,9 +25,16 @@ def chapter_save_lock(book_id: int, chapter_number: int) -> threading.Lock:
             # same chapter will just allocate a new one (serialisation only
             # matters for concurrent savers of the *same* chapter).
             if len(_chapter_locks) >= _CHAPTER_LOCKS_MAX:
-                # Drop roughly the oldest half (insertion order, Py3.7+).
-                for old_key in list(_chapter_locks.keys())[: _CHAPTER_LOCKS_MAX // 2]:
-                    del _chapter_locks[old_key]
+                # Drop idle locks only — never evict a lock currently held by
+                # another thread, or a concurrent saver could acquire a second lock.
+                removed = 0
+                target = _CHAPTER_LOCKS_MAX // 2
+                for old_key in list(_chapter_locks.keys()):
+                    if removed >= target:
+                        break
+                    if not _chapter_locks[old_key].locked():
+                        del _chapter_locks[old_key]
+                        removed += 1
             lock = threading.Lock()
             _chapter_locks[key] = lock
         return lock

@@ -116,8 +116,8 @@ def collect_urls(db, base_url: str, include_chapters: bool = True) -> list[dict]
 
     for b in books:
         book_id = b["id"]
-        book_lastmod = _newest(b.get("last_published_date"), b.get("modified_date"),
-                               b.get("created_date"))
+        # Use last_published_date + created_date (not draft-driven modified_date).
+        book_lastmod = _newest(b.get("last_published_date"), b.get("created_date"))
         entries.append({
             "loc": f"{base}/library/book/{book_id}",
             "lastmod": book_lastmod,
@@ -223,21 +223,33 @@ def write_files(files, out_dir: str) -> list[str]:
     """Write the generated files into out_dir, atomically, and drop stale ones.
 
     Two properties matter, because a crawler may fetch mid-rebuild:
-      - each file lands via a temp file + os.replace, so a fetch sees either
-        the old bytes or the new ones, never a half-written document;
+      - part files (sitemap-N.xml) land BEFORE sitemap.xml so an index never
+        references a part that isn't on disk yet, and each file uses a unique
+        temp file + os.replace so concurrent rebuilds never clobber each other;
       - sitemap*.xml files this build did not produce are deleted, so a
         catalog that shrinks back under MAX_URLS_PER_FILE doesn't leave
         orphaned sitemap-2.xml parts being served (and crawled) forever.
     """
+    import tempfile
     os.makedirs(out_dir, exist_ok=True)
+    # Write part files first, sitemap.xml last so the index never points at a
+    # not-yet-written part.
+    ordered = sorted(files, key=lambda item: item[0] == "sitemap.xml")
     written = []
     keep = set()
-    for name, data in files:
+    for name, data in ordered:
         path = os.path.join(out_dir, name)
-        tmp = path + ".partial"
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, path)
+        fd, tmp = tempfile.mkstemp(prefix=f".{name}.", suffix=".partial", dir=out_dir)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         written.append(path)
         keep.add(name)
 

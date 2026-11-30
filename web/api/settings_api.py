@@ -57,8 +57,11 @@ def set_api_key(provider_name: str, req: ApiKeyRequest):
     if not env_var:
         raise HTTPException(status_code=400, detail="This provider has no API key variable.")
 
+    try:
+        persist_env(env_var, req.api_key)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     os.environ[env_var] = req.api_key
-    persist_env(env_var, req.api_key)
     return {"status": "ok", "env_var": env_var}
 
 
@@ -95,8 +98,11 @@ def set_typesafe_key(req: ApiKeyRequest):
     key = req.api_key.strip()
     if not key:
         raise HTTPException(status_code=400, detail="API key is empty.")
+    try:
+        persist_env(jev_client.KEY_ENV, key)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     os.environ[jev_client.KEY_ENV] = key
-    persist_env(jev_client.KEY_ENV, key)
     return {"status": "ok", "env_var": jev_client.KEY_ENV}
 
 
@@ -142,8 +148,11 @@ def set_scraper_token(req: ApiKeyRequest):
     key = req.api_key.strip()
     if not key:
         raise HTTPException(status_code=400, detail="Token is empty.")
+    try:
+        persist_env("SCRAPER_TOKEN", key)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     os.environ["SCRAPER_TOKEN"] = key
-    persist_env("SCRAPER_TOKEN", key)
     return {"status": "ok", "env_var": "SCRAPER_TOKEN"}
 
 
@@ -252,7 +261,6 @@ def get_settings():
         "nu_feed_window_site": settings_store.get("nu_feed_window_site", 0),
         "nu_batch_size": settings_store.get("nu_batch_size", 50),
         "has_nu_ntfy_token": bool(_env_value("NU_NTFY_TOKEN")),
-        "email_from": os.getenv("EMAIL_FROM", ""),
         "has_openai_key": bool(os.getenv("OPENAI_KEY", "").strip()),
     }
 
@@ -440,12 +448,28 @@ def update_units(req: UnitsUpdate):
         parse_units(parsed)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    # Atomic write: truncate-then-write would leave a corrupt units.json if
-    # the process died mid-write.
-    tmp = _UNITS_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(req.content)
-    os.replace(tmp, _UNITS_PATH)
+    # Atomic, cross-process-safe write via flock + unique temp file.
+    import fcntl
+    import tempfile
+    units_dir = os.path.dirname(os.path.abspath(_UNITS_PATH)) or "."
+    with open(_UNITS_PATH + ".lock", "a+") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".units.", suffix=".tmp", dir=units_dir)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(req.content)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, _UNITS_PATH)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
     return {"status": "ok"}
 
 

@@ -218,27 +218,43 @@ def persist_env(key, value):
     # Double-quote so '#', spaces, and leading/trailing whitespace survive
     # python-dotenv's parser; escape backslashes and embedded quotes.
     quoted = '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    import fcntl
+    import tempfile
+    env_dir = os.path.dirname(os.path.abspath(_ENV_PATH)) or "."
+    lock_path = _ENV_PATH + ".lock"
     with _lock:
-        lines = []
-        if os.path.exists(_ENV_PATH):
-            with open(_ENV_PATH, "r") as f:
-                lines = f.readlines()
+        with open(lock_path, "a+") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                lines = []
+                if os.path.exists(_ENV_PATH):
+                    with open(_ENV_PATH, "r", encoding="utf-8") as f:
+                        lines = f.readlines()
 
-        pattern = re.compile(rf"^{re.escape(key)}=")
-        for i, line in enumerate(lines):
-            if pattern.match(line):
-                lines[i] = f"{key}={quoted}\n"
-                break
-        else:
-            lines.append(f"{key}={quoted}\n")
+                pattern = re.compile(rf"^{re.escape(key)}=")
+                for i, line in enumerate(lines):
+                    if pattern.match(line):
+                        lines[i] = f"{key}={quoted}\n"
+                        break
+                else:
+                    lines.append(f"{key}={quoted}\n")
 
-        fd = os.open(_ENV_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.writelines(lines)
-        try:
-            os.chmod(_ENV_PATH, 0o600)  # tighten pre-existing files too
-        except OSError:
-            pass
+                fd, tmp_path = tempfile.mkstemp(prefix=".env.", suffix=".tmp", dir=env_dir)
+                try:
+                    os.fchmod(fd, 0o600)
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        f.writelines(lines)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(tmp_path, _ENV_PATH)
+                except BaseException:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                    raise
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
 def _coerce_from_env(raw, t):
@@ -258,11 +274,29 @@ def _to_env_str(val, t):
 
 
 def _save_locked(data):
-    """Atomic write. Caller must hold _lock."""
-    tmp = _PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, sort_keys=True)
-    os.replace(tmp, _PATH)
+    """Atomic, cross-process-safe write. Caller must hold _lock."""
+    import fcntl
+    import tempfile
+    out_dir = os.path.dirname(os.path.abspath(_PATH)) or "."
+    lock_path = _PATH + ".lock"
+    with open(lock_path, "a+") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=out_dir)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2, sort_keys=True)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, _PATH)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
 def _sync_to_env(data):

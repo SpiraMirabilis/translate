@@ -69,10 +69,19 @@ def read_stamp(artifact_path):
 
 
 def write_stamp(artifact_path, token):
-    tmp = stamp_path(artifact_path) + f".tmp{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(str(token or ""))
-    os.replace(tmp, stamp_path(artifact_path))
+    import threading
+    target = stamp_path(artifact_path)
+    tmp = f"{target}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(str(token or ""))
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def is_current(artifact_path, token):

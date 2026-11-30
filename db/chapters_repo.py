@@ -768,7 +768,8 @@ class ChaptersRepo:
         Returns:
             dict with status and number of chapters restored, or None if nothing to undo
         """
-        undo = ChaptersRepo._replace_undo.pop(book_id, None)
+        with ChaptersRepo._replace_undo_lock:
+            undo = ChaptersRepo._replace_undo.get(book_id)
         if not undo:
             return None
 
@@ -790,15 +791,21 @@ class ChaptersRepo:
                             'UPDATE chapters SET translated_content = ? WHERE id = ?',
                             (old_content, ch_id)
                         )
+            with ChaptersRepo._replace_undo_lock:
+                if ChaptersRepo._replace_undo.get(book_id) is undo:
+                    ChaptersRepo._replace_undo.pop(book_id, None)
             self.invalidate_epub_cache(book_id)
             return {'restored_chapters': len(undo['snapshots'])}
         except Exception as e:
             self.logger.error(f"Error undoing replace: {e}")
+            if self.strict_writes:
+                raise
             return None
 
     def has_replace_undo(self, book_id):
         """Check if an undo snapshot exists for a book."""
-        return book_id in ChaptersRepo._replace_undo
+        with ChaptersRepo._replace_undo_lock:
+            return book_id in ChaptersRepo._replace_undo
 
     def delete_chapter(self, chapter_id=None, book_id=None, chapter_number=None):
         """
@@ -812,7 +819,7 @@ class ChaptersRepo:
         Returns:
             bool: True if successful, False otherwise
         """
-        if not chapter_id and (not book_id or not chapter_number):
+        if not chapter_id and (not book_id or chapter_number is None):
             self.logger.error("Either chapter_id or both book_id and chapter_number must be provided")
             return False
             
@@ -913,6 +920,11 @@ class ChaptersRepo:
                     "UPDATE chapters SET chapter_number = ? WHERE book_id = ? AND chapter_number = ?",
                     (new_chapter_number, book_id, chapter_number),
                 )
+                # UNIQUE(book_id, chapter_number): drop any stale orphan row at the free target.
+                cursor.execute(
+                    "DELETE FROM wp_publish_state WHERE book_id = ? AND chapter_number = ?",
+                    (book_id, new_chapter_number),
+                )
                 cursor.execute(
                     "UPDATE wp_publish_state SET chapter_number = ? WHERE book_id = ? AND chapter_number = ?",
                     (new_chapter_number, book_id, chapter_number),
@@ -938,6 +950,10 @@ class ChaptersRepo:
                     (new_chapter_number, book_id, chapter_number),
                 )
                 cursor.execute(
+                    "DELETE FROM nu_releases WHERE book_id = ? AND chapter_number = ?",
+                    (book_id, new_chapter_number),
+                )
+                cursor.execute(
                     "UPDATE nu_releases SET chapter_number = ? WHERE book_id = ? AND chapter_number = ?",
                     (new_chapter_number, book_id, chapter_number),
                 )
@@ -961,11 +977,16 @@ class ChaptersRepo:
                     "UPDATE footnote_scans SET chapter_number = ? WHERE book_id = ? AND chapter_number = ?",
                     (new_chapter_number, book_id, chapter_number),
                 )
-                for col in ("origin_chapter", "last_chapter"):
-                    cursor.execute(
-                        f"UPDATE entities SET {col} = ? WHERE book_id = ? AND {col} = ?",
-                        (new_chapter_number, book_id, chapter_number),
-                    )
+                cursor.execute(
+                    "UPDATE entities SET origin_chapter = ? WHERE book_id = ? AND origin_chapter = ?",
+                    (new_chapter_number, book_id, chapter_number),
+                )
+                # last_chapter is VARCHAR(255) on MySQL; bind strings so strict
+                # mode never casts '' to DOUBLE (Error 1292).
+                cursor.execute(
+                    "UPDATE entities SET last_chapter = ? WHERE book_id = ? AND last_chapter = ?",
+                    (str(new_chapter_number), book_id, str(chapter_number)),
+                )
                 # activity_log uses column name `chapter`, not `chapter_number`
                 cursor.execute(
                     "UPDATE activity_log SET chapter = ? WHERE book_id = ? AND chapter = ?",

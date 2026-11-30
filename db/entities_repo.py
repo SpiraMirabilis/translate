@@ -164,15 +164,17 @@ class EntitiesRepo:
                         entity_id = id_by_key.get(entity_key)
                         if entity_id is not None:
                             updates.append((category, translation, last_chapter,
-                                            incorrect_translation, gender, entity_id))
+                                            incorrect_translation, entity_id))
                         else:
                             inserts.append((category, untranslated, translation, last_chapter,
                                             incorrect_translation, gender, book_id))
 
                 if updates:
+                    # `note` and `gender` are intentionally omitted on UPDATE so
+                    # revision history is never bypassed outside set_entity_note/gender.
                     cursor.executemany('''
                         UPDATE entities
-                        SET category = ?, translation = ?, last_chapter = ?, incorrect_translation = ?, gender = ?
+                        SET category = ?, translation = ?, last_chapter = ?, incorrect_translation = ?
                         WHERE id = ?
                         ''', updates)
                 if inserts:
@@ -251,6 +253,8 @@ class EntitiesRepo:
                     exact[key] = {
                         "translation": value["translation"],
                     }
+                    if value.get("gender"):
+                        exact[key]["gender"] = value["gender"]
                     if value.get("note"):
                         exact[key]["note"] = value["note"]
                 if do_count:
@@ -322,6 +326,8 @@ class EntitiesRepo:
                 "translation": value["translation"],
                 "match": match_kind,
             }
+            if value.get("gender"):
+                similar[key]["gender"] = value["gender"]
             if value.get("note"):
                 similar[key]["note"] = value["note"]
 
@@ -507,6 +513,10 @@ class EntitiesRepo:
                 entity_data["note"] = note
 
             with self._entities_lock:
+                if same_cat and same_cat[2] != category:
+                    old_bucket = self.entities.get(same_cat[2])
+                    if isinstance(old_bucket, dict):
+                        old_bucket.pop(untranslated, None)
                 self.entities.setdefault(category, {})
                 self.entities[category][untranslated] = entity_data
             return True
@@ -856,8 +866,17 @@ class EntitiesRepo:
         Export the entire database to a JSON file (for compatibility with original code).
         """
         try:
-            # Export current in-memory cache to JSON
-            self.save_json_file(filepath, self.entities)
+            # Query fresh snapshot across all books (self.entities may hold only
+            # one book or be mutated concurrently). If the DB has no entities
+            # yet but in-memory self.entities was populated directly (legacy /
+            # test usage), export a locked shallow copy of self.entities.
+            snapshot = self.get_entities_snapshot(book_id=None)
+            has_db_entities = any(bool(v) for v in snapshot.values()) if isinstance(snapshot, dict) else False
+            if not has_db_entities:
+                with self._entities_lock:
+                    if any(bool(v) for v in (self.entities or {}).values()):
+                        snapshot = dict(self.entities)
+            self.save_json_file(filepath, snapshot)
             return True
         except Exception as e:
             self.logger.error(f"Error exporting entities to JSON: {e}")
@@ -895,12 +914,21 @@ class EntitiesRepo:
                         gender = entity_data.get('gender', None)
 
                         cursor.execute(
-                            "UPDATE entities SET category = ?, translation = ?, "
-                            "last_chapter = ?, incorrect_translation = ?, gender = ? "
-                            "WHERE book_id IS NULL AND untranslated = ?",
-                            (category, translation, last_chapter,
-                             incorrect_translation, gender, untranslated))
-                        if cursor.rowcount == 0:
+                            "SELECT id FROM entities WHERE book_id IS NULL AND untranslated = ?",
+                            (untranslated,))
+                        existing_row = cursor.fetchone()
+                        if existing_row:
+                            existing_id = existing_row[0]
+                            cursor.execute(
+                                "UPDATE entities SET category = ?, translation = ?, "
+                                "last_chapter = ?, incorrect_translation = ? "
+                                "WHERE id = ?",
+                                (category, translation, last_chapter,
+                                 incorrect_translation, existing_id))
+                            if gender is not None:
+                                self.set_entity_gender(
+                                    existing_id, gender, author='script', cursor=cursor)
+                        else:
                             cursor.execute(
                                 "INSERT INTO entities (category, untranslated, translation, "
                                 "last_chapter, incorrect_translation, gender) "
@@ -1100,27 +1128,34 @@ class EntitiesRepo:
         unknown = set(fields) - set(self._ENTITY_COLUMNS) | ({"id"} & set(fields))
         if unknown:
             raise ValueError(f"Unknown entity column(s): {sorted(unknown)}")
-        wrote_history = False
         note_write = fields.pop('note', _UNSET)
-        if note_write is not _UNSET:
-            self.set_entity_note(entity_id, note_write, author=note_author,
-                                 chapter_number=note_chapter, reason=note_reason)
-            wrote_history = True
         gender_write = fields.pop('gender', _UNSET)
-        if gender_write is not _UNSET:
-            self.set_entity_gender(entity_id, gender_write, author=gender_author,
-                                   chapter_number=gender_chapter, reason=gender_reason)
-            wrote_history = True
-        if not fields:
-            return wrote_history
+        if note_write is _UNSET and gender_write is _UNSET and not fields:
+            return False
         with self._conn() as conn:
             cursor = conn.cursor()
-            set_clause = ", ".join(f"{k} = ?" for k in fields)
-            cursor.execute(
-                f"UPDATE entities SET {set_clause} WHERE id = ?",
-                list(fields.values()) + [entity_id],
-            )
-            return cursor.rowcount > 0
+            cursor.execute("SELECT id FROM entities WHERE id = ?", (entity_id,))
+            if cursor.fetchone() is None:
+                return False
+            updated = False
+            if note_write is not _UNSET:
+                self.set_entity_note(entity_id, note_write, author=note_author,
+                                     chapter_number=note_chapter, reason=note_reason,
+                                     cursor=cursor)
+                updated = True
+            if gender_write is not _UNSET:
+                self.set_entity_gender(entity_id, gender_write, author=gender_author,
+                                       chapter_number=gender_chapter, reason=gender_reason,
+                                       cursor=cursor)
+                updated = True
+            if fields:
+                set_clause = ", ".join(f"{k} = ?" for k in fields)
+                cursor.execute(
+                    f"UPDATE entities SET {set_clause} WHERE id = ?",
+                    list(fields.values()) + [entity_id],
+                )
+                return cursor.rowcount > 0 or updated
+            return updated
 
     def substitute_in_entity_notes(self, book_id, old_translation, new_translation,
                                    chapter_numbers=None, word_boundary=False,
@@ -1271,7 +1306,7 @@ class EntitiesRepo:
                         row['note'], row['book_id'], row['category'], row['untranslated'])
                 else:
                     previous_note, book_id, category, untranslated = row[0], row[1], row[2], row[3]
-                touched.update(category=category, untranslated=untranslated)
+                touched.update(category=category, untranslated=untranslated, book_id=book_id)
                 if (previous_note or '') == (new_note or ''):
                     return None
                 cur.execute("UPDATE entities SET note = ? WHERE id = ?", (new_note, entity_id))
@@ -1291,17 +1326,17 @@ class EntitiesRepo:
                 with self._conn() as conn:
                     revision_id = _run(conn.cursor())
 
-            if revision_id is not None:
-                # Mirror into the shared cache (keyed by category/untranslated —
-                # cache entries carry no id) so the admin pages don't show a
-                # stale note until the next reload.
-                cached = getattr(self, 'entities', {}).get(touched.get('category'), {})
-                entry = cached.get(touched.get('untranslated'))
-                if isinstance(entry, dict):
-                    if new_note:
-                        entry['note'] = new_note
-                    else:
-                        entry.pop('note', None)
+            if revision_id is not None and cursor is None:
+                # Mirror into the shared cache only after commit, under lock,
+                # and only when the cached entry belongs to the same book.
+                with self._entities_lock:
+                    cached = getattr(self, 'entities', {}).get(touched.get('category'), {})
+                    entry = cached.get(touched.get('untranslated'))
+                    if isinstance(entry, dict) and entry.get('book_id') == touched.get('book_id'):
+                        if new_note:
+                            entry['note'] = new_note
+                        else:
+                            entry.pop('note', None)
             return revision_id
         except Exception as e:
             self.logger.error(f"Error setting entity note for {entity_id}: {e}\n{traceback.format_exc()}")
@@ -1432,7 +1467,7 @@ class EntitiesRepo:
                         row['gender'], row['book_id'], row['category'], row['untranslated'])
                 else:
                     previous, book_id, category, untranslated = row[0], row[1], row[2], row[3]
-                touched.update(category=category, untranslated=untranslated)
+                touched.update(category=category, untranslated=untranslated, book_id=book_id)
                 if ((previous or '').strip().lower() or None) == normalized:
                     return None
                 cur.execute("UPDATE entities SET gender = ? WHERE id = ?", (normalized, entity_id))
@@ -1451,16 +1486,17 @@ class EntitiesRepo:
                 with self._conn() as conn:
                     revision_id = _run(conn.cursor())
 
-            if revision_id is not None:
-                # Mirror into the shared cache (keyed by category/untranslated) so
-                # the admin pages don't show a stale gender until the next reload.
-                cached = getattr(self, 'entities', {}).get(touched.get('category'), {})
-                entry = cached.get(touched.get('untranslated'))
-                if isinstance(entry, dict):
-                    if normalized:
-                        entry['gender'] = normalized
-                    else:
-                        entry.pop('gender', None)
+            if revision_id is not None and cursor is None:
+                # Mirror into the shared cache only after commit, under lock,
+                # and only when the cached entry belongs to the same book.
+                with self._entities_lock:
+                    cached = getattr(self, 'entities', {}).get(touched.get('category'), {})
+                    entry = cached.get(touched.get('untranslated'))
+                    if isinstance(entry, dict) and entry.get('book_id') == touched.get('book_id'):
+                        if normalized:
+                            entry['gender'] = normalized
+                        else:
+                            entry.pop('gender', None)
             return revision_id
         except Exception as e:
             self.logger.error(f"Error setting entity gender for {entity_id}: {e}\n{traceback.format_exc()}")
@@ -1565,31 +1601,34 @@ class EntitiesRepo:
         `origin_chapter` floor — an entity that did not exist yet had no note.
         """
         try:
-            params = [book_id]
-            id_sql = ""
-            if entity_ids:
-                id_sql = " AND id IN (" + ",".join("?" * len(entity_ids)) + ")"
-                params.extend(entity_ids)
+            id_list = list(entity_ids) if entity_ids else None
+            current = {}
             with self._conn() as conn:
                 cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT id, note, origin_chapter, untranslated FROM entities "
-                    "WHERE (book_id = ? OR book_id IS NULL)" + id_sql,
-                    params)
-                current = {row[0]: (row[1], row[2], row[3]) for row in cursor.fetchall()}
+                if id_list is not None:
+                    for i in range(0, len(id_list), 500):
+                        chunk = id_list[i:i + 500]
+                        ph = ",".join("?" * len(chunk))
+                        cursor.execute(
+                            "SELECT id, note, origin_chapter, untranslated FROM entities "
+                            f"WHERE (book_id = ? OR book_id IS NULL) AND id IN ({ph})",
+                            [book_id] + chunk)
+                        for row in cursor.fetchall():
+                            current[row[0]] = (row[1], row[2], row[3])
+                else:
+                    cursor.execute(
+                        "SELECT id, note, origin_chapter, untranslated FROM entities "
+                        "WHERE (book_id = ? OR book_id IS NULL)",
+                        (book_id,))
+                    current = {row[0]: (row[1], row[2], row[3]) for row in cursor.fetchall()}
 
-                # Narrow the revision scan to the entities actually asked
-                # about when that is a short list (the reader's per-chapter
-                # glossary asks about ~50 of them). Rows for other entities are
-                # discarded by the `entity_id not in current` guard below
-                # anyway, so this changes cost, not semantics. Long id lists
-                # keep the book-wide scan rather than build a huge IN clause.
+                # Include global (book_id IS NULL) revisions alongside book revisions.
                 rev_sql = ("SELECT entity_id, chapter_number, previous_note "
-                           "FROM entity_note_revisions WHERE book_id = ?")
+                           "FROM entity_note_revisions WHERE (book_id = ? OR book_id IS NULL)")
                 rev_params = [book_id]
-                if entity_ids and len(entity_ids) <= 500:
-                    rev_sql += " AND entity_id IN (" + ",".join("?" * len(entity_ids)) + ")"
-                    rev_params.extend(entity_ids)
+                if id_list and len(id_list) <= 500:
+                    rev_sql += " AND entity_id IN (" + ",".join("?" * len(id_list)) + ")"
+                    rev_params.extend(id_list)
                 cursor.execute(rev_sql + " ORDER BY id", rev_params)
                 revisions = cursor.fetchall()
 

@@ -215,7 +215,13 @@ def update_entity(entity_id: int, req: EntityUpdate):
             raise HTTPException(status_code=400, detail=f"Invalid category: {req.category}")
         updates["category"] = req.category
     if req.gender is not None:
-        updates["gender"] = req.gender
+        g_norm = (req.gender or "").strip().lower()
+        if g_norm and g_norm not in _entity_manager.VALID_GENDERS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid gender: {req.gender}. Must be one of {sorted(_entity_manager.VALID_GENDERS)} or empty.",
+            )
+        updates["gender"] = g_norm or None
     if req.incorrect_translation is not None:
         updates["incorrect_translation"] = req.incorrect_translation
     # The note goes through set_entity_note rather than the generic column
@@ -289,6 +295,8 @@ def decase_entity(req: DecaseRequest):
                     (json.dumps(new_lines, ensure_ascii=False), ch_id),
                 )
 
+    if chapters_changed:
+        _entity_manager.invalidate_epub_cache(req.book_id)
     return {"status": "ok", "chapters_changed": chapters_changed, "substitutions": total_subs}
 
 

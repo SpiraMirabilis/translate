@@ -151,16 +151,18 @@ class StartQueue:
         return out
 
     def remove(self, request_id) -> bool:
-        removed = self.db.delete_translation_request(request_id)
+        with self._lock:
+            removed = self.db.delete_translation_request(request_id)
         if removed:
             self._changed()
         return removed
 
     def set_priority(self, request_id, priority: bool) -> bool:
-        if not self.db.get_translation_request(request_id):
-            return False
-        self.db.update_translation_request(
-            request_id, priority=PRIORITY_HIGH if priority else PRIORITY_NORMAL)
+        with self._lock:
+            if not self.db.get_translation_request(request_id):
+                return False
+            self.db.update_translation_request(
+                request_id, priority=PRIORITY_HIGH if priority else PRIORITY_NORMAL)
         self._changed()
         return True
 
@@ -170,8 +172,9 @@ class StartQueue:
         book starting again off a request that was waiting behind it."""
         if self.db is None:
             return []
-        rows = self.db.list_translation_requests(book_id=book_id)
-        dropped = [r["id"] for r in rows if self.db.delete_translation_request(r["id"])]
+        with self._lock:
+            rows = self.db.list_translation_requests(book_id=book_id)
+            dropped = [r["id"] for r in rows if self.db.delete_translation_request(r["id"])]
         if dropped:
             self._changed()
             try:

@@ -232,10 +232,11 @@ def test_polish_returns_validated_suggestions(grammar_client, monkeypatch):
 
 
 def test_polish_injects_canonical_terms(grammar_client, monkeypatch, db):
-    db.add_entity("characters", "张羽", "Zhang Yu", book_id=7)
+    book_id = db.create_book(title="Polish Canonical Book")
+    db.add_entity("characters", "张羽", "Zhang Yu", book_id=book_id)
     provider = FakeProvider(json.dumps({"suggestions": []}))
     install_provider(monkeypatch, provider)
-    job = run_polish(grammar_client, {"text": "Zhang Yu waited.", "book_id": 7})
+    job = run_polish(grammar_client, {"text": "Zhang Yu waited.", "book_id": book_id})
     assert job["status"] == "done"
     assert "Zhang Yu" in provider.calls[0]["messages"][0]["content"]
 
@@ -283,7 +284,8 @@ def test_polish_400_and_413(grammar_client, monkeypatch):
     assert grammar_client.post("/api/grammar/polish", json={"text": big}).status_code == 413
 
 
-def test_polish_latest_and_resolution_lifecycle(grammar_client, monkeypatch):
+def test_polish_latest_and_resolution_lifecycle(grammar_client, monkeypatch, db):
+    book_id = db.create_book(title="Polish Lifecycle Book")
     text = "teh cat sat on teh mat. It was grate."
     content = json.dumps({"suggestions": [
         {"find": "teh cat", "replace": "the cat", "reason": "typo"},
@@ -291,15 +293,15 @@ def test_polish_latest_and_resolution_lifecycle(grammar_client, monkeypatch):
     ]})
     install_provider(monkeypatch, FakeProvider(content))
     job = run_polish(grammar_client,
-                     {"text": text, "book_id": 9, "chapter_number": 3})
+                     {"text": text, "book_id": book_id, "chapter_number": 3})
 
     # latest returns this job for the chapter, null elsewhere.
     latest = grammar_client.get(
-        "/api/grammar/polish/latest?book_id=9&chapter_number=3").json()
+        f"/api/grammar/polish/latest?book_id={book_id}&chapter_number=3").json()
     assert latest["id"] == job["id"]
     assert len(latest["suggestions"]) == 2
     assert grammar_client.get(
-        "/api/grammar/polish/latest?book_id=9&chapter_number=4").json() is None
+        f"/api/grammar/polish/latest?book_id={book_id}&chapter_number=4").json() is None
 
     # Accept one, dismiss the remainder; resolution persists.
     sid = latest["suggestions"][0]["id"]
@@ -320,7 +322,8 @@ def test_polish_latest_and_resolution_lifecycle(grammar_client, monkeypatch):
 
 
 def test_stale_running_jobs_fail_on_startup(grammar_client, db):
-    job_id = db.create_polish_job(11, 1, "test:model", 100)
+    book_id = db.create_book(title="Stale Polish Book")
+    job_id = db.create_polish_job(book_id, 1, "test:model", 100)
     assert db.fail_stale_polish_jobs() >= 1
     job = db.get_polish_job(job_id)
     assert job["status"] == "error"

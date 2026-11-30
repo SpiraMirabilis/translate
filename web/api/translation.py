@@ -216,15 +216,15 @@ def start_now(req: TranslateRequest):
         raise HTTPException(status_code=400, detail="No text provided.")
 
     job = _begin_job_or_409(req.book_id)
-    job.clear_cancel()
-
-    # This run gets its own WebInterface, engine and config clone, so the
-    # per-request model overrides can't leak into (or be clobbered by) anyone
-    # else's run. Nothing to save or restore afterwards.
-    web_interface = _make_web_interface(
-        job, translation_model=req.model, advice_model=req.advice_model)
-
     try:
+        job.clear_cancel()
+
+        # This run gets its own WebInterface, engine and config clone, so the
+        # per-request model overrides can't leak into (or be clobbered by) anyone
+        # else's run. Nothing to save or restore afterwards.
+        web_interface = _make_web_interface(
+            job, translation_model=req.model, advice_model=req.advice_model)
+
         # Configure the job
         job.pending_text = lines
         job.book_id = req.book_id
@@ -273,7 +273,6 @@ def start_now(req: TranslateRequest):
             job.log_activity(type='error', message=f'Error: {e}')
             job.send_message_sync({"type": "error", "message": str(e)})
         finally:
-            _registry.end(req.book_id)
             if job.status not in ("error", "idle", "awaiting_review", "awaiting_json_fix", "awaiting_chapter_conflict"):
                 job.status = "complete"
             # Run boundary: summarize this run's module transforms. Scoped to
@@ -281,6 +280,7 @@ def start_now(req: TranslateRequest):
             # early and attributed to this run's boundary.
             from modules import module_activity
             module_activity.flush(book_id=job.book_id)
+            _registry.end(req.book_id)
             _registry.prune()
 
     try:
@@ -477,6 +477,10 @@ async def get_status():
     active = _registry.active()
     statuses = {j.status for j in active}
     status = next((s for s in _STATUS_PRECEDENCE if s in statuses), "idle")
+    pending = await asyncio.to_thread(_start_queue.list) if _start_queue else []
+    pending_book_ids = list(dict.fromkeys(
+        p["book_id"] for p in pending if p.get("book_id") is not None
+    ))
 
     result = {
         "status": status,
@@ -486,6 +490,8 @@ async def get_status():
         "jobs": {str(j.book_id): _job_state(j) for j in active},
         "running": len(active),
         "max_concurrent": _registry.max_concurrent(),
+        "pending_book_ids": pending_book_ids,
+        "pending_count": len(pending),
     }
 
     # Back-compat: single-job clients read these at the top level. Only

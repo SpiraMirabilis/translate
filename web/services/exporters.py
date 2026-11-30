@@ -70,35 +70,65 @@ def export_book(db, config, logger, book, format) -> ExportResult:
     return _export_text(db, book, format)
 
 
+def _safe_filename(title: str, ext: str) -> str:
+    import re
+    clean = re.sub(r'[\r\n\x00/\\"]+', "_", str(title or "book")).replace(" ", "_")
+    return f"{clean or 'book'}.{ext}"
+
+
+def _build_full_epub_locked(db, config, logger, book, book_info, cached_path) -> None:
+    """Ensure cached_path holds the current full EPUB. Caller holds `{id}-full` lock."""
+    from output_formatter import OutputFormatter
+    import ebook_build
+    import os
+
+    book_id = book_info["id"]
+    version_basis, _ = db.ebook_version_basis(book_id, book)
+    if not ebook_build.is_current(cached_path, version_basis):
+        all_chapters = [
+            {
+                "chapter": ch["chapter"],
+                "title": ch.get("title") or f"Chapter {ch['chapter']}",
+                "content": ch.get("content", []),
+            }
+            for ch in db.get_chapters_bulk(book_id)
+        ]
+
+        formatter = OutputFormatter(config, logger)
+        output_path = formatter.save_book_as_epub(all_chapters, book_info,
+                                                  output_path=cached_path)
+        if not output_path or not os.path.exists(cached_path):
+            raise ExportError("Failed to generate EPUB.", status_code=500)
+        ebook_build.write_stamp(cached_path, version_basis)
+
+
 def _export_azw3(db, config, logger, book, book_info) -> ExportResult:
     """Generate (or reuse) the AZW3, converting from the cached EPUB via Calibre."""
     import os
     import azw3
+    import ebook_build
 
     if not azw3.is_available():
         raise ExportError("AZW3 conversion is not available (ebook-convert not installed).",
                           status_code=503)
 
     book_id = book_info["id"]
-    # Reuse the EPUB export to build/cache the source EPUB.
-    epub_result = _export_epub(db, config, logger, book, book_info)
-    epub_path = epub_result.path
-
-    import ebook_build
     cache_dir = db._epub_cache_dir()
-    # "-full" namespace: this artifact contains ALL chapters (drafts included)
-    # and must never share a path — or a CDN key — with the published-only
-    # files the public endpoints serve.
+    epub_path = os.path.join(cache_dir, f"{book_id}-full.epub")
+    # "-full" namespace: hold EPUB lock across AZW3 conversion (same lock order
+    # as _purge_ebook_artifacts) so the source EPUB cannot be purged mid-convert.
     azw3_path = os.path.join(cache_dir, f"{book_id}-full.azw3")
 
-    with ebook_build.book_lock(cache_dir, f"{book_id}-full-azw3"):
-        needs_build = (not os.path.exists(azw3_path)
-                       or os.path.getmtime(azw3_path) < os.path.getmtime(epub_path))
-        if needs_build:
-            if not azw3.convert_epub_to_azw3(epub_path, azw3_path, logger):
-                raise ExportError("Failed to generate AZW3.", status_code=500)
+    with ebook_build.book_lock(cache_dir, f"{book_id}-full"):
+        _build_full_epub_locked(db, config, logger, book, book_info, epub_path)
+        with ebook_build.book_lock(cache_dir, f"{book_id}-full-azw3"):
+            needs_build = (not os.path.exists(azw3_path)
+                           or os.path.getmtime(azw3_path) < os.path.getmtime(epub_path))
+            if needs_build:
+                if not azw3.convert_epub_to_azw3(epub_path, azw3_path, logger):
+                    raise ExportError("Failed to generate AZW3.", status_code=500)
 
-    filename = f"{book['title'].replace(' ', '_')}.azw3"
+    filename = _safe_filename(book["title"], "azw3")
     return ExportResult(
         filename=filename,
         media_type="application/x-mobi8-ebook",
@@ -108,41 +138,17 @@ def _export_azw3(db, config, logger, book, book_info) -> ExportResult:
 
 
 def _export_epub(db, config, logger, book, book_info) -> ExportResult:
-    """Generate (or reuse) the cached EPUB, mirroring it to Spaces/CDN."""
-    from output_formatter import OutputFormatter
-
+    """Generate (or reuse) the cached EPUB."""
+    import os
     import ebook_build
 
     book_id = book_info["id"]
     cache_dir = db._epub_cache_dir()
-    # "-full" namespace: the admin export includes EVERY chapter, drafts and
-    # scheduled ones too. It previously shared epub_cache/{id}.epub with the
-    # published-only public endpoint (and even uploaded to the public CDN
-    # key), which leaked unpublished content to readers. Keep it local-only
-    # under its own name; prewarm owns populating the public CDN.
     cached_path = os.path.join(cache_dir, f"{book_id}-full.epub")
-    filename = f"{book['title'].replace(' ', '_')}.epub"
-    # Shared basis, so edits that only stamp ebook_invalidated_at (footnote
-    # re-renders, replace-all, substitutions) reach the admin export too.
-    version_basis, _ = db.ebook_version_basis(book_id, book)
+    filename = _safe_filename(book["title"], "epub")
 
     with ebook_build.book_lock(cache_dir, f"{book_id}-full"):
-        if not ebook_build.is_current(cached_path, version_basis):
-            all_chapters = [
-                {
-                    "chapter": ch["chapter"],
-                    "title": ch.get("title") or f"Chapter {ch['chapter']}",
-                    "content": ch.get("content", []),
-                }
-                for ch in db.get_chapters_bulk(book_id)
-            ]
-
-            formatter = OutputFormatter(config, logger)
-            output_path = formatter.save_book_as_epub(all_chapters, book_info,
-                                                      output_path=cached_path)
-            if not output_path or not os.path.exists(cached_path):
-                raise ExportError("Failed to generate EPUB.", status_code=500)
-            ebook_build.write_stamp(cached_path, version_basis)
+        _build_full_epub_locked(db, config, logger, book, book_info, cached_path)
 
     return ExportResult(
         filename=filename,
@@ -203,7 +209,7 @@ def _export_html(db, book, book_info) -> ExportResult:
         html_parts.append(render_lines_html(ch_data["content"]))
 
     html_parts.append('</body></html>')
-    filename = f"{book['title'].replace(' ', '_')}.html"
+    filename = _safe_filename(book["title"], "html")
     return ExportResult(
         filename=filename,
         media_type="text/html; charset=utf-8",
@@ -221,7 +227,7 @@ def _export_text(db, book, format) -> ExportResult:
 
     ext_map = {"text": "txt", "markdown": "md"}
     ext = ext_map.get(format, "txt")
-    filename = f"{book['title'].replace(' ', '_')}.{ext}"
+    filename = _safe_filename(book["title"], ext)
     return ExportResult(
         filename=filename,
         media_type="text/plain; charset=utf-8",

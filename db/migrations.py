@@ -136,20 +136,21 @@ def _m004_chapters_is_proofread(conn, cursor, backend, logger):
 
 
 def _m005_books_columns(conn, cursor, backend, logger):
-    for column, ddl in [
-        ("cover_image", "ALTER TABLE books ADD COLUMN cover_image TEXT"),
-        ("categories", "ALTER TABLE books ADD COLUMN categories TEXT"),
-        ("is_public", "ALTER TABLE books ADD COLUMN is_public INTEGER DEFAULT 1"),
-        ("total_source_chapters", "ALTER TABLE books ADD COLUMN total_source_chapters INTEGER"),
-        ("status", "ALTER TABLE books ADD COLUMN status TEXT DEFAULT 'ongoing'"),
-        ("comments_enabled", "ALTER TABLE books ADD COLUMN comments_enabled INTEGER DEFAULT 1"),
-        ("source_url", "ALTER TABLE books ADD COLUMN source_url TEXT"),
-        ("notes", "ALTER TABLE books ADD COLUMN notes TEXT"),
-        ("trad_to_simp", "ALTER TABLE books ADD COLUMN trad_to_simp INTEGER DEFAULT NULL"),
-        ("tags", "ALTER TABLE books ADD COLUMN tags TEXT"),
-        ("modules", "ALTER TABLE books ADD COLUMN modules TEXT"),
+    for column, ddl, ddl_mysql in [
+        ("cover_image", "ALTER TABLE books ADD COLUMN cover_image TEXT", None),
+        ("categories", "ALTER TABLE books ADD COLUMN categories TEXT", None),
+        ("is_public", "ALTER TABLE books ADD COLUMN is_public INTEGER DEFAULT 1", None),
+        ("total_source_chapters", "ALTER TABLE books ADD COLUMN total_source_chapters INTEGER", None),
+        ("status", "ALTER TABLE books ADD COLUMN status TEXT DEFAULT 'ongoing'",
+         "ALTER TABLE books ADD COLUMN status VARCHAR(32) DEFAULT 'ongoing'"),
+        ("comments_enabled", "ALTER TABLE books ADD COLUMN comments_enabled INTEGER DEFAULT 1", None),
+        ("source_url", "ALTER TABLE books ADD COLUMN source_url TEXT", None),
+        ("notes", "ALTER TABLE books ADD COLUMN notes TEXT", None),
+        ("trad_to_simp", "ALTER TABLE books ADD COLUMN trad_to_simp INTEGER DEFAULT NULL", None),
+        ("tags", "ALTER TABLE books ADD COLUMN tags TEXT", None),
+        ("modules", "ALTER TABLE books ADD COLUMN modules TEXT", None),
     ]:
-        if add_column_if_missing(conn, cursor, backend, "books", column, ddl):
+        if add_column_if_missing(conn, cursor, backend, "books", column, ddl, ddl_mysql=ddl_mysql):
             logger.info(f"Added {column} column to books table")
 
 
@@ -1204,6 +1205,39 @@ def _m037_queue_chapter_instructions(conn, cursor, backend, logger):
                           "ALTER TABLE queue ADD COLUMN chapter_instructions TEXT")
 
 
+def _m038_hot_path_indexes(conn, cursor, backend, logger):
+    """Add missing indexes on polled/admin hot paths."""
+    indexes = [
+        ("idx_scrape_tasks_scraper_job",
+         "CREATE INDEX idx_scrape_tasks_scraper_job ON scrape_tasks(scraper_job_id)",
+         "CREATE INDEX idx_scrape_tasks_scraper_job ON scrape_tasks(scraper_job_id(128))"),
+        ("idx_comments_status_created",
+         "CREATE INDEX idx_comments_status_created ON comments(status, created_at)",
+         "CREATE INDEX idx_comments_status_created ON comments(status, created_at)"),
+        ("idx_comments_created",
+         "CREATE INDEX idx_comments_created ON comments(created_at)",
+         "CREATE INDEX idx_comments_created ON comments(created_at)"),
+        ("idx_comments_parent_id",
+         "CREATE INDEX idx_comments_parent_id ON comments(parent_id)",
+         "CREATE INDEX idx_comments_parent_id ON comments(parent_id)"),
+        ("idx_nu_releases_backlog_status",
+         "CREATE INDEX idx_nu_releases_backlog_status ON nu_releases(backlog, status, submitted_at)",
+         "CREATE INDEX idx_nu_releases_backlog_status ON nu_releases(backlog, status, submitted_at)"),
+        ("idx_entities_book_translation",
+         "CREATE INDEX idx_entities_book_translation ON entities(book_id, translation)",
+         "CREATE INDEX idx_entities_book_translation ON entities(book_id, translation(255))"),
+    ]
+    for name, ddl_sqlite, ddl_mysql in indexes:
+        sql = ddl_mysql if backend.name == "mysql" else ddl_sqlite
+        try:
+            cursor.execute(sql)
+        except Exception as e:
+            msg = str(e).lower()
+            if "already exists" in msg or "duplicate key name" in msg:
+                continue
+            raise
+
+
 MIGRATIONS = [
     Migration(1, "baseline_schema", _m001_baseline),
     Migration(2, "entities_origin_chapter", _m002_entities_origin_chapter),
@@ -1242,14 +1276,26 @@ MIGRATIONS = [
     Migration(35, "book_scrape_cursor_unverified", _m035_book_scrape_cursor_unverified),
     Migration(36, "error_reports_autofix", _m036_error_reports_autofix),
     Migration(37, "queue_chapter_instructions", _m037_queue_chapter_instructions),
+    Migration(38, "hot_path_indexes", _m038_hot_path_indexes),
 ]
 
 
 def run_migrations(backend, logger):
-    """Apply all unapplied migrations, committing after each one."""
+    """Apply all unapplied migrations, serialized across processes."""
     conn = backend.get_connection()
+    mysql_locked = False
     try:
         cursor = conn.cursor()
+        if backend.name == "mysql":
+            cursor.execute("SELECT GET_LOCK('t9_migrations', 30)")
+            row = cursor.fetchone()
+            mysql_locked = bool(row and row[0] == 1)
+        elif backend.name == "sqlite":
+            try:
+                cursor.execute("BEGIN IMMEDIATE")
+            except Exception:
+                pass
+
         cursor.execute(_SCHEMA_MIGRATIONS_DDL[backend.name])
         conn.commit()
 
@@ -1260,11 +1306,25 @@ def run_migrations(backend, logger):
             if mig.version in applied:
                 continue
             mig.apply(conn, cursor, backend, logger)
-            cursor.execute(
-                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                (mig.version, mig.name,
-                 datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")))
-            conn.commit()
-            logger.info(f"Applied migration {mig.version}: {mig.name}")
+            try:
+                cursor.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                    (mig.version, mig.name,
+                     datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")))
+                conn.commit()
+                logger.info(f"Applied migration {mig.version}: {mig.name}")
+            except Exception as e:
+                msg = str(e).lower()
+                if "duplicate" in msg or "unique" in msg:
+                    conn.rollback()
+                else:
+                    raise
     finally:
+        if mysql_locked:
+            try:
+                c = conn.cursor()
+                c.execute("SELECT RELEASE_LOCK('t9_migrations')")
+                c.fetchone()
+            except Exception:
+                pass
         conn.close()

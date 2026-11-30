@@ -115,6 +115,18 @@ class _MySQLDictCursorWrapper(_MySQLCursorWrapper):
         cols = [d[0] for d in self._cursor.description]
         return [dict(zip(cols, r)) for r in rows]
 
+    def fetchmany(self, size=None):
+        rows = self._cursor.fetchmany(size) if size is not None else self._cursor.fetchmany()
+        if not rows:
+            return rows
+        cols = [d[0] for d in self._cursor.description]
+        return [dict(zip(cols, r)) for r in rows]
+
+    def __iter__(self):
+        cols = [d[0] for d in self._cursor.description] if self._cursor.description else []
+        for r in self._cursor:
+            yield dict(zip(cols, r))
+
 
 # ---------------------------------------------------------------------------
 # Connection wrappers
@@ -133,7 +145,7 @@ class _MySQLConnectionWrapper:
 
     @property
     def row_factory(self):
-        return None
+        return sqlite3.Row if self._use_dict_cursor else None
 
     @row_factory.setter
     def row_factory(self, value):
@@ -199,6 +211,7 @@ class SQLiteBackend:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA busy_timeout=30000")
             conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA foreign_keys=ON")
         except sqlite3.Error:
             pass
         return conn
@@ -276,9 +289,10 @@ class MySQLBackend:
             with self._pool_lock:
                 if self._pool is None:
                     from mysql.connector.pooling import MySQLConnectionPool
+                    pool_size = max(1, min(32, int(os.getenv("MYSQL_POOL_SIZE", "10") or "10")))
                     self._pool = MySQLConnectionPool(
-                        pool_name="t9",
-                        pool_size=int(os.getenv("MYSQL_POOL_SIZE", "10")),
+                        pool_name=f"t9_{id(self)}",
+                        pool_size=pool_size,
                         pool_reset_session=True,
                         **self._connect_args,
                     )
@@ -287,8 +301,10 @@ class MySQLBackend:
     def get_connection(self):
         """Return a wrapped pooled connection (.close() returns it to the pool).
 
-        On pool exhaustion, retries briefly, then falls back to a one-off
-        direct connection rather than failing the request.
+        Pings checked-out pooled connections so idle/dropped connections
+        reconnect transparently instead of raising 2006 "MySQL server has gone
+        away". On pool exhaustion, retries briefly, then falls back to a
+        one-off direct connection rather than failing the request.
         """
         import mysql.connector
         from mysql.connector.errors import PoolError
@@ -305,7 +321,19 @@ class MySQLBackend:
                 deadline = time.monotonic() + 5.0
                 while True:
                     try:
-                        return _MySQLConnectionWrapper(pool.get_connection())
+                        raw = pool.get_connection()
+                        try:
+                            if not raw.is_connected():
+                                raw.reconnect(attempts=1, delay=0)
+                            else:
+                                raw.ping(reconnect=True, attempts=1, delay=0)
+                        except Exception:
+                            try:
+                                raw.close()
+                            except Exception:
+                                pass
+                            raw = mysql.connector.connect(**self._connect_args)
+                        return _MySQLConnectionWrapper(raw)
                     except PoolError:
                         if time.monotonic() >= deadline:
                             print("[db_backend] MySQL pool exhausted for 5s — using one-off connection")
@@ -959,6 +987,7 @@ _COMMON_DDL_MYSQL = [
         tags TEXT,
         modules TEXT,
         is_original INTEGER NOT NULL DEFAULT 0,
+        status VARCHAR(32) DEFAULT 'ongoing',
         UNIQUE KEY uq_title (title(500))
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci''',
 

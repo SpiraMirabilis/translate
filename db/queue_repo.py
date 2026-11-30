@@ -13,7 +13,9 @@ def worker_identity():
     claims held by a *live* worker — the admin app, a CLI --resume, or the
     public app booting while a translation runs in the other process.
     """
-    return f"{socket.gethostname()}:{os.getpid()}"[:64]
+    pid_suffix = f":{os.getpid()}"
+    host_budget = max(1, 64 - len(pid_suffix))
+    return f"{socket.gethostname()[:host_budget]}{pid_suffix}"
 
 
 def _pid_is_alive(pid):
@@ -229,12 +231,24 @@ class QueueRepo:
                     pos_select = "SELECT COALESCE(MIN(position), 1) - 1 FROM queue"
                 else:
                     pos_select = "SELECT COALESCE(MAX(position), -1) + 1 FROM queue"
-                cursor.execute(f'''
-            INSERT INTO queue (book_id, chapter_number, title, source, content, metadata, position, created_date, retranslation_reason)
-            SELECT ?, ?, ?, ?, ?, ?, ({pos_select}), ?, ?
-            ''', (book_id, chapter_number, title or "Untitled", source, content_json, metadata_json, created_date, reason))
+                # Under MySQL InnoDB concurrency, simultaneous inserts can hit
+                # duplicate position or lock-upgrade deadlock (1213); retry briefly.
+                queue_id = None
+                for attempt in range(4):
+                    try:
+                        cursor.execute(f'''
+                    INSERT INTO queue (book_id, chapter_number, title, source, content, metadata, position, created_date, retranslation_reason)
+                    SELECT ?, ?, ?, ?, ?, ?, ({pos_select}), ?, ?
+                    ''', (book_id, chapter_number, title or "Untitled", source, content_json, metadata_json, created_date, reason))
+                        queue_id = cursor.lastrowid
+                        break
+                    except Exception as ins_err:
+                        msg = str(ins_err).lower()
+                        if attempt < 3 and ("deadlock" in msg or "1213" in msg or "duplicate" in msg or "unique" in msg):
+                            conn.rollback()
+                            continue
+                        raise
 
-                queue_id = cursor.lastrowid
                 cursor.execute("SELECT position FROM queue WHERE id = ?", (queue_id,))
                 row = cursor.fetchone()
                 next_position = row[0] if row else None
@@ -354,57 +368,61 @@ class QueueRepo:
         """
         now = datetime.datetime.now().isoformat()
         worker = (worker_id or worker_identity())[:64]
+        is_mysql = getattr(self.backend, "name", None) == "mysql"
+        lock_clause = " FOR UPDATE SKIP LOCKED" if is_mysql else ""
         try:
-            with self._conn() as conn:
-                cursor = conn.cursor()
-                # Immediate lock for SQLite writers; MySQL relies on
-                # InnoDB row locks from the UPDATE … WHERE status.
-                if getattr(self.backend, "name", None) == "sqlite":
-                    try:
-                        cursor.execute("BEGIN IMMEDIATE")
-                    except Exception:
-                        pass
+            for _attempt in range(5):
+                with self._conn() as conn:
+                    cursor = conn.cursor()
+                    # Immediate lock for SQLite writers; MySQL uses FOR UPDATE SKIP LOCKED
+                    # plus UPDATE ... WHERE status for atomic claim under concurrency.
+                    if getattr(self.backend, "name", None) == "sqlite":
+                        try:
+                            cursor.execute("BEGIN IMMEDIATE")
+                        except Exception:
+                            pass
 
-                if book_id:
-                    cursor.execute(f'''
-                SELECT q.id FROM queue q
-                WHERE q.book_id = ? AND {self._QUEUED_STATUS}
-                ORDER BY q.position ASC
-                LIMIT 1
-                ''', (book_id,))
-                else:
-                    cursor.execute(f'''
-                SELECT q.id FROM queue q
-                WHERE {self._QUEUED_STATUS}
-                ORDER BY q.position ASC
-                LIMIT 1
-                ''')
-                row = cursor.fetchone()
-                if not row:
+                    if book_id:
+                        cursor.execute(f'''
+                    SELECT q.id FROM queue q
+                    WHERE q.book_id = ? AND {self._QUEUED_STATUS}
+                    ORDER BY q.position ASC
+                    LIMIT 1{lock_clause}
+                    ''', (book_id,))
+                    else:
+                        cursor.execute(f'''
+                    SELECT q.id FROM queue q
+                    WHERE {self._QUEUED_STATUS}
+                    ORDER BY q.position ASC
+                    LIMIT 1{lock_clause}
+                    ''')
+                    row = cursor.fetchone()
+                    if not row:
+                        return None
+                    qid = row[0]
+
+                    cursor.execute(
+                        "UPDATE queue SET status = 'processing', claimed_at = ?, claimed_by = ? "
+                        "WHERE id = ? AND (status IS NULL OR status = 'queued')",
+                        (now, worker, qid),
+                    )
+                    if cursor.rowcount != 1:
+                        # Lost the race to another claimer — retry for the next row.
+                        continue
+
+                    cursor.execute('''
+                    SELECT q.id, q.book_id, q.chapter_number, q.title, q.source, q.content,
+                           q.metadata, q.position, q.created_date, b.title as book_title,
+                           q.retranslation_reason, q.chapter_instructions
+                    FROM queue q
+                    JOIN books b ON q.book_id = b.id
+                    WHERE q.id = ?
+                    ''', (qid,))
+                    full = cursor.fetchone()
+                if not full:
                     return None
-                qid = row[0]
-
-                cursor.execute(
-                    "UPDATE queue SET status = 'processing', claimed_at = ?, claimed_by = ? "
-                    "WHERE id = ? AND (status IS NULL OR status = 'queued')",
-                    (now, worker, qid),
-                )
-                if cursor.rowcount != 1:
-                    # Lost the race to another claimer.
-                    return None
-
-                cursor.execute('''
-                SELECT q.id, q.book_id, q.chapter_number, q.title, q.source, q.content,
-                       q.metadata, q.position, q.created_date, b.title as book_title,
-                       q.retranslation_reason, q.chapter_instructions
-                FROM queue q
-                JOIN books b ON q.book_id = b.id
-                WHERE q.id = ?
-                ''', (qid,))
-                full = cursor.fetchone()
-            if not full:
-                return None
-            return self._row_to_queue_item(full)
+                return self._row_to_queue_item(full)
+            return None
         except Exception as e:
             self.logger.error(f"Error claiming next queue item: {e}\n{traceback.format_exc()}")
             if self.strict_writes:
@@ -454,23 +472,15 @@ class QueueRepo:
                 raise
             return False
 
-    def release_dead_worker_claims(self):
+    def release_dead_worker_claims(self, include_self: bool = False):
         """Re-queue items whose claiming process is gone.
 
-        The age-based sweep alone can't do this: it only fires at app start with
-        a 6h cutoff, so a restart within 6h of the claim (the normal case) left
-        the row stuck at 'processing' forever — invisible to list_queue and
-        unclaimable by claim_next_queue_item. Two-pass mode made that routine,
-        since wait_for_review() holds the claim across an indefinite human pause
-        and every release path lives in the worker thread's error handlers,
-        which a restart never runs.
-
-        Only claims from *this host* whose PID is dead are released. Claims from
-        another host, or in the legacy 'worker' format with no PID, are left to
-        release_stale_queue_claims() — reclaiming a live worker's row would let
-        two workers translate the same chapter.
+        When `include_self=True` (startup initialization before any worker
+        threads have started in this process), claims matching our own PID are
+        also reclaimed — necessary in Docker where uvicorn restarts as PID 1.
         """
         host = socket.gethostname()
+        my_pid = os.getpid()
         try:
             with self._conn() as conn:
                 cursor = conn.cursor()
@@ -484,13 +494,15 @@ class QueueRepo:
                     if not claimed_by or ":" not in claimed_by:
                         continue  # legacy/unknown owner — leave to the age sweep
                     owner_host, _, pid_str = claimed_by.rpartition(":")
-                    if owner_host != host:
+                    pid_suffix_len = len(pid_str) + 1
+                    expected_host = host[: max(1, 64 - pid_suffix_len)]
+                    if owner_host != expected_host and owner_host != host:
                         continue  # another machine — can't check liveness
                     try:
                         pid = int(pid_str)
                     except ValueError:
                         continue
-                    if not _pid_is_alive(pid):
+                    if (include_self and pid == my_pid) or not _pid_is_alive(pid):
                         dead.append(qid)
 
                 for qid in dead:

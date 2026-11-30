@@ -146,7 +146,7 @@ class JobHub:
         loop = self.loop
         with self._ws_lock:
             has_sockets = bool(self.websockets)
-        if not loop or not has_sockets:
+        if not loop or loop.is_closed() or not has_sockets:
             # Buffered above; a reconnecting client will receive it as replay.
             return
         try:
@@ -164,15 +164,21 @@ class JobHub:
     async def _broadcast(self, message: dict):
         with self._ws_lock:
             sockets = list(self.websockets)
-        dead = []
-        for ws in sockets:
+        if not sockets:
+            return
+
+        async def _send_one(ws):
             try:
-                await ws.send_json(message)
+                await asyncio.wait_for(ws.send_json(message), timeout=5.0)
+                return None
             except Exception as e:
                 print(f"[JobHub] WebSocket send failed, dropping socket: {e}")
-                dead.append(ws)
-        for ws in dead:
-            self.remove_websocket(ws)
+                return ws
+
+        results = await asyncio.gather(*(_send_one(ws) for ws in sockets))
+        for ws in results:
+            if ws is not None:
+                self.remove_websocket(ws)
 
     # ------------------------------------------------------------------
     # Activity log — persist + broadcast
@@ -186,7 +192,9 @@ class JobHub:
 
     async def log_activity_async(self, type, message, book_id=None, chapter=None, book_name=None, entities=None):
         """Write an activity log entry to the DB and send it via WS (async endpoints)."""
-        entry = self._write_activity(type, message, book_id, chapter, book_name, entities)
+        entry = await asyncio.to_thread(
+            self._write_activity, type, message, book_id, chapter, book_name, entities
+        )
         if entry:
             await self.send_message_async({"type": "activity_log", "entry": entry})
 
@@ -217,6 +225,7 @@ class Job:
         # Serializes check-then-set of is_running so two concurrent
         # /api/translate or /api/queue/process-next calls cannot both start.
         self._job_start_lock = threading.Lock()
+        self._prompt_lock = threading.Lock()
         self.reset()
         self.book_id = book_id
 
@@ -267,6 +276,8 @@ class Job:
         self._json_fix_event = threading.Event()
         self._json_fix_result: Optional[dict] = None
         self.pending_json_fix: Optional[dict] = None
+
+        self._prompt_armed = {"review": False, "json_fix": False, "chapter_conflict": False}
 
         # Chapter-conflict synchronisation — fires when an incoming chapter
         # has the same chapter_number as an existing one but different source.
@@ -432,33 +443,27 @@ class Job:
     # Human-decision prompts
     # ------------------------------------------------------------------
 
-    # kind -> (payload attribute, the status that means "parked on this")
+    # kind -> (payload attribute, status, event attribute, result attribute)
     _PROMPT_KINDS = {
-        "review": ("pending_review", "awaiting_review"),
-        "json_fix": ("pending_json_fix", "awaiting_json_fix"),
-        "chapter_conflict": ("pending_chapter_conflict", "awaiting_chapter_conflict"),
+        "review": ("pending_review", "awaiting_review", "_review_event", "_review_result"),
+        "json_fix": ("pending_json_fix", "awaiting_json_fix", "_json_fix_event", "_json_fix_result"),
+        "chapter_conflict": ("pending_chapter_conflict", "awaiting_chapter_conflict", "_chapter_conflict_event", "_chapter_conflict_result"),
     }
 
     def await_prompt(self, kind: str, payload: dict):
         """Publish a decision payload and mark the job parked on it, together.
 
-        The status used to be set later, by the matching ``wait_for_*`` — after
-        the payload had already been broadcast and the activity log written. In
-        that window ``_job_state`` (which gates the payload on the status) told
-        anyone hydrating "running, nothing pending", so a client that had just
-        opened the modal off the WebSocket message erased it again and the run
-        was stuck with no way to answer. Payload and status move as one here so
-        no snapshot can describe half of it.
+        Clears the prompt event *before* exposing the payload/status so an answer
+        or cancel arriving during the WebSocket broadcast / activity log write
+        cannot be lost when ``wait_for_*`` enters its wait.
         """
-        attr, status = self._PROMPT_KINDS[kind]
-        setattr(self, attr, payload)
-        self.status = status
-        # A run parked on a prompt has demonstrably not ended, so any terminal
-        # event still buffered for this book is stale — most often an earlier
-        # chapter of this very auto-process run. Replaying one to a
-        # reconnecting tab wiped the open modal, and with it the only way to
-        # answer; on a flaky link the socket reconnects every few seconds, so
-        # the prompt was on screen for a moment at a time.
+        attr, status, event_attr, result_attr = self._PROMPT_KINDS[kind]
+        with self._prompt_lock:
+            getattr(self, event_attr).clear()
+            setattr(self, result_attr, None)
+            self._prompt_armed[kind] = True
+            setattr(self, attr, payload)
+            self.status = status
         self._drop_replay(*self.hub._TERMINAL_TYPES)
 
     # ------------------------------------------------------------------
@@ -470,27 +475,36 @@ class Job:
         Block the translation thread until the user submits entity review.
         Waits indefinitely — use cancel to unblock if needed.
         """
-        self.status = "awaiting_review"
-        self._review_event.clear()
-        self._review_event.wait()
-        self.status = "running"
-        result = self._review_result or {}
-        self._review_result = None
-        return result
+        with self._prompt_lock:
+            if not self._prompt_armed["review"]:
+                self._review_event.clear()
+                self.status = "awaiting_review"
+            self._prompt_armed["review"] = False
+            cancelled = self.is_cancelled() and not self._review_event.is_set()
+        if not cancelled:
+            self._review_event.wait()
+        with self._prompt_lock:
+            if not self.is_cancelled():
+                self.status = "running"
+            result = self._review_result or {}
+            self._review_result = None
+            return result
 
     def submit_review(self, result: dict):
         """Called from the API endpoint when user submits entity review."""
-        self._review_result = result
-        self.pending_review = None
+        with self._prompt_lock:
+            self._review_result = result
+            self.pending_review = None
+            self._review_event.set()
         self._drop_replay("entity_review_needed")
-        self._review_event.set()
 
     def skip_review(self):
         """Skip entity review — accept AI translations as-is."""
-        self._review_result = {}
-        self.pending_review = None
+        with self._prompt_lock:
+            self._review_result = {}
+            self.pending_review = None
+            self._review_event.set()
         self._drop_replay("entity_review_needed")
-        self._review_event.set()
 
     # ------------------------------------------------------------------
     # JSON fix pause/resume
@@ -503,27 +517,37 @@ class Job:
         retrying the chunk so the job never hangs indefinitely. A non-positive or
         None timeout waits forever (legacy behaviour).
         """
-        self.status = "awaiting_json_fix"
-        self._json_fix_event.clear()
+        with self._prompt_lock:
+            if not self._prompt_armed["json_fix"]:
+                self._json_fix_event.clear()
+                self.status = "awaiting_json_fix"
+            self._prompt_armed["json_fix"] = False
+            if self.is_cancelled() and not self._json_fix_event.is_set():
+                self.pending_json_fix = None
+                self._json_fix_result = None
+                return {"action": "abort"}
         wait_for = timeout if (timeout and timeout > 0) else None
         signalled = self._json_fix_event.wait(wait_for)
-        self.status = "running"
-        if not signalled:
-            # No human responded in time — fall back to retrying the chunk.
-            self.pending_json_fix = None
+        with self._prompt_lock:
+            if not self.is_cancelled():
+                self.status = "running"
+            if not signalled:
+                # No human responded in time — fall back to retrying the chunk.
+                self.pending_json_fix = None
+                self._json_fix_result = None
+                self._drop_replay("json_fix_needed")
+                return {"action": "retry", "timed_out": True}
+            result = self._json_fix_result or {}
             self._json_fix_result = None
-            self._drop_replay("json_fix_needed")
-            return {"action": "retry", "timed_out": True}
-        result = self._json_fix_result or {}
-        self._json_fix_result = None
-        return result
+            return result
 
     def submit_json_fix(self, result: dict):
         """Called from the API endpoint when user submits a JSON fix action."""
-        self._json_fix_result = result
-        self.pending_json_fix = None
+        with self._prompt_lock:
+            self._json_fix_result = result
+            self.pending_json_fix = None
+            self._json_fix_event.set()
         self._drop_replay("json_fix_needed")
-        self._json_fix_event.set()
 
     # ------------------------------------------------------------------
     # Chapter-conflict pause/resume
@@ -535,23 +559,33 @@ class Job:
         proceed (overwrite the existing chapter) or cancel (skip this item).
         Returns {"decision": "proceed" | "cancel"}.
         """
-        self.status = "awaiting_chapter_conflict"
-        self._chapter_conflict_event.clear()
+        with self._prompt_lock:
+            if not self._prompt_armed["chapter_conflict"]:
+                self._chapter_conflict_event.clear()
+                self.status = "awaiting_chapter_conflict"
+            self._prompt_armed["chapter_conflict"] = False
+            if self.is_cancelled() and not self._chapter_conflict_event.is_set():
+                self.pending_chapter_conflict = None
+                self._chapter_conflict_result = None
+                return {"decision": "cancel"}
         self._chapter_conflict_event.wait()
-        self.status = "running"
-        result = self._chapter_conflict_result or {}
-        self._chapter_conflict_result = None
-        return result
+        with self._prompt_lock:
+            if not self.is_cancelled():
+                self.status = "running"
+            result = self._chapter_conflict_result or {}
+            self._chapter_conflict_result = None
+            return result
 
     def submit_chapter_conflict(self, decision: str, new_chapter_number: Optional[int] = None):
         """Called from the API endpoint when the user resolves the conflict."""
-        self._chapter_conflict_result = {
-            "decision": decision,
-            "new_chapter_number": new_chapter_number,
-        }
-        self.pending_chapter_conflict = None
+        with self._prompt_lock:
+            self._chapter_conflict_result = {
+                "decision": decision,
+                "new_chapter_number": new_chapter_number,
+            }
+            self.pending_chapter_conflict = None
+            self._chapter_conflict_event.set()
         self._drop_replay("chapter_conflict_needed")
-        self._chapter_conflict_event.set()
 
     # ------------------------------------------------------------------
     # Auto-process queue
@@ -658,7 +692,7 @@ class JobRegistry:
 
             limit = self.max_concurrent()
             running = sum(1 for j in self._jobs.values() if j.is_running)
-            if existing is None and running >= limit:
+            if running >= limit:
                 raise JobCapacityError(limit)
 
             job = Job(self.hub, book_id=book_id)

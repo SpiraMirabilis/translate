@@ -202,13 +202,18 @@ class FootnoteCandidatesRepo:
         if status not in _VALID_STATUSES or not ids:
             return 0
         try:
-            placeholders = ",".join("?" * len(ids))
+            id_list = list(ids)
+            total = 0
             with self._conn() as conn:
                 cursor = conn.cursor()
-                cursor.execute(
-                    f"UPDATE footnote_candidates SET status = ?"
-                    f" WHERE id IN ({placeholders})", [status] + list(ids))
-                return cursor.rowcount
+                for i in range(0, len(id_list), 500):
+                    chunk = id_list[i:i + 500]
+                    placeholders = ",".join("?" * len(chunk))
+                    cursor.execute(
+                        f"UPDATE footnote_candidates SET status = ?"
+                        f" WHERE id IN ({placeholders})", [status] + chunk)
+                    total += cursor.rowcount
+            return total
         except Exception as e:
             self.logger.error(f"Error batch-updating footnote candidates: {e}")
             if self.strict_writes:
@@ -220,13 +225,18 @@ class FootnoteCandidatesRepo:
         if not ids:
             return 0
         try:
-            placeholders = ",".join("?" * len(ids))
+            id_list = list(ids)
+            total = 0
             with self._conn() as conn:
                 cursor = conn.cursor()
-                cursor.execute(
-                    f"DELETE FROM footnote_candidates WHERE id IN ({placeholders})",
-                    list(ids))
-                return cursor.rowcount
+                for i in range(0, len(id_list), 500):
+                    chunk = id_list[i:i + 500]
+                    placeholders = ",".join("?" * len(chunk))
+                    cursor.execute(
+                        f"DELETE FROM footnote_candidates WHERE id IN ({placeholders})",
+                        chunk)
+                    total += cursor.rowcount
+            return total
         except Exception as e:
             self.logger.error(f"Error deleting footnote candidates: {e}")
             if self.strict_writes:

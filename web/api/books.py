@@ -189,14 +189,18 @@ def create_book(req: BookCreate):
         if genre_obj and genre_obj.get("source_language") and not req.source_language:
             source_lang = genre_obj["source_language"]
 
-    book_id = _entity_manager.create_book(
-        title=req.title,
-        author=req.author,
-        language=req.language or "en",
-        source_language="en" if req.is_original else source_lang,
-        description=req.description,
-        is_original=bool(req.is_original),
-    )
+    try:
+        book_id = _entity_manager.create_book(
+            title=req.title,
+            author=req.author,
+            language=req.language or "en",
+            source_language="en" if req.is_original else source_lang,
+            description=req.description,
+            is_original=bool(req.is_original),
+            allow_existing=False,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     if not book_id:
         raise HTTPException(status_code=500, detail="Failed to create book.")
 
@@ -426,9 +430,10 @@ def set_module_settings(book_id: int, module_id: str, req: ModuleSettingsUpdate)
 
 @router.delete("/{book_id}")
 def delete_book(book_id: int):
+    import shutil
     book = get_book_or_404(book_id)
-    # Guardrail: a running module backfill is rewriting this book's chapters —
-    # deleting the book out from under it would race the background thread.
+    # Guardrail: refuse deleting a book while a module task or live translation
+    # job is actively running on it.
     from modules import module_task_runner
     active = module_task_runner.active(book_id)
     if active:
@@ -436,8 +441,23 @@ def delete_book(book_id: int):
             status_code=409,
             detail=f"A module task ({active.get('label')}) is running for this "
                    "book. Wait for it to finish before deleting.")
-    # Clean up cover + thumbnail files (local + Spaces)
+    from web.services.job_manager import job_registry
+    live_job = job_registry.get(book_id)
+    if live_job is not None and live_job.is_running:
+        raise HTTPException(
+            status_code=409,
+            detail="A translation job is currently running for this book. "
+                   "Cancel it before deleting.")
+
+    success = _entity_manager.delete_book(book_id)
+    if not success:
+        raise HTTPException(status_code=500, detail="Failed to delete book.")
+
+    # Remove media files only after the DB delete succeeded.
     _remove_cover_files(book, book_id)
+    local_ills = os.path.join(_entity_manager.config.script_dir, "illustrations", str(book_id))
+    if os.path.isdir(local_ills):
+        shutil.rmtree(local_ills, ignore_errors=True)
     # Best-effort purge of this book's illustration + EPUB objects from Spaces.
     try:
         import spaces
@@ -447,9 +467,6 @@ def delete_book(book_id: int):
             spaces.delete_prefix(cfg, f"epub/{book_id}")
     except Exception:
         pass
-    success = _entity_manager.delete_book(book_id)
-    if not success:
-        raise HTTPException(status_code=500, detail="Failed to delete book.")
     return {"status": "ok"}
 
 
@@ -512,9 +529,14 @@ def _generate_cover_derivatives(book_id, cover_rel):
 def _remove_cover_files(book, book_id):
     """Remove full cover + derivative files for a book (local + Spaces)."""
     if book.get("cover_image"):
-        full_path = os.path.join(_entity_manager.config.script_dir, book["cover_image"])
-        if os.path.exists(full_path):
-            os.remove(full_path)
+        try:
+            full_path = media_urls.safe_media_path(
+                _entity_manager.config.script_dir, book["cover_image"]
+            )
+            if os.path.exists(full_path):
+                os.remove(full_path)
+        except HTTPException:
+            pass
         _spaces_delete(book["cover_image"])
     for kind in ("thumb", "medium"):
         rel = f"covers/{book_id}_{kind}.webp"
@@ -522,6 +544,9 @@ def _remove_cover_files(book, book_id):
         if os.path.exists(local):
             os.remove(local)
         _spaces_delete(rel)
+
+
+_MAX_COVER_BYTES = 25 * 1024 * 1024
 
 
 @router.post("/{book_id}/cover")
@@ -534,36 +559,47 @@ def upload_cover(book_id: int, file: UploadFile = File(...)):
     if not ct.startswith("image/"):
         raise HTTPException(status_code=400, detail="File must be an image.")
 
-    data = file.file.read()
+    data = file.file.read(_MAX_COVER_BYTES + 1)
+    if len(data) > _MAX_COVER_BYTES:
+        raise HTTPException(status_code=413, detail="Cover image exceeds 25 MB limit.")
 
-    # Verify the bytes actually decode as an image; derive the extension from
-    # the real format rather than the client-supplied Content-Type.
+    # Fully decode the image bytes before removing the previous cover so a
+    # corrupt upload cannot wipe the existing cover.
     fmt_ext = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif"}
     try:
         with Image.open(io.BytesIO(data)) as im:
             ext = fmt_ext.get(im.format)
+            if ext:
+                im.load()
     except Exception:
         ext = None
     if not ext:
         raise HTTPException(status_code=400,
                             detail="File must be a JPEG, PNG, WebP, or GIF image.")
 
-    # Remove old cover + thumbnail if exists
-    _remove_cover_files(book, book_id)
-
     covers = _covers_dir()
     os.makedirs(covers, exist_ok=True)
     filename = f"{book_id}{ext}"
     filepath = os.path.join(covers, filename)
+    rel_path = f"covers/{filename}"
 
+    # Write new cover first; remove any old cover with a different extension after.
+    old_cover = book.get("cover_image")
     with open(filepath, "wb") as f:
         f.write(data)
 
-    rel_path = f"covers/{filename}"
     _spaces_upload(rel_path)                       # full cover
     _generate_cover_derivatives(book_id, rel_path)  # thumb + medium (uploaded too)
 
     _entity_manager.update_book(book_id, cover_image=rel_path)
+    if old_cover and old_cover != rel_path:
+        try:
+            old_full = media_urls.safe_media_path(_entity_manager.config.script_dir, old_cover)
+            if os.path.exists(old_full):
+                os.remove(old_full)
+        except HTTPException:
+            pass
+        _spaces_delete(old_cover)
     return {"status": "ok", "cover_image": rel_path}
 
 
