@@ -1210,7 +1210,7 @@ def _m038_hot_path_indexes(conn, cursor, backend, logger):
     indexes = [
         ("idx_scrape_tasks_scraper_job",
          "CREATE INDEX idx_scrape_tasks_scraper_job ON scrape_tasks(scraper_job_id)",
-         "CREATE INDEX idx_scrape_tasks_scraper_job ON scrape_tasks(scraper_job_id(128))"),
+         "CREATE INDEX idx_scrape_tasks_scraper_job ON scrape_tasks(scraper_job_id)"),
         ("idx_comments_status_created",
          "CREATE INDEX idx_comments_status_created ON comments(status, created_at)",
          "CREATE INDEX idx_comments_status_created ON comments(status, created_at)"),
@@ -1225,7 +1225,7 @@ def _m038_hot_path_indexes(conn, cursor, backend, logger):
          "CREATE INDEX idx_nu_releases_backlog_status ON nu_releases(backlog, status, submitted_at)"),
         ("idx_entities_book_translation",
          "CREATE INDEX idx_entities_book_translation ON entities(book_id, translation)",
-         "CREATE INDEX idx_entities_book_translation ON entities(book_id, translation(255))"),
+         "CREATE INDEX idx_entities_book_translation ON entities(book_id, translation(191))"),
     ]
     for name, ddl_sqlite, ddl_mysql in indexes:
         sql = ddl_mysql if backend.name == "mysql" else ddl_sqlite
