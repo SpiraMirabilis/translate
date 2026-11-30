@@ -346,8 +346,9 @@ def genre_example(source_language=None):
 # ── the contract section ─────────────────────────────────────────────────────
 
 _PROSE_RULES = (
-    "Output must be valid JSON matching the template below exactly. Return the "
-    "JSON object and nothing else — no prose, no code fences, no commentary."
+    "Output must be valid JSON matching the template below exactly. Return "
+    "compact JSON (no pretty-printing indentation or extra whitespace) and "
+    "nothing else — no prose, no code fences, no commentary."
 )
 
 _ENTITY_KEY_RULE = (
