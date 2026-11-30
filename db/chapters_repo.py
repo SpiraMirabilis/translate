@@ -417,6 +417,46 @@ class ChaptersRepo:
             self.logger.error(f"Error listing chapters: {e}")
             return []
 
+    def get_recent_chapter_summaries(self, book_id, before_chapter, limit=3):
+        """Return up to ``limit`` most recent non-empty chapter summaries strictly
+        before ``before_chapter``, ordered chronologically ascending.
+
+        Used to inject immediate continuity context into the translation prompt
+        so models do not need an MCP round-trip just to read the preceding 2-3
+        chapters' summaries. Strictly ``chapter_number < before_chapter`` so
+        retranslating an earlier chapter never leaks future events.
+        """
+        if (not book_id or isinstance(before_chapter, bool)
+                or not isinstance(before_chapter, int) or before_chapter <= 1
+                or not limit or limit <= 0):
+            return []
+        try:
+            with self._conn() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                SELECT chapter_number, title, summary
+                FROM chapters
+                WHERE book_id = ?
+                  AND chapter_number < ?
+                  AND summary IS NOT NULL
+                  AND TRIM(summary) != ''
+                ORDER BY chapter_number DESC
+                LIMIT ?
+                ''', (book_id, before_chapter, int(limit)))
+                rows = cursor.fetchall()
+            rows.reverse()
+            return [
+                {
+                    "chapter": row[0],
+                    "title": row[1],
+                    "summary": row[2].strip(),
+                }
+                for row in rows
+            ]
+        except Exception as e:
+            self.logger.error(f"Error fetching recent chapter summaries: {e}")
+            return []
+
     def list_recent_translated_chapters(self, limit=50, book_id=None,
                                         chapter_min=None, chapter_max=None):
         """Return recently translated chapters from public books, joined with book info.

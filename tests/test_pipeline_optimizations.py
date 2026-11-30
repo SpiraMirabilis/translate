@@ -454,3 +454,172 @@ def test_duplicate_translation_only_warns_when_new_entity_participates():
         ents, new_entities={"characters": {"魏縣令": {"translation": "Magistrate Wei"}}}
     )
     assert logger.warning.call_count == 3
+
+
+# ── Batch 1: new-only entities, recent summaries, tighter MCP guidance ──────
+
+def test_response_contract_requests_only_new_entities():
+    from prompt_contract import response_contract_section
+
+    out = response_contract_section("full", ["characters"], '{"title": "x"}')
+    assert "do NOT repeat them" in out
+    assert "ONLY newly introduced entities" in out
+    assert "illustrates the JSON shape only" in out
+    assert "If a category has no new entities" in out
+    # Still never leaks optional channel names into the base contract
+    assert "footnote_candidates" not in out
+
+
+def test_generate_system_prompt_matches_entities_in_chapter_title():
+    repo = _MiniRepo(FakeLogger())
+    eng = _engine(repo=repo)
+    entities = {
+        "places": {
+            "云雾宗": {"translation": "Cloudmist Sect", "last_chapter": 10},
+        }
+    }
+    prompt = eng.generate_system_prompt(
+        ["他回到了宗门。"], entities, do_count=False,
+        book_prompt_template=SAMPLE_TEMPLATE, chapter_number=20,
+        chapter_title="重返云雾宗",
+    )
+    assert '"云雾宗":{"translation":"Cloudmist Sect"}' in prompt
+
+
+def test_get_recent_chapter_summaries_strictly_before_and_ordered():
+    import sqlite3
+    from contextlib import contextmanager
+    from db.chapters_repo import ChaptersRepo
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE chapters (book_id INT, chapter_number INT, title TEXT, summary TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO chapters VALUES (?, ?, ?, ?)",
+        [
+            (1, 1, "Awakening", "Ch 1 summary."),
+            (1, 2, "The Road", "   "),               # whitespace-only skipped
+            (1, 3, "First Clash", "Ch 3 summary."),
+            (1, 4, None, "Ch 4 summary."),
+            (1, 5, "Breakthrough", "Ch 5 summary."),
+            (1, 6, "Future", "Ch 6 summary (must not leak)."),
+            (2, 5, "Other Book", "Other book summary."),
+        ],
+    )
+    conn.commit()
+
+    class _FakeRepo(ChaptersRepo):
+        def __init__(self):
+            self.logger = MagicMock()
+
+        @contextmanager
+        def _conn(self, dict_rows=False):
+            yield conn
+
+    repo = _FakeRepo()
+    # Retranslating chapter 6 sees 3, 4, 5 in chronological order (skips blank ch 2 & future ch 6)
+    res = repo.get_recent_chapter_summaries(1, before_chapter=6, limit=3)
+    assert res == [
+        {"chapter": 3, "title": "First Clash", "summary": "Ch 3 summary."},
+        {"chapter": 4, "title": None, "summary": "Ch 4 summary."},
+        {"chapter": 5, "title": "Breakthrough", "summary": "Ch 5 summary."},
+    ]
+    # Retranslating chapter 4 sees only ch 1 and ch 3 (never ch 4/5/6)
+    res_earlier = repo.get_recent_chapter_summaries(1, before_chapter=4, limit=3)
+    assert [r["chapter"] for r in res_earlier] == [1, 3]
+    # Chapter 1 or invalid inputs return []
+    assert repo.get_recent_chapter_summaries(1, before_chapter=1, limit=3) == []
+    assert repo.get_recent_chapter_summaries(1, before_chapter=None, limit=3) == []
+    assert repo.get_recent_chapter_summaries(1, before_chapter=True, limit=3) == []
+    assert repo.get_recent_chapter_summaries(None, before_chapter=5, limit=3) == []
+
+
+def test_recent_summaries_live_in_dynamic_suffix_preserving_prefix_cache():
+    em = MagicMock()
+    em.entities_inside_text.return_value = {"exact": {}, "similar": {}}
+    eng = _engine(repo=em)
+
+    s1 = [{"chapter": 1, "title": "Start", "summary": "Hero leaves village."}]
+    s2 = [
+        {"chapter": 1, "title": "Start", "summary": "Hero leaves village."},
+        {"chapter": 2, "title": "City", "summary": "Hero arrives at capital."},
+    ]
+    p1 = eng.generate_system_prompt(
+        ["正文"], {"characters": {}}, do_count=False,
+        book_prompt_template=SAMPLE_TEMPLATE, chapter_number=2,
+        chapter_title="第二章", recent_summaries=s1,
+    )
+    p2 = eng.generate_system_prompt(
+        ["正文"], {"characters": {}}, do_count=False,
+        book_prompt_template=SAMPLE_TEMPLATE, chapter_number=3,
+        chapter_title="第三章", recent_summaries=s2,
+    )
+    marker = "\n\n---\n\nPRE-TRANSLATED ENTITIES:"
+    assert p1.split(marker, 1)[0] == p2.split(marker, 1)[0]
+    assert "RECENT CHAPTER SUMMARIES" in p2
+    assert p2.index("PRE-TRANSLATED ENTITIES:") < p2.index("RECENT CHAPTER SUMMARIES") < p2.index("CURRENT CHAPTER:")
+    assert "- Chapter 2 (City): Hero arrives at capital." in p2
+
+    # Absent when no summaries provided
+    p0 = eng.generate_system_prompt(
+        ["正文"], {"characters": {}}, do_count=False,
+        book_prompt_template=SAMPLE_TEMPLATE, chapter_number=1,
+    )
+    assert "RECENT CHAPTER SUMMARIES" not in p0
+
+
+def test_recent_chapter_summaries_helper_truncates_and_guards():
+    em = MagicMock()
+    em.get_recent_chapter_summaries.return_value = [
+        {"chapter": 4, "title": " Long ", "summary": "word " * 200},
+        {"chapter": 5, "title": "", "summary": "   "},
+    ]
+    eng = _engine(repo=em)
+    cleaned = eng._recent_chapter_summaries(1, 6)
+    assert len(cleaned) == 1
+    assert cleaned[0]["title"] == "Long"
+    assert len(cleaned[0]["summary"]) <= eng.RECENT_SUMMARY_MAX_CHARS
+    assert cleaned[0]["summary"].endswith("…")
+    # Skips DB call for chapter 1 or missing book_id
+    em.get_recent_chapter_summaries.reset_mock()
+    assert eng._recent_chapter_summaries(1, 1) == []
+    assert eng._recent_chapter_summaries(None, 5) == []
+    assert em.get_recent_chapter_summaries.call_count == 0
+
+
+def test_every_engine_prompt_build_forwards_recent_summaries():
+    import os
+    import re
+    src = open(
+        os.path.join(os.path.dirname(__file__), "..", "translation_engine.py"),
+        encoding="utf-8",
+    ).read()
+    calls = []
+    for m in re.finditer(r"self\.generate_system_prompt\(", src):
+        depth, i = 0, m.end() - 1
+        while True:
+            c = src[i]
+            depth += c == "("
+            depth -= c == ")"
+            i += 1
+            if depth == 0:
+                break
+        calls.append(src[m.start():i])
+    assert len(calls) >= 3
+    for call in calls:
+        assert "recent_summaries=" in call, call
+
+
+def test_mcp_tools_section_guides_exhaustive_exact_and_parallel_batching():
+    from research_tools import mcp_tools_section
+
+    text = mcp_tools_section({"book_id": 7, "book_title": "B", "chapter_number": 12, "max_turns": 8})
+    assert "every exact glossary match" in text
+    assert "0-1 lookups" in text
+    assert "in parallel in the same turn" in text
+    assert "beyond any recent summaries" in text
+    # Preserves existing contracts tested elsewhere
+    assert 'chapters="<12"' in text
+    assert "t9_search_chapters" in text and "t9_get_book" in text
+    assert "Gender and category reflect current truth" in text

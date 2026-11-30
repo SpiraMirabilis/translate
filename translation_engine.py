@@ -603,7 +603,44 @@ class TranslationEngine:
         static = (footnote_section[:m.start()] + footnote_section[m.end():]).strip()
         return static, covered
 
-    def generate_system_prompt(self, pretext, entities, do_count=True, book_prompt_template=None, provider=None, chapter_number=None, source_language='zh', retranslation_reason=None, mode='full', chapter_title=None, gendered_categories=None, book=None, chunk_index=None, total_chunks=None, previous_summary=None, footnote_section=None, chapter_instructions=None):
+    RECENT_SUMMARY_LIMIT = 3
+    RECENT_SUMMARY_MAX_CHARS = 600
+
+    def _recent_chapter_summaries(self, book_id, chapter_number, limit=None):
+        """Fetch up to ``limit`` recent prior-chapter summaries for continuity.
+
+        Returns an empty list when book_id or chapter_number is missing/<=1 or
+        when entity_manager does not implement get_recent_chapter_summaries.
+        """
+        if (not book_id or isinstance(chapter_number, bool)
+                or not isinstance(chapter_number, int) or chapter_number <= 1):
+            return []
+        getter = getattr(self.entity_manager, "get_recent_chapter_summaries", None)
+        if not callable(getter):
+            return []
+        try:
+            rows = getter(book_id, chapter_number,
+                          limit=limit or self.RECENT_SUMMARY_LIMIT) or []
+        except Exception as e:
+            self.logger.warning(f"Failed to load recent chapter summaries: {e}")
+            return []
+        cleaned = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            summary = " ".join(str(row.get("summary") or "").split())
+            if not summary:
+                continue
+            if len(summary) > self.RECENT_SUMMARY_MAX_CHARS:
+                summary = summary[:self.RECENT_SUMMARY_MAX_CHARS - 1].rstrip() + "…"
+            cleaned.append({
+                "chapter": row.get("chapter"),
+                "title": (row.get("title") or "").strip(),
+                "summary": summary,
+            })
+        return cleaned
+
+    def generate_system_prompt(self, pretext, entities, do_count=True, book_prompt_template=None, provider=None, chapter_number=None, source_language='zh', retranslation_reason=None, mode='full', chapter_title=None, gendered_categories=None, book=None, chunk_index=None, total_chunks=None, previous_summary=None, footnote_section=None, chapter_instructions=None, recent_summaries=None):
         """
         Generate the system (instruction) prompt for translation, incorporating any discovered entities.
 
@@ -637,11 +674,20 @@ class TranslationEngine:
         if isinstance(pretext, list) and len(pretext) > 0:
             self.logger.debug(f"First line: {pretext[0][:50]}")
 
-        # Ensure all entity categories exist (entities dict already has the right keys)
+        # Ensure all entity categories exist (entities dict already has the right keys).
+        # Include the source chapter title when matching so known glossary terms
+        # that appear only in the title still land in PRE-TRANSLATED ENTITIES.exact.
+        match_text = pretext
+        title_str = str(chapter_title).strip() if chapter_title else ""
+        if title_str:
+            if isinstance(pretext, list):
+                match_text = [title_str, *pretext]
+            elif isinstance(pretext, str):
+                match_text = f"{title_str}\n{pretext}"
         end_entities = {}
         for category in entities:
             chapter_label = str(chapter_number) if chapter_number and isinstance(chapter_number, int) and chapter_number > 0 else "THIS CHAPTER"
-            end_entities[category] = self.entity_manager.entities_inside_text(pretext, entities[category], chapter_label, do_count)
+            end_entities[category] = self.entity_manager.entities_inside_text(match_text, entities[category], chapter_label, do_count)
 
         entities_json = self._serialize_pre_translated_entities(end_entities)
 
@@ -852,6 +898,27 @@ class TranslationEngine:
 
         if covered_footnotes_block:
             prompt = prompt.rstrip() + "\n\n---\n\n" + covered_footnotes_block + "\n"
+
+        if recent_summaries:
+            summary_lines = []
+            for item in recent_summaries:
+                if not isinstance(item, dict):
+                    continue
+                summary_text = " ".join(str(item.get("summary") or "").split())
+                if not summary_text:
+                    continue
+                ch_num = item.get("chapter")
+                ch_title = (item.get("title") or "").strip()
+                label = f"Chapter {ch_num}" if ch_num is not None else "Previous chapter"
+                if ch_title:
+                    label = f"{label} ({ch_title})"
+                summary_lines.append(f"- {label}: {summary_text}")
+            if summary_lines:
+                prompt = prompt.rstrip() + (
+                    "\n\n---\n\n"
+                    "RECENT CHAPTER SUMMARIES (continuity context only — do not translate):\n\n"
+                    + "\n".join(summary_lines) + "\n"
+                )
 
         if chapter_context_lines:
             prompt = prompt.rstrip() + "\n\n---\n\nCURRENT CHAPTER:\n\n" + "\n".join(chapter_context_lines) + "\n"
@@ -1676,6 +1743,7 @@ class TranslationEngine:
         # channel for the candidates to come back on.
         footnote_section = self._inline_footnote_section(
             book_info, chapter_text, chapter_number)
+        recent_summaries = self._recent_chapter_summaries(book_id, chapter_number)
         system_prompt = self.generate_system_prompt(
             chapter_text, old_entities,
             book_prompt_template=book_prompt_template, provider=provider,
@@ -1684,6 +1752,7 @@ class TranslationEngine:
             gendered_categories=gendered_categories, book=book_info,
             footnote_section=footnote_section,
             chapter_instructions=chapter_instructions,
+            recent_summaries=recent_summaries,
         )
 
         # Save the pass-1 prompt for debugging (mirrors translate_chapter's behavior)
@@ -1915,6 +1984,7 @@ class TranslationEngine:
         # ingest instead, or not at all.
         footnote_section = "" if pass2_only else self._inline_footnote_section(
             book_info, chapter_text, chapter_number)
+        recent_summaries = self._recent_chapter_summaries(book_id, chapter_number)
         system_prompt = self.generate_system_prompt(chapter_text, old_entities,
                                                book_prompt_template=book_prompt_template, provider=provider,
                                                chapter_number=chapter_number, source_language=source_language,
@@ -1922,7 +1992,8 @@ class TranslationEngine:
                                                chapter_title=chapter_title, gendered_categories=gendered_categories,
                                                book=book_info, chunk_index=1, total_chunks=len(split_text),
                                                footnote_section=footnote_section,
-                                               chapter_instructions=chapter_instructions)
+                                               chapter_instructions=chapter_instructions,
+                                               recent_summaries=recent_summaries)
 
         if len(split_text) > 1:
             self.logger.info(f"Input text is {total_char_count} characters. Splitting text into {len(split_text)} chunks.")
@@ -2420,7 +2491,8 @@ class TranslationEngine:
                                                            previous_summary=end_object.get('summary', ''),
                                                            footnote_section=footnote_section,
                                                            retranslation_reason=retranslation_reason,
-                                                           chapter_instructions=chapter_instructions)
+                                                           chapter_instructions=chapter_instructions,
+                                                           recent_summaries=recent_summaries)
         
         self.logger.debug("Finished processing all chunks")
 
