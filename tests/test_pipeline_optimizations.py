@@ -623,3 +623,43 @@ def test_mcp_tools_section_guides_exhaustive_exact_and_parallel_batching():
     assert 'chapters="<12"' in text
     assert "t9_search_chapters" in text and "t9_get_book" in text
     assert "Gender and category reflect current truth" in text
+
+
+# ── Batch 2: compact JSON response template & contract ──────────────────────
+
+def test_response_template_and_contract_request_compact_json():
+    from prompt_contract import response_contract_section
+
+    eng = _engine()
+    raw = eng._build_response_template(
+        ["characters", "places"],
+        {"characters": {"林风": {"translation": "Lin Feng", "gender": "male"}}, "places": {}},
+        chapter_number=3,
+        gendered_categories=["characters"],
+        note_updates_enabled=True,
+    )
+    # Compact single-line JSON with no indentation whitespace
+    assert "\n" not in raw
+    assert ": " not in raw.split('"summary"')[0]
+    parsed = json.loads(raw)
+    assert parsed["chapter"] == 3
+    assert parsed["entities"]["characters"]["林风"]["translation"] == "Lin Feng"
+
+    contract = response_contract_section("full", ["characters"], raw)
+    assert "Output must be valid JSON" in contract
+    assert "compact JSON" in contract
+
+
+def test_json_recovery_handles_compact_single_line_payloads():
+    # Unclosed root with nested note_updates on compact single-line JSON
+    compact_broken = (
+        '{"title":"Ch 1","chapter":1,"summary":"S","content":["Line one.","Line two."],'
+        '"entities":{"characters":{},"note_updates":{"林风":{"note":"Updated.","reason":"R"}}}'
+    )
+    recovered, reason = jr.try_recover_unclosed_root(compact_broken, finish_reason="stop")
+    assert recovered is not None
+    assert reason == "unclosed_root_with_nested_siblings"
+    assert recovered["entities"]["note_updates"]["林风"]["note"] == "Updated."
+
+    # Complete compact payload classifies as COMPLETE
+    assert jr.classify(compact_broken + "}") == jr.COMPLETE

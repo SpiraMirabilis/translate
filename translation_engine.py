@@ -308,7 +308,7 @@ class TranslationEngine:
                   (the channel a book scanning inline uses to return referents worth a
                   translator's footnote)
         Returns:
-            str: A pretty-printed JSON string suitable for the response template
+            str: A compact JSON string suitable for the response template
         """
         ch = chapter_number if isinstance(chapter_number, int) and chapter_number > 0 else 3
         gendered = set(gendered_categories) if gendered_categories else set()
@@ -454,7 +454,7 @@ class TranslationEngine:
         if mode != 'translate_only':
             template["entities"] = entities_example
 
-        return json.dumps(template, ensure_ascii=False, indent=4)
+        return json.dumps(template, ensure_ascii=False, separators=(",", ":"))
 
     @staticmethod
     def _entity_response_format(mode=None, categories=None, gendered_categories=None, note_updates=False, footnote_candidates=False):
