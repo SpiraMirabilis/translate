@@ -190,11 +190,12 @@ SCHEMA = {
 # (SES_ACCESS_KEY_ID / SES_SECRET_ACCESS_KEY / SES_REGION) are secrets/infra
 # and live ONLY in .env — do NOT add them to SCHEMA.
 
-# realpath: when settings.json is a symlink (the Docker image points it into
-# the /data volume), _save_locked's os.replace must replace the target, not
-# the link — otherwise the first save detaches settings from the volume.
+# realpath: when settings.json or .env is a symlink (the Docker image points
+# both into the /data volume), atomic writes (lockfile + mkstemp + os.replace)
+# must target the symlink's destination, not the link itself — otherwise saving
+# fails against a read-only /app or detaches the file from the volume.
 _PATH = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json"))
-_ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+_ENV_PATH = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 _data = None  # cached dict; populated lazily by load()
 _mtime_ns = None  # st_mtime_ns of settings.json when _data was last read
 
@@ -220,15 +221,16 @@ def persist_env(key, value):
     quoted = '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     import fcntl
     import tempfile
-    env_dir = os.path.dirname(os.path.abspath(_ENV_PATH)) or "."
-    lock_path = _ENV_PATH + ".lock"
+    env_path = os.path.realpath(_ENV_PATH)
+    env_dir = os.path.dirname(os.path.abspath(env_path)) or "."
+    lock_path = env_path + ".lock"
     with _lock:
         with open(lock_path, "a+") as lock_fh:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             try:
                 lines = []
-                if os.path.exists(_ENV_PATH):
-                    with open(_ENV_PATH, "r", encoding="utf-8") as f:
+                if os.path.exists(env_path):
+                    with open(env_path, "r", encoding="utf-8") as f:
                         lines = f.readlines()
 
                 pattern = re.compile(rf"^{re.escape(key)}=")
@@ -246,7 +248,7 @@ def persist_env(key, value):
                         f.writelines(lines)
                         f.flush()
                         os.fsync(f.fileno())
-                    os.replace(tmp_path, _ENV_PATH)
+                    os.replace(tmp_path, env_path)
                 except BaseException:
                     try:
                         os.unlink(tmp_path)
@@ -277,8 +279,9 @@ def _save_locked(data):
     """Atomic, cross-process-safe write. Caller must hold _lock."""
     import fcntl
     import tempfile
-    out_dir = os.path.dirname(os.path.abspath(_PATH)) or "."
-    lock_path = _PATH + ".lock"
+    target = os.path.realpath(_PATH)
+    out_dir = os.path.dirname(os.path.abspath(target)) or "."
+    lock_path = target + ".lock"
     with open(lock_path, "a+") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
         try:
@@ -288,7 +291,7 @@ def _save_locked(data):
                     json.dump(data, f, indent=2, sort_keys=True)
                     f.flush()
                     os.fsync(f.fileno())
-                os.replace(tmp, _PATH)
+                os.replace(tmp, target)
             except BaseException:
                 try:
                     os.unlink(tmp)

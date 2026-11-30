@@ -177,3 +177,40 @@ def test_load_fills_missing_keys_from_defaults(store, monkeypatch):
     data = settings_store.load()
     assert data["site_name"] == "OldSite"
     assert data["public_site_name"] == "Boonnovels"  # filled from SCHEMA
+
+
+def test_persist_env_and_save_follow_symlinks_from_readonly_app_dir(tmp_path, monkeypatch):
+    """Matches Docker layout: /app/.env and /app/settings.json symlink into /data
+    while /app itself is read-only to the non-root runtime user."""
+    app_dir = tmp_path / "app"
+    data_dir = tmp_path / "data"
+    app_dir.mkdir()
+    data_dir.mkdir()
+
+    env_target = data_dir / ".env"
+    env_link = app_dir / ".env"
+    env_link.symlink_to(env_target)
+
+    settings_target = data_dir / "settings.json"
+    settings_link = app_dir / "settings.json"
+    settings_link.symlink_to(settings_target)
+
+    monkeypatch.setattr(settings_store, "_ENV_PATH", str(env_link))
+    monkeypatch.setattr(settings_store, "_PATH", str(settings_link))
+    monkeypatch.setattr(settings_store, "_data", None)
+    monkeypatch.setattr(settings_store, "_mtime_ns", None)
+
+    app_dir.chmod(0o555)
+    try:
+        settings_store.persist_env("OPENAI_API_KEY", "sk-test-123")
+        settings_store.persist_env("OPENAI_API_KEY", "sk-test-456")
+        assert env_link.is_symlink()
+        assert env_target.read_text(encoding="utf-8") == 'OPENAI_API_KEY="sk-test-456"\n'
+        assert (env_target.stat().st_mode & 0o777) == 0o600
+
+        settings_store.load()
+        settings_store.update({"site_name": "DockerSite"})
+        assert settings_link.is_symlink()
+        assert json.loads(settings_target.read_text(encoding="utf-8"))["site_name"] == "DockerSite"
+    finally:
+        app_dir.chmod(0o755)
