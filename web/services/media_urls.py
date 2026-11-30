@@ -42,15 +42,17 @@ def attach_cover_urls(db, book):
     return book
 
 
-def illustration_map(db, book_id, *line_lists):
-    """Map {marker_id: cdn_url} for markers in the given content arrays.
+def illustration_map(db, book_id, *line_lists, fallback_local: bool = False):
+    """Map {marker_id: url} for markers in the given content arrays.
 
-    Returns None when Spaces is disabled (frontend then falls back to the API
-    route), so image-free / local-only deployments carry no extra payload.
+    Returns None when Spaces is disabled unless `fallback_local=True` (used by
+    SSR chapter pages so crawlers and non-JS clients still see illustrations
+    even on local-only deployments).
     """
     try:
         import spaces
-        if not spaces.is_enabled(db.config):
+        spaces_on = spaces.is_enabled(db.config)
+        if not spaces_on and not fallback_local:
             return None
         from illustrations import markers_in
         out = {}
@@ -60,7 +62,10 @@ def illustration_map(db, book_id, *line_lists):
                     continue
                 row = db.get_book_illustration(book_id, mid)
                 if row and row.get("filename"):
-                    out[mid] = spaces.url_for_relpath(db.config, row["filename"])
+                    if spaces_on:
+                        out[mid] = spaces.url_for_relpath(db.config, row["filename"])
+                    else:
+                        out[mid] = f"/api/public/books/{book_id}/illustration/{mid}"
         return out or None
     except Exception:
         return None
@@ -75,20 +80,38 @@ def attach_illustrations(db, book_id, ch):
     return ch
 
 
+_ALLOWED_MEDIA_DIRS = ("covers", "illustrations")
+
+
+def _allowed_media_roots(script_dir: str) -> tuple[str, ...]:
+    base = os.path.realpath(script_dir)
+    return tuple(os.path.realpath(os.path.join(base, d)) for d in _ALLOWED_MEDIA_DIRS)
+
+
+def _is_within_media_roots(resolved_path: str, script_dir: str) -> bool:
+    for root in _allowed_media_roots(script_dir):
+        if resolved_path.startswith(root + os.sep):
+            return True
+    return False
+
+
 def safe_media_path(script_dir, rel_path):
-    """Resolve rel_path under script_dir; raise 404 if it escapes the root.
+    """Resolve rel_path strictly under covers/ or illustrations/; raise 404 otherwise.
 
     Defense-in-depth against a poisoned cover_image / illustrations.filename
-    (e.g. '../../.env') reaching FileResponse.
+    (e.g. '../../.env' or '.env') reaching FileResponse or os.remove.
     """
     if not rel_path or not isinstance(rel_path, str):
         raise HTTPException(status_code=404, detail="File missing.")
     # Reject absolute paths and null bytes up front.
     if os.path.isabs(rel_path) or "\x00" in rel_path:
         raise HTTPException(status_code=404, detail="File missing.")
-    root = os.path.realpath(script_dir)
-    candidate = os.path.realpath(os.path.join(root, rel_path))
-    if candidate != root and not candidate.startswith(root + os.sep):
+    try:
+        root = os.path.realpath(script_dir)
+        candidate = os.path.realpath(os.path.join(root, rel_path))
+    except OSError:
+        raise HTTPException(status_code=404, detail="File missing.")
+    if not _is_within_media_roots(candidate, script_dir):
         raise HTTPException(status_code=404, detail="File missing.")
     return candidate
 
@@ -101,21 +124,26 @@ def cdn_redirect_or_file(db, rel_path, local_filepath, media_type=None, headers=
         if spaces.is_enabled(cfg):
             key = spaces.key_for(cfg, rel_path)
             if spaces.exists(cfg, key):
-                return RedirectResponse(spaces.public_url(cfg, key), status_code=302)
+                url = spaces.public_url(cfg, key)
+                if url:
+                    redir_headers = {}
+                    if headers and "no-store" in str(headers.get("Cache-Control", "")).lower():
+                        redir_headers["Cache-Control"] = headers["Cache-Control"]
+                    return RedirectResponse(url, status_code=302, headers=redir_headers or None)
     except Exception:
         pass
-    # Containment check even when the caller already joined script_dir —
-    # catches a relative path that escaped via '..' components.
+    # Strict containment check under covers/ or illustrations/ — fail closed on any error.
     try:
-        root = os.path.realpath(db.config.script_dir)
+        if not local_filepath or "\x00" in str(local_filepath):
+            raise HTTPException(status_code=404, detail="File missing.")
         resolved = os.path.realpath(local_filepath)
-        if resolved != root and not resolved.startswith(root + os.sep):
+        if not _is_within_media_roots(resolved, db.config.script_dir):
             raise HTTPException(status_code=404, detail="File missing.")
         local_filepath = resolved
     except HTTPException:
         raise
     except Exception:
-        pass
+        raise HTTPException(status_code=404, detail="File missing.")
     if not os.path.exists(local_filepath):
         raise HTTPException(status_code=404, detail="File missing.")
     kwargs = {}

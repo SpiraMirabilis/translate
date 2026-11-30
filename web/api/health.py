@@ -50,7 +50,9 @@ async def health():
         # event loop — liveness (the server answered) is what matters here.
         checks["database"] = "busy (lock contention)"
     except Exception as e:
-        checks["database"] = f"error: {e}"
+        import logging
+        logging.getLogger(__name__).warning("Health DB probe failed: %s", e)
+        checks["database"] = "error"
         healthy = False
 
     # Frontend: are the built static files present?

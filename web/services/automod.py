@@ -155,6 +155,8 @@ def _parse_verdict(content: str) -> dict:
         data = json.loads(s)
     except json.JSONDecodeError as e:
         return {"verdict": "error", "reason": f"json parse: {e}"}
+    if not isinstance(data, dict):
+        return {"verdict": "error", "reason": "json parse: expected object"}
     verdict = (data.get("verdict") or "").strip().lower()
     if verdict not in VALID_VERDICTS:
         return {"verdict": "error", "reason": f"invalid verdict: {verdict}"}
@@ -236,6 +238,17 @@ def run_automod_for_comment(db_manager, comment_id: int) -> None:
         # that window — automod must never overwrite a human decision (it
         # could flip an admin spam-block back to approved and fire notify_reply).
         if verdict == "genuine":
+            if db_manager.is_banned(
+                uuid=comment.get("commenter_uuid"),
+                email=comment.get("email"),
+                ip=comment.get("ip"),
+            ):
+                db_manager.update_comment(
+                    comment_id, status="blocked",
+                    automod_state="blocked", automod_reason="commenter banned",
+                    only_if_status="pending",
+                )
+                return
             applied = db_manager.update_comment(
                 comment_id, status="approved",
                 automod_state="genuine", automod_reason=reason,

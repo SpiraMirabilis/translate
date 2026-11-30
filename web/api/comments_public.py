@@ -23,10 +23,12 @@ without it, intermediate caches will leak one user's pending list to
 another.
 """
 
+import asyncio
 import os
 import re
 import hmac
 import hashlib
+import logging
 from html import escape as html_escape
 from typing import Optional
 
@@ -38,6 +40,8 @@ from web.services import automod, public_guard, turnstile
 from web.services.email_tokens import verify_unsubscribe_token
 from web.services.ip import client_ip
 from web.services.notifications import notify_reply
+
+_log = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/api/public/comments")
@@ -99,9 +103,10 @@ def _captcha_required_for(uuid: Optional[str]) -> bool:
 def _viewer_meta(uuid: Optional[str]) -> dict:
     if not uuid:
         return {"is_trusted": False, "captcha_required": True}
+    trusted = bool(_db.is_commenter_trusted(uuid))
     return {
-        "is_trusted": bool(_db.is_commenter_trusted(uuid)),
-        "captcha_required": _captcha_required_for(uuid),
+        "is_trusted": trusted,
+        "captcha_required": False if trusted else not _is_human_verified(uuid),
     }
 
 
@@ -119,8 +124,10 @@ def _public_book_or_none(book_id: int):
 
 def _chapter_visible_for_comments(book_id: int, chapter_number: int) -> bool:
     """True when the chapter is publicly readable (or is book-level discussion)."""
-    # chapter_number 0 is the book-discussion pseudo-chapter.
-    if not chapter_number or chapter_number <= 0:
+    # chapter_number 0 is the book-discussion pseudo-chapter; reject negatives.
+    if chapter_number < 0:
+        return False
+    if chapter_number == 0:
         return True
     return bool(_db.get_chapter(book_id=book_id, chapter_number=chapter_number,
                                 published_only=True))
@@ -218,7 +225,7 @@ class EditCommentReq(BaseModel):
 
 
 @router.get("/chapter/{book_id}/{chapter_number}")
-async def list_chapter_comments(
+def list_chapter_comments(
     book_id: int,
     chapter_number: int,
     request: Request,
@@ -250,7 +257,7 @@ async def list_chapter_comments(
 
 
 @router.get("/chapter/{book_id}/{chapter_number}/count")
-async def count_chapter_comments(
+def count_chapter_comments(
     book_id: int,
     chapter_number: int,
     request: Request,
@@ -269,6 +276,21 @@ async def count_chapter_comments(
         return {"count": 0, "enabled": False, "viewer": _viewer_meta(viewer)}
     n = _db.count_comments_visible(book_id, chapter_number, viewer)
     return {"count": n, "enabled": True, "viewer": _viewer_meta(viewer)}
+
+
+def _check_create_preconditions(book_id: int, chapter_number: int, uuid: str):
+    if not _public_book_or_none(book_id):
+        raise HTTPException(status_code=404, detail="Book not found.")
+    if not _db.get_book_comments_enabled(book_id):
+        raise HTTPException(status_code=403, detail="Comments are disabled for this book.")
+    if not _chapter_visible_for_comments(book_id, chapter_number):
+        raise HTTPException(status_code=404, detail="Chapter not found.")
+    return _captcha_required_for(uuid)
+
+
+def _persist_new_comment(payload: dict):
+    new_id = _db.create_comment(payload)
+    return new_id, _db.get_comment(new_id)
 
 
 @router.post("")
@@ -290,28 +312,20 @@ async def create_comment(
     if not body:
         raise HTTPException(status_code=400, detail="Comment body is required.")
 
-    # Private books: same 404 as a missing book (no existence leak via comments).
-    if not _public_book_or_none(req.book_id):
-        raise HTTPException(status_code=404, detail="Book not found.")
-
-    # Per-book toggle
-    if not _db.get_book_comments_enabled(req.book_id):
-        raise HTTPException(status_code=403, detail="Comments are disabled for this book.")
-
-    # Drafts and not-yet-due scheduled chapters aren't publicly visible — no
-    # comments on them. chapter_number 0 is the book-discussion pseudo-chapter.
-    if not _chapter_visible_for_comments(req.book_id, req.chapter_number):
-        raise HTTPException(status_code=404, detail="Chapter not found.")
-
     # Real client IP + rate limits
     ip = client_ip(request)
     if not ip:
         ip = "unknown"
     _rate_check(ip, uuid)
 
+    # Preconditions & trust check off the event loop
+    needs_captcha = await asyncio.to_thread(
+        _check_create_preconditions, req.book_id, req.chapter_number, uuid
+    )
+
     # Turnstile — skipped for trusted UUIDs and for UUIDs that solved a
     # challenge in the last hour. Fail-closed for everyone else.
-    if _captcha_required_for(uuid):
+    if needs_captcha:
         ok, err = await turnstile.verify(req.turnstile_token, ip)
         if not ok:
             raise HTTPException(status_code=400, detail=f"CAPTCHA verification failed ({err}).")
@@ -320,7 +334,7 @@ async def create_comment(
     user_agent = request.headers.get("user-agent", "")[:256]
 
     try:
-        new_id = _db.create_comment({
+        new_id, inserted = await asyncio.to_thread(_persist_new_comment, {
             "book_id": req.book_id,
             "chapter_number": req.chapter_number,
             "parent_id": req.parent_id,
@@ -335,8 +349,6 @@ async def create_comment(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    inserted = _db.get_comment(new_id)
-
     if inserted and inserted["status"] == "pending" and automod.is_enabled():
         # Automod will handle notification dispatch internally if it approves.
         background.add_task(automod.run_automod_for_comment, _db, new_id)
@@ -349,7 +361,7 @@ async def create_comment(
 
 
 @router.put("/{comment_id}")
-async def edit_comment(
+def edit_comment(
     comment_id: int,
     req: EditCommentReq,
     request: Request,
@@ -361,9 +373,16 @@ async def edit_comment(
     if not viewer:
         raise HTTPException(status_code=400, detail="Missing or invalid X-Commenter-UUID header.")
 
+    ip = client_ip(request) or "unknown"
+    _rate_check(ip, viewer)
+
     existing = _db.get_comment(comment_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Comment not found.")
+    if not _public_book_or_none(existing["book_id"]):
+        raise HTTPException(status_code=404, detail="Comment not found.")
+    if not _db.get_book_comments_enabled(existing["book_id"]):
+        raise HTTPException(status_code=403, detail="Comments are disabled for this book.")
     if existing["status"] == "deleted":
         raise HTTPException(status_code=410, detail="Comment has been removed.")
     # Constant-time UUID compare
@@ -374,18 +393,24 @@ async def edit_comment(
     if not body:
         raise HTTPException(status_code=400, detail="Comment body is required.")
 
-    _db.update_comment(comment_id, body=body)
+    # Banned commenters keep their edit shadow-blocked and never trigger
+    # automod re-approval or trust re-escalation.
+    banned = _db.is_banned(uuid=viewer, email=existing.get("email"), ip=ip)
+    if banned:
+        _db.update_comment(comment_id, body=body, status="blocked")
+    else:
+        _db.update_comment(comment_id, body=body)
 
     # Re-queue automod after edit (body changed → status demoted to pending)
     refreshed = _db.get_comment(comment_id)
-    if automod.is_enabled() and refreshed and refreshed["status"] == "pending":
+    if not banned and automod.is_enabled() and refreshed and refreshed["status"] == "pending":
         background.add_task(automod.run_automod_for_comment, _db, comment_id)
 
     return {"comment": _shape_public(refreshed, viewer), "status": "ok"}
 
 
 @router.delete("/{comment_id}")
-async def delete_comment(
+def delete_comment(
     comment_id: int,
     request: Request,
     x_commenter_uuid: Optional[str] = Header(default=None, alias="X-Commenter-UUID"),
@@ -395,9 +420,16 @@ async def delete_comment(
     if not viewer:
         raise HTTPException(status_code=400, detail="Missing or invalid X-Commenter-UUID header.")
 
+    ip = client_ip(request) or "unknown"
+    _rate_check(ip, viewer)
+
     existing = _db.get_comment(comment_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Comment not found.")
+    if not _public_book_or_none(existing["book_id"]):
+        raise HTTPException(status_code=404, detail="Comment not found.")
+    if not _db.get_book_comments_enabled(existing["book_id"]):
+        raise HTTPException(status_code=403, detail="Comments are disabled for this book.")
     if existing["status"] == "deleted":
         return {"status": "ok"}  # idempotent
     if not hmac.compare_digest(viewer, str(existing["commenter_uuid"]).lower()):
@@ -418,7 +450,7 @@ _INVALID_UNSUB_PAGE = (
 
 
 @router.get("/unsubscribe", include_in_schema=False)
-async def unsubscribe_confirm(token: str = ""):
+def unsubscribe_confirm(token: str = ""):
     """Unsubscribe confirmation page.
 
     Deliberately does NOT unsubscribe on GET: corporate mail scanners
@@ -427,7 +459,11 @@ async def unsubscribe_confirm(token: str = ""):
     scanners don't do. Anyone holding the signed token (intended recipient)
     can confirm; no auth needed because the token IS the auth.
     """
-    email = verify_unsubscribe_token(token)
+    try:
+        email = verify_unsubscribe_token(token)
+    except RuntimeError as e:
+        _log.error("Unsubscribe token verification misconfigured: %s", e)
+        return HTMLResponse(_INVALID_UNSUB_PAGE, status_code=503)
     if not email:
         return HTMLResponse(_INVALID_UNSUB_PAGE, status_code=400)
     site_name = html_escape(
@@ -447,13 +483,17 @@ async def unsubscribe_confirm(token: str = ""):
 
 
 @router.post("/unsubscribe", include_in_schema=False)
-async def unsubscribe(token: str = ""):
+def unsubscribe(token: str = ""):
     """Perform the unsubscribe (form POST from the confirm page above).
 
     Idempotent: submitting multiple times has no extra effect. The token
     rides in the query string, which the confirm form preserves.
     """
-    email = verify_unsubscribe_token(token)
+    try:
+        email = verify_unsubscribe_token(token)
+    except RuntimeError as e:
+        _log.error("Unsubscribe token verification misconfigured: %s", e)
+        return HTMLResponse(_INVALID_UNSUB_PAGE, status_code=503)
     if not email:
         return HTMLResponse(_INVALID_UNSUB_PAGE, status_code=400)
     _db.add_email_suppression(email, reason="unsubscribe")

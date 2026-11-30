@@ -106,8 +106,8 @@ def _send_via_ses(client, msg: EmailMessage, to_addr: str) -> tuple[bool, str]:
     """Send a composed MIME message through Amazon SES. Returns (ok, message)."""
     try:
         resp = client.send_raw_email(
-            Source=_from_address(),
-            Destinations=[to_addr],
+            Source=_header_safe(_from_address()),
+            Destinations=[_header_safe(to_addr)],
             RawMessage={"Data": msg.as_bytes()},
         )
         return (True, resp.get("MessageId", "ok"))

@@ -127,7 +127,7 @@ def notify_reply(db_manager, reply_id: int) -> bool:
         return False
 
     parent = db_manager.get_comment(reply["parent_id"])
-    if not parent:
+    if not parent or parent.get("status") != "approved":
         return False
     if not parent.get("notify_replies"):
         return False

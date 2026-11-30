@@ -50,16 +50,43 @@ def is_trusted_proxy(request: Request) -> bool:
     return peer in _trusted_proxies()
 
 
+def _trust_cf_headers() -> bool:
+    """Only honour CF-Connecting-IP when explicitly opted in via TRUST_CF_HEADERS=1.
+
+    Apache's mod_remoteip already consumes CF-Connecting-IP (only from verified
+    Cloudflare IP ranges), rewrites REMOTE_ADDR, strips CF-Connecting-IP, and
+    sets X-Forwarded-For to REMOTE_ADDR (see deploy/apache2-reader.conf).
+    Ignoring CF-Connecting-IP by default prevents a direct-to-origin client on a
+    reverse proxy that doesn't strip it from forging arbitrary IPs.
+    """
+    return os.getenv("TRUST_CF_HEADERS", "").strip().lower() in ("1", "true", "yes")
+
+
 def client_ip(request: Request) -> str:
     peer = request.client.host if request.client else ""
     if not is_trusted_proxy(request):
         # Direct connection (or untrusted proxy): never trust headers.
         return _valid_ip(peer) or peer
 
-    cf = _valid_ip(request.headers.get("cf-connecting-ip", ""))
-    if cf:
-        return cf
-    xff = _valid_ip(request.headers.get("x-forwarded-for", "").split(",")[0])
-    if xff:
-        return xff
-    return peer
+    if _trust_cf_headers():
+        cf = _valid_ip(request.headers.get("cf-connecting-ip", ""))
+        if cf:
+            return cf
+
+    # Parse X-Forwarded-For from the right: take the rightmost valid IP that is
+    # not itself a trusted proxy. A client-forged leftmost entry can never win
+    # when the reverse proxy appends the real remote address on the right.
+    xff_raw = request.headers.get("x-forwarded-for", "")
+    if xff_raw:
+        trusted = set(_trusted_proxies())
+        parts = [p.strip() for p in xff_raw.split(",") if p.strip()]
+        for part in reversed(parts):
+            ip = _valid_ip(part)
+            if ip and ip not in trusted:
+                return ip
+        # All valid entries were trusted proxies — fall back to the rightmost valid IP.
+        for part in reversed(parts):
+            ip = _valid_ip(part)
+            if ip:
+                return ip
+    return _valid_ip(peer) or peer

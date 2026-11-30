@@ -207,14 +207,23 @@ _REPO_SORT = {'updated': 'published', 'trending': 'popular'}
 
 TRENDING_DAYS = 30
 _TRENDING_TTL = 300  # seconds; matches _CACHE_SHORT
+_TRENDING_RETRY_BACKOFF = 30  # seconds before retrying after a DB failure
 _trending_memo = {"at": 0.0, "views": None}
 _trending_refreshing = threading.Lock()
 
 
 def _refresh_recent_views():
     try:
-        _trending_memo["views"] = _db.recent_book_views(TRENDING_DAYS)
+        try:
+            views = _db.recent_book_views(TRENDING_DAYS, raise_on_error=True)
+        except TypeError:
+            views = _db.recent_book_views(TRENDING_DAYS)
+        _trending_memo["views"] = views
         _trending_memo["at"] = time.monotonic()
+    except Exception:
+        # Preserve the last good counts and back off so a flaky DB doesn't
+        # spawn a refresh thread on every single request.
+        _trending_memo["at"] = time.monotonic() - _TRENDING_TTL + _TRENDING_RETRY_BACKOFF
     finally:
         _trending_refreshing.release()
 
@@ -227,13 +236,22 @@ def _recent_views():
     on the GROUP BY. Only the process's very first call computes inline
     (~50ms with idx_reader_log_viewed_book; it was ~1s without).
     """
-    if _trending_memo["views"] is None:
-        _trending_memo["views"] = _db.recent_book_views(TRENDING_DAYS)
-        _trending_memo["at"] = time.monotonic()
-    elif (time.monotonic() - _trending_memo["at"] > _TRENDING_TTL
-          and _trending_refreshing.acquire(blocking=False)):
-        threading.Thread(target=_refresh_recent_views, daemon=True,
-                         name="trending-refresh").start()
+    views = _trending_memo["views"]
+    if views is None:
+        with _trending_refreshing:
+            views = _trending_memo["views"]
+            if views is None:
+                views = _db.recent_book_views(TRENDING_DAYS)
+                _trending_memo["views"] = views
+                _trending_memo["at"] = time.monotonic()
+        return views
+    if (time.monotonic() - _trending_memo["at"] > _TRENDING_TTL
+            and _trending_refreshing.acquire(blocking=False)):
+        try:
+            threading.Thread(target=_refresh_recent_views, daemon=True,
+                             name="trending-refresh").start()
+        except Exception:
+            _trending_refreshing.release()
     return _trending_memo["views"]
 
 
@@ -393,7 +411,7 @@ def get_chapters_batch(book_id: int, nums: str, request: Request, response: Resp
     except ValueError:
         raise HTTPException(status_code=400, detail="nums must be comma-separated integers")
     if not wanted:
-        return {"chapters": []}
+        return _chapter_cache(request, response, {"chapters": []})
     if len(wanted) > _BATCH_MAX:
         raise HTTPException(status_code=400, detail=f"At most {_BATCH_MAX} chapters per batch")
     out = []
@@ -456,6 +474,14 @@ def record_chapter_view(book_id: int, chapter_number: int, request: Request):
     """
     _guard(request)
     _get_public_book(book_id)   # 404s unless the book is publicly visible
+    # Reject non-positive sentinels (0/-1 are reserved for EPUB/AZW3 downloads)
+    # and verify the chapter exists and is published so bogus chapter numbers
+    # cannot forge stats or bypass ViewLogger's per-chapter deduplication.
+    if chapter_number <= 0:
+        raise HTTPException(status_code=400, detail="Invalid chapter number")
+    if not _db.get_chapter(book_id=book_id, chapter_number=chapter_number,
+                           published_only=True):
+        raise HTTPException(status_code=404, detail="Chapter not found")
     _log_view(book_id, chapter_number, client_ip(request))
 
 
@@ -504,7 +530,7 @@ def get_illustration(book_id: int, marker_id: str, request: Request):
     if not re.fullmatch(r"[0-9a-f]{4,}", marker_id or ""):
         raise HTTPException(status_code=400, detail="Invalid illustration id")
     _get_public_book(book_id)  # 404s if book missing / not public
-    row = _db.get_book_illustration(book_id, marker_id)
+    row = _db.get_book_illustration(book_id, marker_id, published_only=True)
     if not row or not row.get("filename"):
         raise HTTPException(status_code=404, detail="Illustration not found")
     filepath = os.path.join(_db.config.script_dir, row["filename"])
@@ -579,12 +605,15 @@ def _ebook_response(book_id: int, book: dict, fmt: str, kind: str, target: str, 
     if kind == "cdn":
         import spaces
         from fastapi.responses import RedirectResponse
-        return RedirectResponse(spaces.public_url(_db.config, target), status_code=302,
-                                headers=_EBOOK_NO_INDEX)
+        url = spaces.public_url(_db.config, target)
+        if not url:
+            raise HTTPException(status_code=503, detail="CDN URL not configured")
+        return RedirectResponse(url, status_code=302, headers=_EBOOK_NO_INDEX)
+    safe_title = re.sub(r'[\r\n\x00/\\"]+', "_", book.get("title") or f"book_{book_id}").replace(" ", "_")
     return FileResponse(
         target,
         media_type=_EBOOK_FORMATS[fmt][2],
-        filename=f"{book['title'].replace(' ', '_')}.{_EBOOK_FORMATS[fmt][0]}",
+        filename=f"{safe_title}.{_EBOOK_FORMATS[fmt][0]}",
         headers=_ebook_headers(_CACHE_SHORT),
     )
 
@@ -656,19 +685,21 @@ def _build_and_offload(book_id: int, book: dict, fmt: str, version_basis):
             return ("cdn", key) if key else ("file", epub_path)
 
         # AZW3: the EPUB is mirrored too (it's current and already built) but
-        # kept on disk until the conversion is done.
+        # kept on disk until the conversion is done (always dropped in finally).
         epub_key = ebook_build.offload(_db.config, book_id, "epub", epub_path,
                                        version_basis, drop=False, logger=_db.logger)
         azw3_path = _ebook_cache_path(book_id, "azw3")
-        with ebook_build.book_lock(cache_dir, f"{book_id}-azw3"):
-            if not ebook_build.is_current(azw3_path, version_basis):
-                if not azw3.convert_epub_to_azw3(epub_path, azw3_path, _db.logger):
-                    raise HTTPException(status_code=500, detail="Failed to generate AZW3")
-                ebook_build.write_stamp(azw3_path, version_basis)
-            key = ebook_build.offload(_db.config, book_id, "azw3", azw3_path,
-                                      version_basis, logger=_db.logger)
-        if epub_key:
-            ebook_build.drop_local(epub_path)
+        try:
+            with ebook_build.book_lock(cache_dir, f"{book_id}-azw3"):
+                if not ebook_build.is_current(azw3_path, version_basis):
+                    if not azw3.convert_epub_to_azw3(epub_path, azw3_path, _db.logger):
+                        raise HTTPException(status_code=500, detail="Failed to generate AZW3")
+                    ebook_build.write_stamp(azw3_path, version_basis)
+                key = ebook_build.offload(_db.config, book_id, "azw3", azw3_path,
+                                          version_basis, logger=_db.logger)
+        finally:
+            if epub_key:
+                ebook_build.drop_local(epub_path)
         return ("cdn", key) if key else ("file", azw3_path)
 
 
@@ -768,14 +799,28 @@ _ATOM_NS = "http://www.w3.org/2005/Atom"
 ET.register_namespace("atom", _ATOM_NS)
 
 
+_XML10_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def _xml_safe(text) -> str:
+    return _XML10_ILLEGAL_RE.sub("", str(text or ""))
+
+
 def _reader_base_url(request: Request) -> str:
     """Base URL for links pointing at the reader SPA.
 
-    READER_BASE_URL env var wins; else falls back to the request scheme+host
-    (for deployments where the API and reader share a domain)."""
+    READER_BASE_URL wins if set, then SITE_BASE_URL / config (same as sitemap),
+    falling back to the request scheme+host for local dev."""
     env = os.getenv("READER_BASE_URL")
     if env:
         return env.rstrip("/")
+    try:
+        import sitemap as sitemap_builder
+        configured = sitemap_builder.resolve_base_url(_config)
+        if configured:
+            return configured.rstrip("/")
+    except Exception:
+        pass
     return f"{request.url.scheme}://{request.url.netloc}".rstrip("/")
 
 
@@ -819,15 +864,15 @@ def _build_rss(channel_title: str,
     list_recent_translated_chapters + a precomputed 'link' key."""
     rss = ET.Element("rss", {"version": "2.0"})
     channel = ET.SubElement(rss, "channel")
-    ET.SubElement(channel, "title").text = channel_title
-    ET.SubElement(channel, "link").text = channel_link
-    ET.SubElement(channel, "description").text = channel_desc
+    ET.SubElement(channel, "title").text = _xml_safe(channel_title)
+    ET.SubElement(channel, "link").text = _xml_safe(channel_link)
+    ET.SubElement(channel, "description").text = _xml_safe(channel_desc)
     ET.SubElement(channel, "language").text = "en"
     ET.SubElement(channel, "lastBuildDate").text = format_datetime(datetime.now(timezone.utc))
     ET.SubElement(channel, f"{{{_ATOM_NS}}}link", {
         "rel": "self",
         "type": "application/rss+xml",
-        "href": self_href,
+        "href": _xml_safe(self_href),
     })
 
     for row in items:
@@ -835,19 +880,19 @@ def _build_rss(channel_title: str,
         title = f"{row['book_title']} — Chapter {row['chapter']}"
         if row.get("title"):
             title += f": {row['title']}"
-        ET.SubElement(item, "title").text = title
-        ET.SubElement(item, "link").text = row["link"]
-        ET.SubElement(item, "guid", {"isPermaLink": "true"}).text = row["link"]
+        ET.SubElement(item, "title").text = _xml_safe(title)
+        ET.SubElement(item, "link").text = _xml_safe(row["link"])
+        ET.SubElement(item, "guid", {"isPermaLink": "true"}).text = _xml_safe(row["link"])
         ET.SubElement(item, "pubDate").text = _rfc822(row.get("translation_date"))
-        ET.SubElement(item, "description").text = _item_description(row)
+        ET.SubElement(item, "description").text = _xml_safe(_item_description(row))
         if row.get("book_title"):
-            ET.SubElement(item, "category").text = row["book_title"]
+            ET.SubElement(item, "category").text = _xml_safe(row["book_title"])
         # NovelUpdates auto-approves a release when a feed item names the
         # series as NU knows it, by category or title. Where NU's name differs
         # from ours, carry it as a second category so the match can happen.
         nu = (row.get("book_nu_title") or "").strip()
         if nu and nu.casefold() != (row.get("book_title") or "").strip().casefold():
-            ET.SubElement(item, "category").text = nu
+            ET.SubElement(item, "category").text = _xml_safe(nu)
 
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(rss, encoding="utf-8")
 
@@ -871,11 +916,14 @@ def global_feed(request: Request, limit: int = _FEED_DEFAULT_LIMIT):
     for r in rows:
         r["link"] = _chapter_link(base, r["book_id"], r["chapter"])
     site = _config.public_site_name if _config else "Boonnovels"
+    self_href = f"{base}{request.url.path}"
+    if limit != _FEED_DEFAULT_LIMIT:
+        self_href += f"?limit={limit}"
     xml = _build_rss(
         channel_title=f"{site} — Recently Translated Chapters",
         channel_link=base,
         channel_desc=f"Latest chapters translated on {site}.",
-        self_href=str(request.url),
+        self_href=self_href,
         items=rows,
     )
     return _feed_response(xml)
@@ -901,11 +949,17 @@ def book_feed(book_id: int, request: Request, limit: int = _FEED_DEFAULT_LIMIT,
     for r in rows:
         r["link"] = _chapter_link(base, r["book_id"], r["chapter"])
     site = _config.public_site_name if _config else "Boonnovels"
+    q = []
+    if around is not None:
+        q.append(f"around={around}")
+    elif limit != _FEED_DEFAULT_LIMIT:
+        q.append(f"limit={limit}")
+    self_href = f"{base}{request.url.path}" + (f"?{'&'.join(q)}" if q else "")
     xml = _build_rss(
         channel_title=f"{site} — {book['title']}",
         channel_link=f"{base}/read/{book_id}/1",
         channel_desc=f"Latest translated chapters of {book['title']}.",
-        self_href=str(request.url),
+        self_href=self_href,
         items=rows,
     )
     return _feed_response(xml)

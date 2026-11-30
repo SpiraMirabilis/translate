@@ -98,20 +98,22 @@ async def submit_error_report(req: ErrorReportRequest, request: Request):
     if email and not _EMAIL_RE.match(email):
         raise HTTPException(status_code=400, detail="That email address doesn't look valid.")
 
-    # Private books: same 404 as a missing book (no existence leak).
-    book = _db.get_book(book_id=req.book_id)
-    if not book or not book.get("is_public", True):
-        raise HTTPException(status_code=404, detail="Book not found.")
-
-    # Drafts and not-yet-due scheduled chapters aren't publicly readable, so
-    # they can't be reported on either.
+    # Private books & draft/scheduled chapters: same 404 as missing (no leak).
+    # Keep synchronous DB reads off the asyncio event loop.
     chapter_number = req.chapter_number
-    if chapter_number is not None:
-        if chapter_number <= 0:
-            chapter_number = None  # treat a sentinel/0 as book-wide
-        elif not _db.get_chapter(book_id=req.book_id, chapter_number=chapter_number,
-                                 published_only=True):
+    if chapter_number is not None and chapter_number <= 0:
+        chapter_number = None  # treat a sentinel/0 as book-wide
+
+    def _check_targets():
+        book = _db.get_book(book_id=req.book_id)
+        if not book or not book.get("is_public", True):
+            raise HTTPException(status_code=404, detail="Book not found.")
+        if chapter_number is not None and not _db.get_chapter(
+            book_id=req.book_id, chapter_number=chapter_number, published_only=True
+        ):
             raise HTTPException(status_code=404, detail="Chapter not found.")
+
+    await asyncio.to_thread(_check_targets)
 
     valid, err = await turnstile.verify(req.turnstile_token, ip)
     if not valid:

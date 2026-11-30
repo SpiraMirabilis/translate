@@ -67,6 +67,8 @@ def configure_auth():
             f"t9-session-signing:{_password}".encode()
         ).hexdigest()
         _serializer = URLSafeTimedSerializer(secret)
+    else:
+        _serializer = None
     # Fresh limiters whenever auth is (re)configured so test suites that
     # rebuild apps and re-login don't trip the 5/min guard on 127.0.0.1.
     reset_login_limiters()

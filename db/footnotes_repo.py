@@ -36,17 +36,32 @@ class FootnotesRepo:
             self.logger.error(f"Error adding illustration {marker_id} for book {book_id}: {e}")
             return False
 
-    def get_book_illustration(self, book_id, marker_id):
-        """Return a single illustration row as a dict, or None."""
+    def get_book_illustration(self, book_id, marker_id, published_only=False):
+        """Return a single illustration row as a dict, or None.
+
+        When `published_only=True`, requires the illustration to be linked to
+        a currently published chapter (blocking queued/draft/scheduled leaks).
+        """
         try:
             with self._conn() as conn:
                 cursor = conn.cursor()
-                cursor.execute(
-                    'SELECT id, book_id, marker_id, filename, alt, original_href, '
-                    'ordinal, queue_id, chapter_id FROM illustrations '
-                    'WHERE book_id = ? AND marker_id = ?',
-                    (book_id, marker_id),
-                )
+                if published_only:
+                    pub_sql, pub_params = self._published_filter("c")
+                    cursor.execute(
+                        'SELECT i.id, i.book_id, i.marker_id, i.filename, i.alt, '
+                        'i.original_href, i.ordinal, i.queue_id, i.chapter_id '
+                        'FROM illustrations i '
+                        'JOIN chapters c ON c.id = i.chapter_id '
+                        f'WHERE i.book_id = ? AND i.marker_id = ? AND {pub_sql}',
+                        (book_id, marker_id, *pub_params),
+                    )
+                else:
+                    cursor.execute(
+                        'SELECT id, book_id, marker_id, filename, alt, original_href, '
+                        'ordinal, queue_id, chapter_id FROM illustrations '
+                        'WHERE book_id = ? AND marker_id = ?',
+                        (book_id, marker_id),
+                    )
                 row = cursor.fetchone()
             if not row:
                 return None

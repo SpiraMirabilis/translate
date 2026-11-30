@@ -89,7 +89,6 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     # Public surface — wired in both processes (the admin UI's Library and
     # Reader pages call /api/public/* too).
     view_logger = ViewLogger(entity_manager)
-    view_logger.start()
     public.init(entity_manager, config, view_logger)
     recommendations_public.init(entity_manager)
     error_reports_public.init(entity_manager)
@@ -182,6 +181,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     # seconds of views are accepted-lost on a hard kill).
     @asynccontextmanager
     async def lifespan(app):
+        view_logger.start()
         if not public_only:
             # Dispatcher thread for starts waiting on a slot (admin only).
             start_queue.start()
@@ -222,12 +222,15 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 # would otherwise pin the 404 in Cloudflare and mod_cache_disk
                 # for a year, and no purge of either could be trusted to stick.
                 response.headers["Cache-Control"] = "no-store"
-            elif path.endswith((".ico", ".png", ".jpg", ".svg", ".webp", ".woff2", ".woff")):
+            elif not path.startswith("/api/") and path.endswith((".ico", ".png", ".jpg", ".svg", ".webp", ".woff2", ".woff")):
                 # Other static files — cache for 1 day
                 response.headers["Cache-Control"] = "public, max-age=86400" if ok else "no-store"
             elif path == "/" or (not path.startswith("/api/") and not path.startswith("/ws") and "." not in path.split("/")[-1]):
-                # SPA HTML pages — always revalidate
-                response.headers["Cache-Control"] = "no-cache"
+                # SPA HTML pages — always revalidate on 200; preserve explicit no-store on errors/404s
+                if ok:
+                    response.headers.setdefault("Cache-Control", "no-cache")
+                else:
+                    response.headers.setdefault("Cache-Control", "no-store")
             return response
 
     app.add_middleware(CacheHeaderMiddleware)
@@ -280,6 +283,15 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
 
     app.add_middleware(FeedRedirectMiddleware)
 
+    if not os.getenv("CF_TURNSTILE_SECRET_KEY", "").strip():
+        logger.warning(
+            "=" * 62 + "\n"
+            "TURNSTILE DISABLED — CF_TURNSTILE_SECRET_KEY is not set.\n"
+            "Comment/recommendation spam protection is limited to rate\n"
+            "limiting only. Set TURNSTILE_REQUIRED=1 to fail closed instead.\n"
+            + "=" * 62
+        )
+
     if public_only:
         # The only gate the public process needs: when the public library is
         # switched off in Settings, the whole public API disappears. The
@@ -311,11 +323,15 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                         and not geoblock.is_exempt(path)):
                     return geoblock.block_response(request)
                 response = await call_next(request)
-                if path.startswith("/api/public/"):
-                    # Keep Apache's disk cache from answering a blocked
+                cc = (response.headers.get("Cache-Control") or "").lower()
+                if (path.startswith("/api/public/")
+                        or (not geoblock.is_exempt(path)
+                            and "no-store" not in cc and "private" not in cc)):
+                    # Keep Apache's disk cache / proxies from answering a blocked
                     # country with a response stored for an allowed one.
                     vary = response.headers.get("Vary")
-                    response.headers["Vary"] = f"{vary}, CF-IPCountry" if vary else "CF-IPCountry"
+                    if not vary or "cf-ipcountry" not in vary.lower():
+                        response.headers["Vary"] = f"{vary}, CF-IPCountry" if vary else "CF-IPCountry"
                 return response
 
         app.add_middleware(GeoblockMiddleware)
@@ -342,15 +358,6 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         from web.auth import configure_auth, AuthMiddleware, router as auth_router
         configure_auth()
         app.add_middleware(AuthMiddleware)
-
-        if not os.getenv("CF_TURNSTILE_SECRET_KEY", "").strip():
-            logger.warning(
-                "=" * 62 + "\n"
-                "TURNSTILE DISABLED — CF_TURNSTILE_SECRET_KEY is not set.\n"
-                "Comment/recommendation spam protection is limited to rate\n"
-                "limiting only. Set TURNSTILE_REQUIRED=1 to fail closed instead.\n"
-                + "=" * 62
-            )
 
         # Auth routes (login/logout/status) — before other API routes
         app.include_router(auth_router)
@@ -467,10 +474,8 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         # nothing resembling a path can be assembled here.
         if not _sitemap_name_re.match(name):
             return PlainTextResponse("Not found", status_code=404)
-        if public_only:
-            import settings_store
-            if not settings_store.get("public_library", True):
-                return PlainTextResponse("Not found", status_code=404)
+        if not _public_catalog_allowed():
+            return PlainTextResponse("Not found", status_code=404)
         path = os.path.join(_sitemap_dir, name)
         if not os.path.isfile(path):
             return PlainTextResponse("Not found", status_code=404)
@@ -502,7 +507,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         return not auth_required() or is_public_library()
 
     @app.get("/simple", response_class=HTMLResponse)
-    async def simple_book_list():
+    def simple_book_list():
         # Honour the same public-library gate as /api/public/* — otherwise
         # turning the public library off still leaks the catalog at /simple.
         if not _public_catalog_allowed():
@@ -663,6 +668,8 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             real 404 here, as it is on the API: the shell used to come back
             200 and React then showed "Couldn't load this book" — a soft 404.
             """
+            if not _public_catalog_allowed():
+                return _not_found()
             book = entity_manager.get_book(book_id=book_id)
             if not book or not book.get("is_public", True):
                 return _not_found()
@@ -674,7 +681,8 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 if not ch:
                     return _not_found()
                 illustrations = media_urls.illustration_map(entity_manager, book_id,
-                                                            ch.get("content"))
+                                                            ch.get("content"),
+                                                            fallback_local=True)
                 page = seo_html.chapter_page(book, ch, chapters, site_name, illustrations)
             else:
                 page = seo_html.book_page(book, chapters, site_name)
@@ -734,13 +742,17 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             head = full_path.split("/", 1)[0]
             return head in _PUBLIC_SPA_PREFIXES
 
+        static_root = os.path.realpath(static_dir)
+
         # SPA catch-all: any non-API path serves index.html for client-side routing
         @app.get("/{full_path:path}")
-        async def serve_spa(full_path: str):
-            # Serve real files (e.g. favicon.ico) if they exist
-            file_path = os.path.join(static_dir, full_path)
-            if full_path and os.path.isfile(file_path):
-                return FileResponse(file_path)
+        def serve_spa(full_path: str):
+            # Serve real files (e.g. favicon.ico) strictly within static_dir.
+            # Reject leading slashes ("//etc/passwd") and ".." traversal.
+            if full_path and not os.path.isabs(full_path) and "\x00" not in full_path:
+                candidate = os.path.realpath(os.path.join(static_root, full_path))
+                if candidate.startswith(static_root + os.sep) and os.path.isfile(candidate):
+                    return FileResponse(candidate)
             m = _book_path_re.match(full_path)
             if m:
                 chapter = int(m.group("chapter")) if m.group("chapter") else None

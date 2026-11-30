@@ -63,7 +63,9 @@ def _check_token(request: Request):
     if not expected:
         raise HTTPException(status_code=503, detail="Mail ingest not configured")
     provided = request.headers.get("X-Ingest-Token", "")
-    if not provided or not hmac.compare_digest(provided, expected):
+    if not provided or not hmac.compare_digest(
+        provided.encode("utf-8"), expected.encode("utf-8")
+    ):
         raise HTTPException(status_code=401, detail="Bad ingest token")
 
 

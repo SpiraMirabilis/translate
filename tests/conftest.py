@@ -144,6 +144,10 @@ def web_app(tmp_path, monkeypatch):
         import logger as logger_module
         monkeypatch.setattr(config_module, "TranslationConfig", lambda: config)
         monkeypatch.setattr(logger_module, "Logger", lambda cfg: logger)
+        if "web.app_factory" in sys.modules:
+            import web.app_factory as factory_module
+            monkeypatch.setattr(factory_module, "TranslationConfig", lambda: config)
+            monkeypatch.setattr(factory_module, "Logger", lambda cfg: logger)
 
     import web.app as app_module
 

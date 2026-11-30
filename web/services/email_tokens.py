@@ -67,4 +67,6 @@ def sign_rec(rec_id: int) -> str:
 def verify_rec(rec_id: int, sig: str) -> bool:
     if not sig:
         return False
-    return hmac.compare_digest(sign_rec(rec_id), sig.strip().lower())
+    return hmac.compare_digest(
+        sign_rec(rec_id).encode("utf-8"), sig.strip().lower().encode("utf-8")
+    )

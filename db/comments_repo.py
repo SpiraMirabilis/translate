@@ -103,7 +103,16 @@ class CommentsRepo:
         root_id = None
         if parent_id:
             parent = self.get_comment(int(parent_id))
-            if parent is None or parent['book_id'] != book_id or parent['chapter_number'] != chapter_number:
+            parent_visible = (
+                parent is not None
+                and parent['book_id'] == book_id
+                and parent['chapter_number'] == chapter_number
+                and (
+                    parent['status'] == 'approved'
+                    or (parent['status'] == 'pending' and parent.get('commenter_uuid') == uuid)
+                )
+            )
+            if not parent_visible:
                 raise ValueError("parent comment not found in this chapter")
             depth = min(int(parent['depth']) + 1, self.COMMENT_DEPTH_CAP)
             root_id = parent['root_id'] or parent['id']
@@ -293,9 +302,14 @@ class CommentsRepo:
             if only_if_status is not None and cursor.rowcount == 0:
                 return False  # lost the race — someone changed the status meanwhile
 
-        # Trust escalation on approval
+        # Trust escalation on approval (never re-trust a banned commenter)
         if new_status == 'approved':
-            self._mark_uuid_trusted(existing['commenter_uuid'])
+            if not self.is_banned(
+                uuid=existing.get('commenter_uuid'),
+                email=existing.get('email'),
+                ip=existing.get('ip'),
+            ):
+                self._mark_uuid_trusted(existing['commenter_uuid'])
         return True
 
     def set_comment_status(self, comment_id: int, status: str) -> bool:

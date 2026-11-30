@@ -20,7 +20,7 @@ path, used only when no ViewLogger is wired (tests, CLI).
 """
 import threading
 import time
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 
 _MAX_DEDUPE_KEYS = 200_000
 
@@ -34,7 +34,8 @@ class ViewLogger:
         self._dedupe_window = dedupe_window
         self._views: deque = deque()        # (book_id, chapter_number, ip)
         self._book_bumps: Counter = Counter()  # book_id -> extra view_count bumps
-        self._recent: dict = {}             # (book_id, chapter_number, ip) -> monotonic ts
+        self._recent: OrderedDict = OrderedDict()  # (book_id, chapter_number, ip) -> monotonic ts
+        self._last_prune: float = 0.0
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread = None
@@ -53,10 +54,15 @@ class ViewLogger:
             with self._lock:
                 last = self._recent.get(key)
                 if last is not None and now - last < self._dedupe_window:
+                    self._recent.move_to_end(key)
                     return
                 self._recent[key] = now
+                self._recent.move_to_end(key)
                 if len(self._recent) > _MAX_DEDUPE_KEYS:
-                    self._prune_recent_locked(now)
+                    if now - self._last_prune >= 1.0:
+                        self._prune_recent_locked(now)
+                    while len(self._recent) > _MAX_DEDUPE_KEYS:
+                        self._recent.popitem(last=False)
                 self._views.append(key)
                 self._book_bumps[book_id] += 1
                 overflow = len(self._views) >= self._max_buffer
@@ -67,6 +73,7 @@ class ViewLogger:
 
     def _prune_recent_locked(self, now: float) -> None:
         """Drop dedupe keys older than the window. Caller holds the lock."""
+        self._last_prune = now
         cutoff = now - self._dedupe_window
         stale = [k for k, ts in self._recent.items() if ts <= cutoff]
         for k in stale:

@@ -133,9 +133,15 @@ def alternate_names(book: dict) -> list:
 
 
 def _json_ld(data: dict) -> str:
-    """A <script type="application/ld+json"> block; `</` is escaped so no
-    value can close the script."""
-    blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    """A <script type="application/ld+json"> block; `<`, `>`, `&` are
+    unicode-escaped so no value can break out of the script element (including
+    HTML5 `<!--` + `<script>` double-escape traps)."""
+    blob = (
+        json.dumps(data, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
     return f'<script type="application/ld+json">{blob}</script>'
 
 
@@ -238,7 +244,7 @@ def splice(shell: str, page: dict) -> str:
     """Put a page's title, description and #ssr block into the SPA shell."""
     head = (f'<meta name="description" content="{_text(page["description"])}" />'
             if page.get("description") else "") + (page.get("head") or "")
-    html = _TITLE_RE.sub(f"<title>{_text(page['title'])}</title>", shell, count=1)
+    html = _TITLE_RE.sub(lambda _: f"<title>{_text(page['title'])}</title>", shell, count=1)
     if head:
         html = html.replace("</head>", head + "</head>", 1)
     marker = '<div id="root"></div>'
