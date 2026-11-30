@@ -359,19 +359,27 @@ _EXACT_SIMILAR = (
     "The PRE-TRANSLATED ENTITIES block in this prompt is split per category into up to two "
     "sub-objects (empty categories or sub-objects are omitted):\n"
     "- \"exact\": entities whose source-language form appears literally in this "
-    "chapter's source text. Use these translations exactly when they appear.\n"
+    "chapter's source text. Use these translations exactly when they appear. "
+    "They are already recorded in the glossary — do NOT repeat them in your "
+    "response's \"entities\" object.\n"
     "- \"similar\": entities NOT necessarily in this chapter, but that share "
     "their first two or last two source-language characters with text in this "
     "chapter. They are reference-only — included so that shared honorifics, "
     "titles, surnames, and place-name suffixes are translated consistently "
     "across the book. Do not assume \"similar\" entities appear in the chapter, "
-    "and do not include them in your response unless you actually encounter "
-    "them. Each \"similar\" entry carries a \"match\" field (\"prefix\", "
-    "\"suffix\", or \"prefix+suffix\") indicating which part overlapped.\n\n"
-    "Your response does NOT use the \"exact\"/\"similar\" split — it uses the "
-    "flat per-category structure shown in the template below. Any optional "
-    "channels shown in the template are top-level siblings of \"entities\", "
-    "NEVER nested inside \"entities\"."
+    "and do not copy them into your response; if this chapter introduces a "
+    "genuinely new term that resembles a \"similar\" entry, include that new "
+    "term under \"entities\". Each \"similar\" entry carries a \"match\" field "
+    "(\"prefix\", \"suffix\", or \"prefix+suffix\") indicating which part overlapped.\n\n"
+    "In your response, \"entities\" must contain ONLY newly introduced entities "
+    "that are NOT already listed in PRE-TRANSLATED ENTITIES (use any optional "
+    "update channel shown in the template to revise an existing entity's note "
+    "or gender). The worked example below illustrates the JSON shape only — do "
+    "not copy its example entries into your response. Your response does NOT "
+    "use the \"exact\"/\"similar\" split — it uses the flat per-category "
+    "structure shown in the template below. Any optional channels shown in the "
+    "template are top-level siblings of \"entities\", NEVER nested inside "
+    "\"entities\"."
 )
 
 
@@ -411,7 +419,7 @@ def _entry_fields(gendered_categories=None):
         "- \"note\": optional standing guidance for future chapters (see ENTITY "
         "NOTES).",
         "",
-        "If a category has no entities, include it as an empty object: "
+        "If a category has no new entities, include it as an empty object: "
         "\"characters\": {}",
     ]
     return "\n".join(lines)
