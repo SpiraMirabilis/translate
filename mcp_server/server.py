@@ -13,7 +13,8 @@ Settings.model_rebuild()
 
 from . import usage
 from .deps import DEFAULT_ADMIN_URL, AdminClient, AppContext, set_app
-from .research_scope import check_call, request_scope, scope, verify_scope
+from .research_scope import (check_call, fill_book_id, hide_book_id, request_scope,
+                             scope, verify_scope)
 from research_tools import RESEARCH_SCOPE_VERSION, RESEARCH_TOOLS
 
 
@@ -28,7 +29,9 @@ class T9MCP(FastMCP):
         if current is not None:
             from .deps import db
             verify_scope(current, db())
-        return [tool for tool in tools if tool.name in RESEARCH_TOOLS] if current else tools
+        if not current:
+            return tools
+        return [hide_book_id(tool) for tool in tools if tool.name in RESEARCH_TOOLS]
 
     async def call_tool(self, name, arguments):
         started = time.monotonic()
@@ -45,6 +48,11 @@ class T9MCP(FastMCP):
             current = request_scope(self.get_context(), read_only=self.t9_read_only)
             if current is not None:
                 from .deps import db
+                filled = fill_book_id(current, arguments)
+                if filled.get("book_id") != (arguments or {}).get("book_id"):
+                    entry["book_id"] = filled["book_id"]
+                    entry["book_id_filled"] = True
+                arguments = filled
                 check_call(current, name, arguments, db())
             token = scope.set(current)
             result = await super().call_tool(name, arguments)

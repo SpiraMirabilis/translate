@@ -58,6 +58,36 @@ def _scope_arg_chapter(value, *, allow_zero: bool = False):
     return scope_number(value)
 
 
+def fill_book_id(current, arguments):
+    """A research call that omits book_id means the book being translated.
+
+    Only an absent (or null) book_id is filled; any value the model did send is
+    still checked against the scope by check_call, so this never widens access.
+    """
+    arguments = dict(arguments or {})
+    if current is not None and arguments.get("book_id") is None:
+        arguments["book_id"] = current.book_id
+    return arguments
+
+
+def hide_book_id(tool):
+    """The scoped listing of a tool: no book_id parameter.
+
+    A translation session researches exactly one book, named by its headers, so
+    the model is never offered the choice (fill_book_id supplies it). Review
+    clients connect without scope headers and keep the full schema.
+    """
+    schema = dict(tool.inputSchema or {})
+    props = dict(schema.get("properties") or {})
+    if "book_id" not in props:
+        return tool
+    props.pop("book_id")
+    schema["properties"] = props
+    if "required" in schema:
+        schema["required"] = [k for k in schema["required"] if k != "book_id"]
+    return tool.model_copy(update={"inputSchema": schema})
+
+
 def check_call(current, name, arguments, db):
     if current is None:
         return

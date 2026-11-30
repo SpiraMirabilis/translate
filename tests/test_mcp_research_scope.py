@@ -77,8 +77,21 @@ def test_unknown_and_cross_book_scope_are_refused(research):
     for values, target in ((headers(book), other), (headers(9999), 9999)):
         with pytest.raises(ToolError, match="scope could not be verified"):
             call(server, values, "t9_list_entities", book_id=target)
+
+
+def test_omitted_book_id_defaults_to_scope_book(research):
+    server, book, other = research
+    # The model left book_id out: the book being translated is meant.
+    assert "Chen Yuan" in call(server, headers(book), "t9_list_entities")
+    assert "Chen Yuan" in call(server, headers(book), "t9_list_entities", book_id=None)
+    # Every other scope rule still applies to the filled-in call.
+    with pytest.raises(ToolError, match="future chapters"):
+        call(server, headers(book), "t9_get_chapter", chapter_number=3)
+    # An explicit wrong or malformed book_id is still refused, never overwritten.
+    with pytest.raises(ToolError, match="scope could not be verified"):
+        call(server, headers(book), "t9_list_entities", book_id=other)
     with pytest.raises(ToolError):
-        call(server, headers(book), "t9_list_entities")
+        call(server, headers(book), "t9_list_entities", book_id="")
 
 
 def test_unknown_chapter_is_refused_and_queued_chapter_is_valid(research):
@@ -254,6 +267,11 @@ def test_review_clients_keep_unrestricted_behavior(research, db):
     assert "FUTURE" in asyncio.run(server.call_tool("t9_get_chapter", {"book_id": book, "chapter_number": 3}))[0].text
     review = build_server(db=db)
     assert "FUTURE" in call(review, {}, "t9_get_chapter", book_id=book, chapter_number=3)
+    # Review clients still see and must pass book_id.
+    listed = {t.name: t for t in asyncio.run(review.list_tools())}
+    assert "book_id" in listed["t9_get_chapter"].inputSchema["properties"]
+    with pytest.raises(ToolError):
+        call(review, {}, "t9_get_chapter", chapter_number=3)
     with pytest.raises(ToolError):
         call(review, headers(book), "t9_get_chapter", book_id=book, chapter_number=1)
 
@@ -322,6 +340,10 @@ def test_http_dispatch_exposes_only_scoped_tools(research):
                 response = await client.post(claude["url"], headers=scoped, json=payload)
                 tools = {t["name"]: t for t in response.json()["result"]["tools"]}
                 assert set(tools) == set(RESEARCH_TOOLS)
+                # A translation session researches one book: book_id is not offered.
+                for tool in tools.values():
+                    assert "book_id" not in tool["inputSchema"].get("properties", {}), tool["name"]
+                    assert "book_id" not in tool["inputSchema"].get("required", []), tool["name"]
                 # Use Claude's exact config to invoke every advertised research tool.
                 for name, arguments in [
                     ("t9_search_entities", {"pattern": "陈元"}),
@@ -335,7 +357,7 @@ def test_http_dispatch_exposes_only_scoped_tools(research):
                     ("t9_get_book", {}),
                 ]:
                     lookup = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-                        "name": name, "arguments": {"book_id": book, **arguments}}}
+                        "name": name, "arguments": arguments}}
                     result = (await client.post(claude["url"], headers=scoped,
                                                 json=lookup)).json()["result"]
                     assert not result.get("isError"), result
