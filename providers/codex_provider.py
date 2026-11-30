@@ -235,6 +235,11 @@ class CodexProvider(ModelProvider):
         system_prompt, user_prompt = self._split_messages(messages)
         if mcp_tools:
             system_prompt += mcp_tools_section(mcp_tools)
+            system_prompt += (
+                "\n- Call the t9_* tools directly; do not use `exec` / Code Mode "
+                "(unavailable in this environment). Prefer combining multiple terms "
+                "into one regex in a single t9_search_entities or t9_grep_book call."
+            )
         if json_mode:
             user_prompt += (
                 "\n\nIMPORTANT: You must respond with valid JSON only. "
