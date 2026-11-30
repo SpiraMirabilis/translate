@@ -85,6 +85,9 @@ PROTECTED_TERMS = {
     "乾国": "乾国",
     "乾帝": "乾帝",
     "乾皇": "乾皇",
+    # Book 180's Swallowed Star crossover: the Qianwu Universe Nation (乾巫宇宙国),
+    # its coins, dojo and continent. Simplified editions keep 乾; t2s gave 干巫.
+    "乾巫": "乾巫",
     # 徵 is zhǐ, the fourth note of the pentatonic scale, not 征 "levy". OpenCC
     # knows 宫商角徵羽 and 變徵 but not the scale written with 、, nor book 106's
     # 徵音/徵神音 or the names 八徵日轮 and 血徵.

@@ -185,6 +185,9 @@ def test_no_sentinel_leakage():
     ("丁乾戊坎己巽門", "丁乾戊坎己巽门"),
     # Book 169's Qian Kingdom and its emperor.
     ("乾國的國都，乾帝陛下", "乾国的国都，乾帝陛下"),
+    # Book 180's Qianwu Universe Nation (Swallowed Star).
+    ("一枚乾巫幣等於一千黑龍幣，乾巫道場", "一枚乾巫币等于一千黑龙币，乾巫道场"),
+    ("吃了塊餅乾，乾巫宇宙國", "吃了块饼干，乾巫宇宙国"),
     ("乾皇震怒", "乾皇震怒"),
     # ...and 乾 "dry" in the same line still folds.
     ("乾轉界很乾淨", "乾转界很干净"),
