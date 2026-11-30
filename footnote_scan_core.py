@@ -143,7 +143,7 @@ whatever happened to catch your eye while translating. Translating the chapter
 does not discharge it. The translation itself must be exactly what it would
 have been without this task.
 Where the rules above refer to an entity glossary sent with the chapter, they
-mean the PRE-TRANSLATED ENTITIES block earlier in this prompt."""
+mean the PRE-TRANSLATED ENTITIES block in this prompt."""
 
 # The standalone prompt, unchanged in assembled form: the bulk CLI's
 # --print-prompt, the module's "Load built-in prompt" button and the on-ingest

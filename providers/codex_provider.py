@@ -323,7 +323,10 @@ class CodexProvider(ModelProvider):
                                   timed_out=timed_out)
             handed_off = True
             if stream:
-                return _CodexStream(self._stream_iter(events, json_mode), cleanup)
+                usage_out: Dict[str, int] = {}
+                codex_stream = _CodexStream(self._stream_iter(events, json_mode, usage_out), cleanup)
+                codex_stream.usage = usage_out
+                return codex_stream
 
             text, usage = self._collect(events)
             if json_mode:
@@ -442,8 +445,23 @@ class CodexProvider(ModelProvider):
             return text, usage
         return "", {}
 
-    def _stream_iter(self, events, json_mode: bool):
+    def _stream_iter(self, events, json_mode: bool, usage_out: Optional[Dict[str, int]] = None):
         for text, usage in events:
+            if usage_out is not None and isinstance(usage, dict):
+                prompt = int(usage.get("input_tokens") or 0)
+                completion = int(usage.get("output_tokens") or 0)
+                cached = int(usage.get("cached_input_tokens") or 0)
+                usage_out.update({
+                    "prompt_tokens": prompt,
+                    "completion_tokens": completion,
+                    "total_tokens": prompt + completion,
+                    "cached_tokens": cached,
+                })
+                if prompt > 0:
+                    logger.info(
+                        "codex CLI usage: input=%d cached=%d (%.0f%%) output=%d",
+                        prompt, cached, 100.0 * cached / prompt, completion,
+                    )
             if json_mode:
                 text = self._strip_markdown_fences(text)
             if text:

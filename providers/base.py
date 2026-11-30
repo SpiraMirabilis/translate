@@ -280,6 +280,8 @@ class StreamingResponse:
     
     def __init__(self, response_iterator):
         self.response_iterator = response_iterator
+        self.usage: Dict[str, int] = {}
+        self.finish_reason: Optional[str] = None
     
     def __iter__(self):
         return self

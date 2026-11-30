@@ -405,9 +405,14 @@ class TranslationEngine:
                 "What this chapter established that the old record got wrong.")
             note_updates_example = {sample_key: example_entry}
 
-        # Build the final template, preserving non-entity fields from the base if available
+        # Build the final template, preserving non-entity fields from the base if available.
+        # Place optional top-level channels (note_updates, footnote_candidates)
+        # BEFORE "entities" rather than after it: "entities" is deeply nested
+        # across 7-9 categories, and when those siblings followed it models
+        # frequently forgot to close "entities" first — nesting them inside
+        # "entities" and omitting the root closing brace.
         if mode == 'entity_only':
-            template = {"entities": entities_example}
+            template = {}
         elif base_template:
             template = {
                 "title": base_template.get("title", f"Chapter {ch} - The Great Apocalyptic Battle"),
@@ -415,8 +420,6 @@ class TranslationEngine:
                 "summary": base_template.get("summary", "A concise summary of no more than 75 words."),
                 "content": base_template.get("content", []),
             }
-            if mode != 'translate_only':
-                template["entities"] = entities_example
         else:
             template = {
                 "title": f"Chapter {ch} - The Great Apocalyptic Battle",
@@ -430,8 +433,6 @@ class TranslationEngine:
                     "A cold wind swept across the battlefield as the first clash of steel echoed through the valley."
                 ],
             }
-            if mode != 'translate_only':
-                template["entities"] = entities_example
 
         if note_updates_example is not None:
             template["note_updates"] = note_updates_example
@@ -449,6 +450,9 @@ class TranslationEngine:
                         "the referent points at.",
                 "sentence": "The source sentence containing it, copied verbatim.",
             }]
+
+        if mode != 'translate_only':
+            template["entities"] = entities_example
 
         return json.dumps(template, ensure_ascii=False, indent=4)
 
@@ -552,6 +556,53 @@ class TranslationEngine:
             self.logger.error(f"Error loading system prompt from file: {e}")
             raise
 
+    @staticmethod
+    def _serialize_pre_translated_entities(end_entities):
+        """Compact JSON for PRE-TRANSLATED ENTITIES, omitting empty buckets.
+
+        4-space indentation added ~30-33% pure whitespace overhead (up to 88k
+        chars on a single chapter of a long book). Compact JSON with empty
+        categories and empty exact/similar buckets stripped conveys identical
+        information at a fraction of the token cost.
+        """
+        compact = {}
+        for category, buckets in (end_entities or {}).items():
+            if not isinstance(buckets, dict):
+                continue
+            if "exact" in buckets or "similar" in buckets:
+                sub = {}
+                if buckets.get("exact"):
+                    sub["exact"] = buckets["exact"]
+                if buckets.get("similar"):
+                    sub["similar"] = buckets["similar"]
+                if sub:
+                    compact[category] = sub
+            elif buckets:
+                compact[category] = buckets
+        return json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+
+    @staticmethod
+    def _split_footnote_covered(footnote_section):
+        """Split the per-chapter ALREADY FOOTNOTED block out of footnote_section.
+
+        Keeping the static FOOTNOTE CANDIDATES rules + OUTPUT_INLINE together
+        in the prompt prefix and moving only the per-chapter ALREADY FOOTNOTED
+        list to the dynamic suffix preserves prefix prompt caching across
+        chapters.
+        """
+        if not footnote_section or "ALREADY FOOTNOTED in this book" not in footnote_section:
+            return footnote_section, ""
+        m = re.search(
+            r"\n\n(ALREADY FOOTNOTED in this book[^\n]*\n.*?)(?=\n\nOUTPUT:|\Z)",
+            footnote_section,
+            re.S,
+        )
+        if not m:
+            return footnote_section, ""
+        covered = m.group(1).strip()
+        static = (footnote_section[:m.start()] + footnote_section[m.end():]).strip()
+        return static, covered
+
     def generate_system_prompt(self, pretext, entities, do_count=True, book_prompt_template=None, provider=None, chapter_number=None, source_language='zh', retranslation_reason=None, mode='full', chapter_title=None, gendered_categories=None, book=None, chunk_index=None, total_chunks=None, previous_summary=None, footnote_section=None, chapter_instructions=None):
         """
         Generate the system (instruction) prompt for translation, incorporating any discovered entities.
@@ -592,7 +643,7 @@ class TranslationEngine:
             chapter_label = str(chapter_number) if chapter_number and isinstance(chapter_number, int) and chapter_number > 0 else "THIS CHAPTER"
             end_entities[category] = self.entity_manager.entities_inside_text(pretext, entities[category], chapter_label, do_count)
 
-        entities_json = json.dumps(end_entities, ensure_ascii=False, indent=4)
+        entities_json = self._serialize_pre_translated_entities(end_entities)
 
         # Load the appropriate template
         if book_prompt_template:
@@ -623,23 +674,60 @@ class TranslationEngine:
                 f"Entity categories: {categories_str}.",
             )
 
-        # Insert the entities JSON into the template (both default and custom)
-        prompt = prompt.replace("{{ENTITIES_JSON}}", entities_json)
+        # Extract per-chapter dynamic placeholders from the template prefix so
+        # all static/book-stable instructions (rules, BOOK-SPECIFIC NOTES,
+        # ENTITY NOTES, FOOTNOTE CANDIDATES rules, RESPONSE FORMAT) stay in one
+        # unbroken identical prefix across chapters — enabling provider prefix
+        # prompt caching (OpenAI/Codex, Anthropic, Gemini).
+        chapter_context_lines = []
+        ch_num_re = re.compile(r'^[ \t]*([^\n]*\{\{CHAPTER_NUMBER\}\}[^\n]*)\n?', re.M)
+        ch_num_match = ch_num_re.search(prompt)
+        if ch_num_match:
+            if chapter_number and isinstance(chapter_number, int) and chapter_number > 0:
+                chapter_context_lines.append(
+                    ch_num_match.group(1).replace("{{CHAPTER_NUMBER}}", str(chapter_number)).strip()
+                )
+            prompt = ch_num_re.sub('', prompt)
+        elif chapter_number and isinstance(chapter_number, int) and chapter_number > 0:
+            chapter_context_lines.append(f"You are translating chapter {chapter_number}.")
 
-        # Insert the chapter number if known, otherwise remove the placeholder line
-        if chapter_number and isinstance(chapter_number, int) and chapter_number > 0:
-            prompt = prompt.replace("{{CHAPTER_NUMBER}}", str(chapter_number))
-        else:
-            prompt = prompt.replace("\nYou are translating chapter {{CHAPTER_NUMBER}}.\n", "\n")
+        ch_title_re = re.compile(r'^[ \t]*([^\n]*\{\{CHAPTER_TITLE\}\}[^\n]*)\n?', re.M)
+        ch_title_match = ch_title_re.search(prompt)
+        if ch_title_match:
+            if chapter_title and str(chapter_title).strip():
+                chapter_context_lines.append(
+                    ch_title_match.group(1).replace("{{CHAPTER_TITLE}}", str(chapter_title).strip()).strip()
+                )
+            prompt = ch_title_re.sub('', prompt)
+        elif chapter_title and str(chapter_title).strip():
+            chapter_context_lines.append(
+                f'The source-language title of this chapter is "{str(chapter_title).strip()}". '
+                'Translate it into a natural English chapter title and use that as the "title" field of your JSON response.'
+            )
 
-        # Insert the source-language chapter title if known, otherwise remove the
-        # whole line carrying the placeholder. This lets the model translate the
-        # chapter title into the "title" field even when the importer stripped the
-        # heading out of the chapter content (it lives in queue.title instead).
-        if chapter_title and str(chapter_title).strip():
-            prompt = prompt.replace("{{CHAPTER_TITLE}}", str(chapter_title).strip())
+        # Move the standard PRE-TRANSLATED ENTITIES block out of the middle of
+        # the template (where it sits before BOOK-SPECIFIC NOTES and busts the
+        # prompt cache) into the dynamic per-chapter suffix after RESPONSE FORMAT.
+        pre_entities_block_re = re.compile(
+            r'(?:^|\n)(?:---[ \t]*\n+)?[ \t]*PRE-TRANSLATED ENTITIES:[ \t]*\n+\{\{ENTITIES_JSON\}\}[ \t]*(?:\n|$)',
+            re.M,
+        )
+        move_entities_to_end = False
+        if pre_entities_block_re.search(prompt):
+            prompt = pre_entities_block_re.sub('\n', prompt, count=1)
+            move_entities_to_end = True
+        elif "{{ENTITIES_JSON}}" in prompt:
+            prompt = prompt.replace("{{ENTITIES_JSON}}", entities_json)
         else:
-            prompt = re.sub(r'[^\n]*\{\{CHAPTER_TITLE\}\}[^\n]*\n?', '', prompt)
+            move_entities_to_end = True
+
+        # Tidy any blank-line runs or back-to-back '---' rules left by extraction.
+        prompt = re.sub(r'\n{3,}', '\n\n', prompt)
+        while True:
+            collapsed = re.sub(r'^---[ \t]*\n\s*\n(?=---[ \t]*$)', '', prompt, flags=re.M)
+            if collapsed == prompt:
+                break
+            prompt = collapsed
 
         # Harvest the book's own worked example BEFORE the legacy contract is
         # stripped: 14 distinct template blocks exist across the frozen prompts,
@@ -672,7 +760,7 @@ class TranslationEngine:
                 "\n\n---\n\n"
                 "TRANSLATION-ONLY MODE (OVERRIDES ALL OTHER INSTRUCTIONS):\n"
                 "All entities have already been identified and pre-translated in the PRE-TRANSLATED "
-                "ENTITIES block above. Use those translations exactly when the entity appears in the "
+                "ENTITIES block in this prompt. Use those translations exactly when the entity appears in the "
                 "source. You must NOT emit an 'entities' field in your response — return only 'title', "
                 "'chapter', 'summary', and 'content'.\n"
             )
@@ -713,7 +801,7 @@ class TranslationEngine:
                 "- The \"note\" you emit REPLACES the old one entirely — carry forward everything in "
                 "the old note that is still true, and keep its rendering and style instructions "
                 "(\"render as X\", \"never Y\") word for word unless this chapter proves them wrong.\n"
-                "- Keep it to one or two sentences, under 500 characters.\n"
+                "- Keep it to one or two sentences, under 400 characters (hard cap: 500).\n"
                 "- NEVER use a note for plot summary or a recap of what happened to a character. A "
                 "note records what a translator must know to render this entity correctly from here "
                 "on, not what happened in the story.\n"
@@ -728,15 +816,21 @@ class TranslationEngine:
         # this pass instead of paying for a second one. Same placement rationale
         # as ENTITY NOTES: injected from code, and never in translate_only,
         # where the response carries no channel to put them in.
+        # Split the per-chapter ALREADY FOOTNOTED list out so the static rules
+        # remain in the cacheable prefix.
+        covered_footnotes_block = ""
         if footnote_section and mode != 'translate_only':
-            prompt = prompt.rstrip() + "\n\n---\n\n" + footnote_section + "\n"
+            static_footnote_section, covered_footnotes_block = self._split_footnote_covered(footnote_section)
+            prompt = prompt.rstrip() + "\n\n---\n\n" + static_footnote_section + "\n"
 
         # The response contract itself, rendered for this mode. Gemini gets the
         # prose but not the worked example — its native responseSchema supersedes
         # the example and the two used to conflict.
+        # Use a stable example chapter number (3, matching "Chapter 3 - ...") so
+        # the worked example stays byte-identical across chapters for prefix caching.
         is_gemini = bool(provider and 'Gemini' in (getattr(provider, 'provider_name', '') or ''))
         dynamic_template = self._build_response_template(
-            list(entities.keys()), entities, chapter_number or 3,
+            list(entities.keys()), entities, 3,
             base_template=base_template, source_language=source_language,
             mode=mode, gendered_categories=gendered_categories,
             note_updates_enabled=getattr(self.config, 'entity_note_updates', True),
@@ -751,6 +845,16 @@ class TranslationEngine:
         self.logger.debug(
             f"Appended response contract (mode={mode}, gemini={is_gemini}, "
             f"categories={list(entities.keys())})")
+
+        # ── Per-chapter dynamic suffix (after the static cacheable prefix) ──
+        if move_entities_to_end:
+            prompt = prompt.rstrip() + "\n\n---\n\nPRE-TRANSLATED ENTITIES:\n\n" + entities_json + "\n"
+
+        if covered_footnotes_block:
+            prompt = prompt.rstrip() + "\n\n---\n\n" + covered_footnotes_block + "\n"
+
+        if chapter_context_lines:
+            prompt = prompt.rstrip() + "\n\n---\n\nCURRENT CHAPTER:\n\n" + "\n".join(chapter_context_lines) + "\n"
 
         # If this chapter carries illustration sentinels, instruct the model to
         # preserve them verbatim. Injected dynamically (only when a marker is
@@ -870,7 +974,8 @@ class TranslationEngine:
         return bool(getattr(self.config, 'json_auto_repair', True))
 
     def _recover_unparseable_chunk(self, response_text, attempt, max_retries,
-                                   chunk_index, total_chunks, progress_callback=None):
+                                   chunk_index, total_chunks, progress_callback=None,
+                                   finish_reason=None):
         """Decide what to do with a chunk response that failed to parse.
 
         Returns ``('parsed', dict)`` when a lossless repair was possible,
@@ -883,7 +988,9 @@ class TranslationEngine:
         as if it were whole. It goes straight to a retry, no modal, and that
         does not depend on the json_auto_repair switch.
         """
-        from json_recovery import classify, describe_error, try_repair, TRUNCATED
+        from json_recovery import (
+            classify, describe_error, try_recover_unclosed_root, try_repair, TRUNCATED,
+        )
 
         def emit(phase, **extra):
             if progress_callback:
@@ -893,6 +1000,17 @@ class TranslationEngine:
         err = describe_error(response_text)
         budget = 'retry' if attempt < max_retries else 'give_up'
         if classify(response_text) == TRUNCATED:
+            if self.json_auto_repair:
+                repaired, reason = try_recover_unclosed_root(
+                    response_text, finish_reason=finish_reason
+                )
+                if repaired is not None:
+                    self.logger.info(
+                        f"Chunk {chunk_index} attempt {attempt + 1}: JSON recovered "
+                        f"({err}; {reason})")
+                    print(f"\n🩹 Recovered missing root closing brace on chunk {chunk_index} ({err}).")
+                    emit("json_repaired", error=err)
+                    return 'parsed', repaired
             self.logger.warning(
                 f"Chunk {chunk_index} attempt {attempt + 1}: truncated JSON "
                 f"({err}; {len(response_text)} chars) -- retrying, not repairing")
@@ -1870,6 +1988,7 @@ class TranslationEngine:
                         repetition_detected = False
                         overloaded = None
                         session_limited = None
+                        chunk_finish_reason = None
 
                         response_stream = None
                         try:
@@ -1939,6 +2058,19 @@ class TranslationEngine:
                                                 "elapsed": round(elapsed, 1),
                                             })
 
+                                # Capture provider finish_reason when surfaced on stream chunks
+                                # (OpenAI/DeepSeek choices[0].finish_reason, Gemini candidates[0].finish_reason).
+                                _choices = getattr(stream_chunk, "choices", None)
+                                if _choices:
+                                    _fr = getattr(_choices[0], "finish_reason", None)
+                                    if _fr:
+                                        chunk_finish_reason = str(_fr)
+                                _cands = getattr(stream_chunk, "candidates", None)
+                                if _cands and not chunk_finish_reason:
+                                    _fr = getattr(_cands[0], "finish_reason", None)
+                                    if _fr:
+                                        chunk_finish_reason = getattr(_fr, "name", str(_fr))
+
                                 # Check if stream is complete
                                 if provider.is_stream_complete(stream_chunk):
                                     break
@@ -2006,9 +2138,32 @@ class TranslationEngine:
                         continue  # consume one retry from the outer budget
 
                     print("")
-                    token_count = len(response_text) // 4
-                    total_output_tokens += token_count
-                    self.logger.info(f"Chunk {chunk_index}/{len(split_text)} attempt {attempt + 1} - Input chars: {len(chunk_str)}, Output tokens (est): {token_count}, Ratio: {token_count / max(1, len(chunk_str)):.2f}")
+                    visible_token_count = len(response_text) // 4
+                    stream_usage = getattr(response_stream, "usage", None) or {}
+                    stream_finish_reason = getattr(response_stream, "finish_reason", None) or chunk_finish_reason
+                    prompt_tokens = int(stream_usage.get("prompt_tokens") or 0)
+                    reported_completion = int(stream_usage.get("completion_tokens") or 0)
+                    logged_completion = reported_completion or visible_token_count
+                    total_tokens = int(stream_usage.get("total_tokens") or 0) or (prompt_tokens + logged_completion)
+                    cached_tokens = int(
+                        stream_usage.get("cached_tokens")
+                        or stream_usage.get("cache_read_input_tokens")
+                        or 0
+                    )
+                    # Keep progress-bar ratio calibration based on visible streamed
+                    # text so reasoning/thinking tokens billed by the provider don't
+                    # skew future expected_tokens estimates.
+                    total_output_tokens += visible_token_count
+                    tok_label = "Output tokens" if reported_completion else "Output tokens (est)"
+                    cache_note = (
+                        f", Prompt tokens: {prompt_tokens} (cached: {cached_tokens}, {100.0 * cached_tokens / prompt_tokens:.0f}%)"
+                        if prompt_tokens > 0 else ""
+                    )
+                    self.logger.info(
+                        f"Chunk {chunk_index}/{len(split_text)} attempt {attempt + 1} - "
+                        f"Input chars: {len(chunk_str)}, {tok_label}: {logged_completion}, "
+                        f"Ratio: {visible_token_count / max(1, len(chunk_str)):.2f}{cache_note}"
+                    )
 
                     # Log the API call to the database
                     self.entity_manager.log_api_call(
@@ -2017,7 +2172,9 @@ class TranslationEngine:
                         system_prompt=system_prompt, user_prompt=user_text,
                         response_text=response_text,
                         model_name=model_name, provider=provider.provider_name,
-                        completion_tokens=token_count,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=logged_completion,
+                        total_tokens=total_tokens,
                         duration_ms=int((time.time() - call_start_time) * 1000),
                         success=0 if (repetition_detected or not response_text.strip()) else 1,
                         attempt=attempt,
@@ -2045,7 +2202,8 @@ class TranslationEngine:
                     except json.JSONDecodeError as e:
                         outcome, recovered = self._recover_unparseable_chunk(
                             response_text, attempt, max_attempt,
-                            chunk_index, len(split_text), progress_callback)
+                            chunk_index, len(split_text), progress_callback,
+                            finish_reason=stream_finish_reason)
                         if outcome == 'parsed':
                             parsed_chunk = recovered
                         elif outcome == 'retry':
@@ -2147,9 +2305,15 @@ class TranslationEngine:
                         parsed_chunk = provider.validate_json_response(response_content)
                         break
                     except json.JSONDecodeError as e:
+                        nonstream_finish = None
+                        if isinstance(response, dict):
+                            choices = response.get("choices") or []
+                            if choices and isinstance(choices[0], dict):
+                                nonstream_finish = choices[0].get("finish_reason")
                         outcome, recovered = self._recover_unparseable_chunk(
                             response_content, attempt, max_attempt,
-                            chunk_index, len(split_text), progress_callback)
+                            chunk_index, len(split_text), progress_callback,
+                            finish_reason=nonstream_finish)
                         if outcome == 'parsed':
                             parsed_chunk = recovered
                             break
@@ -2275,8 +2439,12 @@ class TranslationEngine:
             self.logger.info(f"Chapter completion - Total input chars: {total_input_chars}, Total output tokens: {total_output_tokens}, Overall ratio: {ratio:.2f}")
             self.entity_manager.update_token_ratio(book_id, total_input_chars, total_output_tokens)
         
-        # Check for duplicate entities based on translation value
-        self._check_for_translation_duplicates(end_object['entities'])
+        # Check for duplicate entities based on translation value (only warn loudly
+        # when a newly-added entity introduces or participates in the collision;
+        # pre-existing glossary aliases are logged at debug to avoid log spam).
+        self._check_for_translation_duplicates(
+            end_object['entities'], new_entities=totally_new_entities
+        )
         
         # Build new_entities from the categories relevant to this book
         categories = self.entity_manager.get_book_categories(book_id) if book_id else DEFAULT_CATEGORIES
@@ -2409,29 +2577,46 @@ class TranslationEngine:
             result.insert(t + offset, make_marker(mid))
         return result
 
-    def _check_for_translation_duplicates(self, entities_dict):
+    def _check_for_translation_duplicates(self, entities_dict, new_entities=None):
         """
         Check for duplicate translations across different categories or within the same category
         and log warnings for manual review.
-        
+
+        When ``new_entities`` is supplied, collisions between two already-existing
+        glossary aliases (e.g. 魏大人 / 魏縣令 -> Magistrate Wei) are logged at
+        DEBUG rather than WARNING on every chapter they co-occur in.
+
         Args:
             entities_dict (dict): Dictionary of entities organized by category
+            new_entities (dict, optional): Newly discovered entities this chapter
         """
+        new_keys = None
+        if new_entities is not None:
+            new_keys = set()
+            for cat_ents in new_entities.values():
+                if isinstance(cat_ents, dict):
+                    new_keys.update(cat_ents.keys())
+
         # Create a mapping of translations to their sources
         translation_map = {}
-        
+
         for category, entities in entities_dict.items():
             for key, data in entities.items():
                 translation = data.get('translation', '')
                 if not translation:
                     continue
-                
+
                 if translation in translation_map:
                     # Found a duplicate translation
                     prev_category, prev_key = translation_map[translation]
-                    self.logger.warning(f"Duplicate translation '{translation}' found:")
-                    self.logger.warning(f"  - {prev_category}: {prev_key}")
-                    self.logger.warning(f"  - {category}: {key}")
+                    log_fn = (
+                        self.logger.warning
+                        if (new_keys is None or key in new_keys or prev_key in new_keys)
+                        else self.logger.debug
+                    )
+                    log_fn(f"Duplicate translation '{translation}' found:")
+                    log_fn(f"  - {prev_category}: {prev_key}")
+                    log_fn(f"  - {category}: {key}")
                 else:
                     # Add this translation to the map
                     translation_map[translation] = (category, key)
