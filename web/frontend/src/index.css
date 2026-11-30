@@ -24,6 +24,10 @@
   * {
     box-sizing: border-box;
   }
+  input[type="search"]::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+  }
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -37,6 +41,18 @@
   }
   ::-webkit-scrollbar-thumb:hover {
     background: #64748b;
+  }
+  html[data-theme="light"] body { background-color: #fafaf9; color: #111827; }
+  html[data-theme="sepia"] body { background-color: #fffbeb; color: #451a03; }
+  html[data-theme="dark"] body  { background-color: #0f172a; color: #e2e8f0; }
+  html[data-theme="light"] ::-webkit-scrollbar-thumb { background: #cbd5e1; }
+  html[data-theme="light"] ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  html[data-theme="sepia"] ::-webkit-scrollbar-thumb { background: #d6b888; }
+  html[data-theme="sepia"] ::-webkit-scrollbar-thumb:hover { background: #b48a52; }
+  /* Accessible focus ring across public pages */
+  :focus-visible {
+    outline: 2px solid #6366f1;
+    outline-offset: 2px;
   }
 }
 
@@ -109,10 +125,11 @@
 .chapter-markdown h6 { font-size: 1.05em; }
 .chapter-markdown em { font-style: italic; }
 .chapter-markdown strong { font-weight: 700; }
-.chapter-markdown a { color: #6366f1; text-decoration: underline; }
+.chapter-markdown a { color: #4f46e5; text-decoration: underline; }
+html[data-theme="dark"] .chapter-markdown a { color: #818cf8; }
 /* Inline footnote markers ([1]) — subtle superscript link, opens a popover. */
 .chapter-markdown .footnote-ref {
-  color: #6366f1;
+  color: #4f46e5;
   cursor: pointer;
   text-decoration: none;
   font-size: 0.8em;
@@ -120,7 +137,17 @@
   line-height: 0;
   padding: 0 0.1em;
 }
+html[data-theme="dark"] .chapter-markdown .footnote-ref { color: #818cf8; }
 .chapter-markdown .footnote-ref:hover { text-decoration: underline; }
+@keyframes search-hit-fade {
+  0%   { background-color: rgba(99, 102, 241, 0.35); }
+  75%  { background-color: rgba(99, 102, 241, 0.2); }
+  100% { background-color: transparent; }
+}
+.search-hit-flash {
+  border-radius: 0.25rem;
+  animation: search-hit-fade 3s ease-out forwards;
+}
 .chapter-markdown ul,
 .chapter-markdown ol { margin: 0 0 1rem; padding-left: 1.6em; }
 .chapter-markdown ul { list-style: disc; }
@@ -155,6 +182,15 @@
   background: rgba(127, 127, 127, 0.14);
 }
 .chapter-markdown pre code { padding: 0; background: none; }
+.chapter-markdown .table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 0 0 1rem;
+  -webkit-overflow-scrolling: touch;
+}
+.chapter-markdown .table-wrap table {
+  margin-bottom: 0;
+}
 .chapter-markdown table {
   width: 100%;
   margin: 0 0 1rem;
@@ -165,7 +201,18 @@
 .chapter-markdown td {
   border: 1px solid currentColor;
   padding: 0.4rem 0.6rem;
+}
+.chapter-markdown th:not([align]),
+.chapter-markdown td:not([align]) {
   text-align: left;
+}
+/* Tighter paragraph spacing inside tables, blockquotes, and lists so
+   --para-gap (2rem-4rem) doesn't blow out cell/list heights. */
+.chapter-markdown :is(td, th, blockquote, li) p {
+  margin: 0 0 0.5em;
+}
+.chapter-markdown :is(td, th, blockquote, li) p:last-child {
+  margin-bottom: 0;
 }
 /* Header cells are NOT bold (the browser default for <th> is): the corpus uses
    the first table row for ordinary content as often as for headings. Bold a
@@ -179,11 +226,14 @@
 /* Rendered Markdown for user-submitted comments (components/MarkdownView.jsx).
    Text color inherits from the comment body; links reuse the .chapter-markdown
    indigo accent, which stays readable on the light/sepia/dark reader themes. */
+.markdown-view { overflow-wrap: anywhere; }
 .markdown-view p { margin: 0.5em 0; }
 .markdown-view > :first-child { margin-top: 0; }
 .markdown-view > :last-child { margin-bottom: 0; }
-.markdown-view a { color: #6366f1; text-decoration: underline; }
-.markdown-view a:hover { color: #818cf8; }
+.markdown-view a { color: #4f46e5; text-decoration: underline; }
+.markdown-view a:hover { color: #6366f1; }
+html[data-theme="dark"] .markdown-view a { color: #818cf8; }
+html[data-theme="dark"] .markdown-view a:hover { color: #a5b4fc; }
 .markdown-view code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.9em;

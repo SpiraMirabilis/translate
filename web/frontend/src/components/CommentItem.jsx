@@ -1,18 +1,7 @@
 import { useState } from 'react'
 import { CornerDownRight, Edit2, Trash2, Loader2, Check, X } from 'lucide-react'
 import MarkdownView from './MarkdownView'
-
-function relTime(iso) {
-  if (!iso) return ''
-  const then = new Date(iso).getTime()
-  if (!then) return ''
-  const diff = (Date.now() - then) / 1000
-  if (diff < 60) return 'just now'
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`
-  if (diff < 604800) return `${Math.floor(diff / 86400)}d ago`
-  return new Date(iso).toLocaleDateString()
-}
+import { relativeTime } from '../lib/relativeTime'
 
 export default function CommentItem({
   comment,
@@ -24,6 +13,7 @@ export default function CommentItem({
 }) {
   const [editing, setEditing] = useState(false)
   const [editBody, setEditBody] = useState(comment.body || '')
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
 
@@ -44,12 +34,12 @@ export default function CommentItem({
     }
   }
 
-  const handleDelete = async () => {
-    if (!confirm('Delete this comment?')) return
+  const handleDeleteConfirm = async () => {
     setBusy(true)
     setActionError('')
     try {
       await onDelete(comment.id)
+      setConfirmingDelete(false)
     } catch (e) {
       setActionError(e.message || 'Failed to delete comment.')
     } finally {
@@ -77,7 +67,7 @@ export default function CommentItem({
             </span>
           )}
         </span>
-        <span className={`text-xs ${timeCls}`}>{relTime(comment.created_at)}</span>
+        <span className={`text-xs ${timeCls}`}>{relativeTime(comment.created_at)}</span>
         {comment.edited_at && !isDeleted && (
           <span className={`text-xs italic ${timeCls}`}>(edited)</span>
         )}
@@ -126,14 +116,36 @@ export default function CommentItem({
             </button>
           )}
           {isOwn && (
-            <>
-              <button onClick={() => setEditing(true)} className={`${timeCls} ${hoverNameCls} inline-flex items-center gap-1`}>
-                <Edit2 size={12} /> Edit
-              </button>
-              <button onClick={handleDelete} disabled={busy} className={`${timeCls} hover:text-rose-500 inline-flex items-center gap-1 disabled:opacity-50`}>
-                <Trash2 size={12} /> Delete
-              </button>
-            </>
+            confirmingDelete ? (
+              <span className="inline-flex items-center gap-2">
+                <span className="text-rose-500 font-medium">Delete?</span>
+                <button
+                  type="button"
+                  onClick={handleDeleteConfirm}
+                  disabled={busy}
+                  className="text-rose-500 hover:underline font-semibold disabled:opacity-50"
+                >
+                  {busy ? 'Deleting…' : 'Confirm'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingDelete(false)}
+                  disabled={busy}
+                  className={`${timeCls} ${hoverNameCls}`}
+                >
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <>
+                <button type="button" onClick={() => setEditing(true)} className={`${timeCls} ${hoverNameCls} inline-flex items-center gap-1`}>
+                  <Edit2 size={12} /> Edit
+                </button>
+                <button type="button" onClick={() => setConfirmingDelete(true)} disabled={busy} className={`${timeCls} hover:text-rose-500 inline-flex items-center gap-1 disabled:opacity-50`}>
+                  <Trash2 size={12} /> Delete
+                </button>
+              </>
+            )
           )}
         </div>
       )}

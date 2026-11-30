@@ -16,6 +16,7 @@ const PROTAGONIST = [
   { tag: 'female protagonist', label: '♀ Female MC' },
   { tag: 'male protagonist',   label: '♂ Male MC' },
 ]
+const PROTAGONIST_SET = new Set(PROTAGONIST.map(p => p.tag))
 
 // The toolbar is sticky, so its always-visible row must stay one line: only
 // the most-carried genres sit there (selected ones are promoted), the rest
@@ -44,9 +45,30 @@ export default function LibraryToolbar({ books, filters, onChange, sort, setSort
   const [q, setQ] = useState(filters.q || '')
   const debouncedQ = useDebouncedValue(q, 200)
   const inputRef = useRef(null)
+  const toolbarRef = useRef(null)
   const [more, setMore] = useState(false)
   const [tagQuery, setTagQuery] = useState('')
   const [allTags, setAllTags] = useState(false)
+
+  // Close the "More" filter drawer on Escape or outside click.
+  useEffect(() => {
+    if (!more) return
+    const onDown = (e) => {
+      if (toolbarRef.current && !toolbarRef.current.contains(e.target)) setMore(false)
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setMore(false)
+      }
+    }
+    document.addEventListener('pointerdown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [more])
 
   // NovelUpdates' genres + tags drive the chips; only the ones some book
   // carries are offered. A 404 (vocabulary not fetched yet) falls back to
@@ -63,12 +85,14 @@ export default function LibraryToolbar({ books, filters, onChange, sort, setSort
   useEffect(() => { if (debouncedQ !== (filters.q || '')) onChange({ q: debouncedQ }) }, [debouncedQ]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if ((filters.q || '') !== q) setQ(filters.q || '') }, [filters.q]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // "/" focuses the search box from anywhere on the page.
+  // "/" focuses the search box from anywhere on the page (unless a dialog or input is active).
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return
-      const tag = document.activeElement?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (document.querySelector('[role="dialog"]')) return
+      const el = document.activeElement
+      const tag = el?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return
       e.preventDefault()
       inputRef.current?.focus()
     }
@@ -86,18 +110,33 @@ export default function LibraryToolbar({ books, filters, onChange, sort, setSort
   const langs = languageChips(books)
   const topGenres = chips.genres.filter((c, i) => i < GENRE_PREVIEW || selected.has(c.tag))
   const moreGenres = chips.genres.filter(c => !topGenres.includes(c))
-  const moreCount = chips.tags.filter(c => selected.has(c.tag)).length + (filters.lang ? 1 : 0)
+  // Protagonist tags have dedicated top-level chips — don't duplicate them in "More".
+  const drawerTags = chips.tags.filter(c => !PROTAGONIST_SET.has(c.tag))
+  const visibleTopTags = new Set([
+    ...PROTAGONIST_SET,
+    ...topGenres.map(c => c.tag),
+  ])
+  // Selected tags not represented on the visible top bar (e.g. "editor's choice"
+  // or deep-linked custom/drawer tags) get dismissible active chips so the user
+  // can always see and clear what is filtering the catalog.
+  const extraSelectedTags = [...selected].filter(tag => !visibleTopTags.has(tag))
+  const moreCount = drawerTags.filter(c => selected.has(c.tag)).length + (filters.lang ? 1 : 0)
   const tq = tagQuery.trim().toLowerCase()
-  const matchingTags = tq ? chips.tags.filter(c => c.tag.includes(tq)) : chips.tags
+  const matchingTags = tq ? drawerTags.filter(c => c.tag.includes(tq)) : drawerTags
   const shownTags = tq || allTags
     ? matchingTags
     : matchingTags.filter((c, i) => i < TAG_PREVIEW || selected.has(c.tag))
 
+  const clearAll = () => {
+    setQ('')
+    onChange({ q: '', tags: [], status: '', lang: '', view: '' })
+  }
+
   return (
-    <div className="space-y-2.5">
+    <div ref={toolbarRef} className="space-y-2.5">
       <div className="flex items-center gap-2">
         <label className={`flex-1 flex items-center gap-2 px-3 h-9 rounded-lg border ${t.searchBg} ${t.searchBorder} transition-colors`}>
-          <Search size={15} className="opacity-50 shrink-0" />
+          <Search size={15} className="opacity-60 shrink-0" />
           <input
             ref={inputRef}
             type="search"
@@ -108,50 +147,72 @@ export default function LibraryToolbar({ books, filters, onChange, sort, setSort
             className={`flex-1 min-w-0 bg-transparent text-sm outline-none ${t.searchText}`}
           />
           {q ? (
-            <button type="button" onClick={() => setQ('')} aria-label="Clear search" className="opacity-50 hover:opacity-100"><X size={14} /></button>
+            <button type="button" onClick={() => setQ('')} aria-label="Clear search" className="opacity-60 hover:opacity-100"><X size={14} /></button>
           ) : (
-            <kbd className={`hidden sm:inline text-[10px] px-1.5 py-0.5 rounded border ${t.divider} opacity-50`}>/</kbd>
+            <kbd className={`hidden sm:inline text-[10px] px-1.5 py-0.5 rounded border ${t.divider} opacity-60`}>/</kbd>
           )}
         </label>
         <select
           value={sort}
           onChange={(e) => setSort(e.target.value)}
           aria-label="Sort books"
-          className={`h-9 max-w-[9rem] text-sm rounded-lg px-2 border-none focus:outline-none focus:ring-2 focus:ring-indigo-400 ${t.toggleBg} ${t.toggleInactive}`}
+          className={`h-9 max-w-[10rem] text-sm rounded-lg px-2.5 border focus:outline-none focus:ring-2 focus:ring-indigo-400 ${t.selectBg || `${t.toggleBg} ${t.title}`}`}
         >
           {sortOptions.map(opt => <option key={opt.id} value={opt.id}>{opt.label}</option>)}
         </select>
       </div>
 
-      <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto sm:flex-wrap sm:overflow-visible -mx-4 px-4 sm:mx-0 sm:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <div className={`inline-flex shrink-0 rounded-full p-0.5 ${t.toggleBg}`} role="group" aria-label="Status">
-          {STATUS_OPTIONS.map(s => (
-            <button key={s.id} type="button" onClick={() => onChange({ status: s.id })}
-              className={`px-2.5 py-0.5 rounded-full text-xs font-medium transition-colors ${filters.status === s.id ? t.toggleActive : t.toggleInactive}`}>
-              {s.label}
-            </button>
+      <div className="relative">
+        <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto sm:flex-wrap sm:overflow-visible -mx-4 px-4 pr-8 sm:mx-0 sm:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className={`inline-flex shrink-0 rounded-full p-0.5 ${t.toggleBg}`} role="group" aria-label="Status">
+            {STATUS_OPTIONS.map(s => (
+              <button key={s.id} type="button" onClick={() => onChange({ status: s.id })} aria-pressed={filters.status === s.id}
+                className={`px-2.5 py-0.5 rounded-full text-xs font-medium transition-colors ${filters.status === s.id ? t.toggleActive : t.toggleInactive}`}>
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <span className={`w-px h-5 mx-0.5 shrink-0 ${t.toggleBg}`} />
+          {PROTAGONIST.map(p => (
+            <Chip key={p.tag} t={t} active={selected.has(p.tag)} onClick={() => toggleTag(p.tag)}>{p.label}</Chip>
           ))}
-        </div>
-        <span className={`w-px h-5 mx-0.5 shrink-0 ${t.toggleBg}`} />
-        {PROTAGONIST.map(p => (
-          <Chip key={p.tag} t={t} active={selected.has(p.tag)} onClick={() => toggleTag(p.tag)}>{p.label}</Chip>
-        ))}
-        <span className={`w-px h-5 mx-0.5 shrink-0 ${t.toggleBg}`} />
-        {topGenres.map(c => (
-          <Chip key={c.tag} t={t} count={c.count} active={selected.has(c.tag)} onClick={() => toggleTag(c.tag)}>{c.tag}</Chip>
-        ))}
-        <button type="button" onClick={() => setMore(m => !m)} aria-expanded={more}
-          className={`inline-flex shrink-0 items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors whitespace-nowrap ${moreCount ? t.chipActive : t.chip}`}>
-          <SlidersHorizontal size={12} /> More{moreCount ? ` · ${moreCount}` : ''}
-          <ChevronDown size={12} className={`transition-transform ${more ? 'rotate-180' : ''}`} />
-        </button>
-        {active && (
-          <button type="button" onClick={() => onChange({ q: '', tags: [], status: '', lang: '' })}
-            className={`ml-auto shrink-0 inline-flex items-center gap-1 text-xs whitespace-nowrap ${t.toggleInactive}`}>
-            <X size={12} /> Clear all{resultCount != null && <span className="opacity-70">· {resultCount} book{resultCount === 1 ? '' : 's'}</span>}
+          <span className={`w-px h-5 mx-0.5 shrink-0 ${t.toggleBg}`} />
+          {topGenres.map(c => (
+            <Chip key={c.tag} t={t} count={c.count} active={selected.has(c.tag)} onClick={() => toggleTag(c.tag)}>{c.tag}</Chip>
+          ))}
+          {extraSelectedTags.map(tag => (
+            <Chip key={`sel:${tag}`} t={t} active onClick={() => toggleTag(tag)}>
+              {tag} <X size={11} />
+            </Chip>
+          ))}
+          <button type="button" onClick={() => setMore(m => !m)} aria-expanded={more}
+            className={`inline-flex shrink-0 items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors whitespace-nowrap ${moreCount ? t.chipActive : t.chip}`}>
+            <SlidersHorizontal size={12} /> More{moreCount ? ` · ${moreCount}` : ''}
+            <ChevronDown size={12} className={`transition-transform ${more ? 'rotate-180' : ''}`} />
           </button>
-        )}
+          {active && (
+            <button type="button" onClick={clearAll}
+              className={`hidden sm:inline-flex ml-auto shrink-0 items-center gap-1 text-xs font-medium whitespace-nowrap ${t.toggleInactive}`}>
+              <X size={12} /> Clear all{resultCount != null && <span className="opacity-80">· {resultCount} book{resultCount === 1 ? '' : 's'}</span>}
+            </button>
+          )}
+        </div>
+        {/* Right-edge scroll cue on narrow phones */}
+        <div aria-hidden="true" className={`pointer-events-none sm:hidden absolute inset-y-0 -right-4 w-8 bg-gradient-to-l ${t.shelfFade} to-transparent`} />
       </div>
+
+      {/* Always-visible active-filter summary bar on mobile so Clear All never scrolls out of sight */}
+      {active && (
+        <div className="flex sm:hidden items-center justify-between text-xs pt-0.5">
+          <span className={t.shelfMeta}>
+            {resultCount != null ? `${resultCount} book${resultCount === 1 ? '' : 's'} shown` : 'Filters active'}
+          </span>
+          <button type="button" onClick={clearAll}
+            className={`inline-flex items-center gap-1 font-medium ${t.link}`}>
+            <X size={12} /> Clear all
+          </button>
+        </div>
+      )}
 
       {more && (
         <div className={`grid gap-2 pt-2 border-t ${t.divider} max-h-[40vh] overflow-y-auto overscroll-contain`}>
@@ -165,18 +226,18 @@ export default function LibraryToolbar({ books, filters, onChange, sort, setSort
               </div>
             </div>
           )}
-          {chips.tags.length > 0 && (
+          {drawerTags.length > 0 && (
             <div className="flex items-baseline gap-2">
               <span className={`text-[11px] uppercase tracking-wide w-16 shrink-0 ${t.chipCount}`}>Tags</span>
               <div className="flex-1 min-w-0 space-y-2">
-                {chips.tags.length > TAG_PREVIEW && (
+                {drawerTags.length > TAG_PREVIEW && (
                   <label className={`flex items-center gap-1.5 px-2 h-7 max-w-xs rounded-md border ${t.searchBg} ${t.searchBorder}`}>
                     <Search size={12} className="opacity-50 shrink-0" />
                     <input
                       type="search"
                       value={tagQuery}
                       onChange={(e) => setTagQuery(e.target.value)}
-                      placeholder={`Find a tag (${chips.tags.length})…`}
+                      placeholder={`Find a tag (${drawerTags.length})…`}
                       aria-label="Find a tag"
                       className={`flex-1 min-w-0 bg-transparent text-xs outline-none ${t.searchText}`}
                     />

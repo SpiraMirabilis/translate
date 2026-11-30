@@ -51,22 +51,34 @@ function hashString(str) {
   return hash
 }
 
+const LIGHT_COLORS = {
+  characters:    'bg-indigo-100 text-indigo-800',
+  places:        'bg-emerald-100 text-emerald-800',
+  organizations: 'bg-amber-100 text-amber-900',
+  abilities:     'bg-rose-100 text-rose-800',
+  titles:        'bg-stone-200 text-stone-800',
+  equipment:     'bg-stone-200 text-stone-800',
+  creatures:     'bg-indigo-100 text-indigo-800',
+}
+
 /**
  * Returns badge styling for a category.
- * - For default categories: { className: 'badge badge-indigo' }
+ * - For default categories: { className: 'badge badge-indigo' } (dark) or soft tinted classes (light/sepia)
  * - For dynamic categories: { className: 'badge', style: { backgroundColor, color } }
  */
-export function getCatBadge(category) {
+export function getCatBadge(category, theme = 'dark') {
+  const isLight = theme === 'light' || theme === 'sepia'
   if (DEFAULT_COLORS[category]) {
-    return { className: `badge ${DEFAULT_COLORS[category]}` }
+    return {
+      className: isLight ? `badge ${LIGHT_COLORS[category]}` : `badge ${DEFAULT_COLORS[category]}`,
+    }
   }
   const hue = DYNAMIC_HUES[hashString(category) % DYNAMIC_HUES.length]
   return {
     className: 'badge',
-    style: {
-      backgroundColor: `hsl(${hue} 50% 20%)`,
-      color: `hsl(${hue} 60% 70%)`,
-    },
+    style: isLight
+      ? { backgroundColor: `hsl(${hue} 55% 88%)`, color: `hsl(${hue} 55% 24%)` }
+      : { backgroundColor: `hsl(${hue} 50% 20%)`, color: `hsl(${hue} 60% 70%)` },
   }
 }
 

@@ -1,7 +1,8 @@
-import { useState, useMemo } from 'react'
+import { useEffect, useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { X, Loader2, Sparkles, History } from 'lucide-react'
 import { getCatBadge } from '../utils/categories'
+import { getPublicTheme } from './library/theme'
 
 const GENDER_LABEL = { male: 'male', female: 'female', unknown: 'unknown' }
 
@@ -18,6 +19,9 @@ const GENDER_LABEL = { male: 'male', female: 'female', unknown: 'unknown' }
 export default function ReaderTerms({ open, onClose, bookId, chapterNumber, theme,
                                       api, scope, canEdit = false, onEditEntity }) {
   const [filter, setFilter] = useState('')
+  // Reset filter when navigating between chapters/books so a short chapter
+  // never appears blank under a stale filter from the previous chapter.
+  useEffect(() => { setFilter('') }, [bookId, chapterNumber])
   // Keyed by chapter too: the panel stays mounted across chapters, and a
   // reveal must not carry over to another chapter's rewrite of the same term.
   const [revealed, setRevealed] = useState(() => new Set())
@@ -30,15 +34,17 @@ export default function ReaderTerms({ open, onClose, bookId, chapterNumber, them
     return next
   })
 
+  const t = getPublicTheme(theme)
   const isDark = theme === 'dark'
-  const panelBg = isDark ? 'bg-slate-800' : 'bg-white'
-  const borderColor = isDark ? 'border-slate-700' : 'border-stone-200'
-  const textPrimary = isDark ? 'text-slate-100' : 'text-gray-900'
-  const textSecondary = isDark ? 'text-slate-400' : 'text-gray-500'
-  const textMuted = isDark ? 'text-slate-500' : 'text-gray-400'
-  const hoverBg = isDark ? 'hover:bg-slate-700/60' : 'hover:bg-stone-100'
-  const inputBg = isDark ? 'bg-slate-900 border-slate-600 text-slate-100 placeholder-slate-500'
-    : 'bg-white border-stone-300 text-gray-900 placeholder-gray-400'
+  const panelBg = t.panelBg
+  const borderColor = t.panelBorder
+  const textPrimary = t.title
+  const textSecondary = t.subtleText
+  const textMuted = t.subtleText
+  const hoverBg = t.hoverBg
+  const inputBg = `${t.inputBg} ${t.inputBorder} ${t.inputText}`
+  const newAccent = isDark ? 'text-indigo-300' : 'text-indigo-600'
+  const updateAccent = isDark ? 'text-amber-400' : 'text-amber-700'
 
   const termsQuery = useQuery({
     queryKey: [scope, 'chapter-terms', bookId, chapterNumber],
@@ -98,8 +104,8 @@ export default function ReaderTerms({ open, onClose, bookId, chapterNumber, them
           </button>
         </div>
 
-        {/* Filter — only worth the space once the list is long enough to scan */}
-        {terms.length > 12 && (
+        {/* Filter — shown when the list is long or a filter is already active */}
+        {(terms.length > 12 || filter) && (
           <div className={`px-3 py-2 border-b ${borderColor}`}>
             <input
               type="text"
@@ -133,7 +139,7 @@ export default function ReaderTerms({ open, onClose, bookId, chapterNumber, them
             <div key={group.category}>
               <div className={`sticky top-0 px-4 py-1.5 ${panelBg} border-b ${borderColor}`}>
                 {(() => {
-                  const badge = getCatBadge(group.category)
+                  const badge = getCatBadge(group.category, theme)
                   return (
                     <span className={badge.className} style={badge.style}>
                       {group.category.replace(/_/g, ' ')}
@@ -159,7 +165,7 @@ export default function ReaderTerms({ open, onClose, bookId, chapterNumber, them
                         </span>
                       )}
                       {term.first_seen && (
-                        <span className="inline-flex items-center gap-0.5 text-[11px] text-indigo-400"
+                        <span className={`inline-flex items-center gap-0.5 text-[11px] ${newAccent}`}
                               title="First appears in this chapter">
                           <Sparkles size={11} /> new
                         </span>
@@ -172,14 +178,14 @@ export default function ReaderTerms({ open, onClose, bookId, chapterNumber, them
                             type="button"
                             onClick={e => { e.stopPropagation(); toggleReveal(term.id) }}
                             aria-expanded={!!isRevealed}
-                            className="inline-flex items-center gap-0.5 text-[11px] text-amber-500 hover:underline"
+                            className={`inline-flex items-center gap-0.5 text-[11px] ${updateAccent} hover:underline`}
                             title={isRevealed ? 'Hide the updated note'
                               : 'This term’s note changes in this chapter — show the note as it reads after it (may spoil)'}
                           >
                             <History size={11} /> note updated{isRevealed ? '' : ' · show'}
                           </button>
                         ) : (
-                          <span className="inline-flex items-center gap-0.5 text-[11px] text-amber-500"
+                          <span className={`inline-flex items-center gap-0.5 text-[11px] ${updateAccent}`}
                                 title="This term's note changed in this chapter">
                             <History size={11} /> note updated
                           </span>

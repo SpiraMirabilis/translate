@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { ArrowLeft, BookOpen, Github, Mail, Sun, Moon, Sunset } from 'lucide-react'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useSite } from '../App'
-import { LIBRARY_THEME } from '../components/library/theme'
+import { getPublicTheme } from '../components/library/theme'
 import { libraryHome } from '../lib/libraryHome'
 
 const REPO_URL = 'https://github.com/SpiraMirabilis/translate'
@@ -17,7 +17,7 @@ const THEME_TOGGLE = [
 export default function About() {
   const { prefs, setPrefs, theme } = useReaderPrefs()
   const { site_name, public_site_name, nu_forum_username } = useSite()
-  const t = LIBRARY_THEME[prefs.theme] || LIBRARY_THEME.light
+  const t = getPublicTheme(prefs.theme)
 
   useEffect(() => {
     document.title = `About Us — ${public_site_name}`
@@ -25,18 +25,24 @@ export default function About() {
   }, [public_site_name, site_name])
 
   const h2 = `text-lg font-semibold ${t.title} mt-8 mb-2`
-  const p = `${t.subtitle} leading-relaxed`
+  const p = `${t.bodyText} leading-relaxed`
 
   return (
     <div className={`min-h-screen ${theme.bg} ${theme.text} transition-colors duration-300`}>
+      <a
+        href="#about-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded-md focus:bg-indigo-600 focus:text-white focus:text-sm"
+      >
+        Skip to main content
+      </a>
       <header className={`${t.headerBg} border-b ${t.headerBorder} shadow-sm transition-colors duration-300`}>
         <div className="max-w-3xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
-          <Link to={libraryHome()} className={`inline-flex items-center gap-2 text-sm ${t.subtitle} hover:text-indigo-500 transition-colors`}>
+          <Link to={libraryHome()} className={`inline-flex items-center gap-2 text-sm font-medium ${t.link} transition-colors`}>
             <ArrowLeft size={16} /> Library
           </Link>
-          <div className={`flex items-center gap-0.5 ${t.toggleBg} rounded-lg p-1 transition-colors duration-300`}>
+          <div className={`flex items-center gap-0.5 ${t.toggleBg} rounded-lg p-1 transition-colors duration-300`} role="group" aria-label="Color theme">
             {THEME_TOGGLE.map(({ id, icon: Icon, label }) => (
-              <button key={id} onClick={() => setPrefs(prev => ({ ...prev, theme: id }))} title={label}
+              <button key={id} type="button" onClick={() => setPrefs(prev => ({ ...prev, theme: id }))} title={label} aria-label={`${label} theme`} aria-pressed={prefs.theme === id}
                 className={`p-2 rounded-md transition-all duration-200 ${prefs.theme === id ? t.toggleActive : t.toggleInactive}`}>
                 <Icon size={16} />
               </button>
@@ -45,7 +51,7 @@ export default function About() {
         </div>
       </header>
 
-      <main className="max-w-3xl mx-auto px-4 sm:px-6 py-10">
+      <main id="about-main" className="max-w-3xl mx-auto px-4 sm:px-6 py-10">
         <div className="flex items-center gap-3">
           <BookOpen size={28} className="text-indigo-500 shrink-0" />
           <h1 className={`text-2xl sm:text-3xl font-bold ${t.title} tracking-tight`}>About Us</h1>

@@ -1,17 +1,19 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link, useNavigate } from 'react-router-dom'
-import { BookOpen, Loader2, ArrowLeft, Download, ChevronRight, Sun, Moon, Sunset, User, BookText, Rss, MessageCircle, X, Flag } from 'lucide-react'
+import { BookOpen, Loader2, ArrowLeft, Download, ChevronRight, Sun, Moon, Sunset, User, BookText, Rss, MessageCircle, X, Flag, ArrowUpDown, Search } from 'lucide-react'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useErrorReportsEnabled } from '../hooks/useErrorReportsEnabled'
 import { useLocalStorage } from '../hooks/useLocalStorage'
 import { useBookFeedLink } from '../hooks/useBookFeedLink'
 import { useUrlModal } from '../hooks/useUrlState'
 import { useSite } from '../App'
-import { bustUrl } from '../services/cacheBust'
 import { publicApi } from '../services/api'
 import ReaderComments from '../components/ReaderComments'
 import ReportErrorModal from '../components/ReportErrorModal'
+import ErrorState from '../components/ErrorState'
+import BookCover from '../components/library/BookCover'
+import { getPublicTheme, statusChipClass } from '../components/library/theme'
 import { loadIdentity } from '../components/CommentForm'
 import TagChips from '../components/TagChips'
 import ProtagonistBadge from '../components/ProtagonistBadge'
@@ -28,66 +30,6 @@ const THEME_TOGGLE = [
   { id: 'dark',  icon: Moon,   label: 'Dark'  },
 ]
 
-const T = {
-  light: {
-    headerBg: 'bg-white', headerBorder: 'border-stone-200',
-    subtitle: 'text-gray-500', cardBg: 'bg-stone-200',
-    placeholderFrom: 'from-indigo-100', placeholderTo: 'to-indigo-50',
-    placeholderIcon: 'text-indigo-300',
-    title: 'text-gray-900', author: 'text-gray-500', meta: 'text-gray-400',
-    toggleBg: 'bg-stone-100', toggleActive: 'bg-white text-indigo-600 shadow-sm',
-    toggleInactive: 'text-gray-400 hover:text-gray-600',
-    btnPrimary: 'bg-indigo-600 hover:bg-indigo-700 text-white',
-    btnSecondary: 'bg-stone-200 hover:bg-stone-300 text-gray-700',
-    divider: 'border-stone-200',
-    chapterRow: 'hover:bg-stone-100',
-    chapterNum: 'text-gray-400',
-    chapterTitle: 'text-gray-700',
-    progressHighlight: 'bg-indigo-50 border-l-2 border-indigo-400',
-    description: 'text-gray-700',
-    sectionTitle: 'text-gray-900',
-    link: 'text-indigo-600 hover:text-indigo-700',
-  },
-  sepia: {
-    headerBg: 'bg-amber-100/80', headerBorder: 'border-amber-200',
-    subtitle: 'text-amber-800/60', cardBg: 'bg-amber-200/50',
-    placeholderFrom: 'from-amber-200/60', placeholderTo: 'to-amber-100/60',
-    placeholderIcon: 'text-amber-400',
-    title: 'text-amber-950', author: 'text-amber-800/60', meta: 'text-amber-700/50',
-    toggleBg: 'bg-amber-200/50', toggleActive: 'bg-amber-50 text-amber-900 shadow-sm',
-    toggleInactive: 'text-amber-700/50 hover:text-amber-900',
-    btnPrimary: 'bg-indigo-600 hover:bg-indigo-700 text-white',
-    btnSecondary: 'bg-amber-200/60 hover:bg-amber-200 text-amber-900',
-    divider: 'border-amber-200',
-    chapterRow: 'hover:bg-amber-100/50',
-    chapterNum: 'text-amber-700/50',
-    chapterTitle: 'text-amber-900',
-    progressHighlight: 'bg-amber-100 border-l-2 border-indigo-400',
-    description: 'text-amber-900',
-    sectionTitle: 'text-amber-950',
-    link: 'text-indigo-700 hover:text-indigo-800',
-  },
-  dark: {
-    headerBg: 'bg-slate-800/80', headerBorder: 'border-slate-700',
-    subtitle: 'text-slate-400', cardBg: 'bg-slate-800',
-    placeholderFrom: 'from-slate-800', placeholderTo: 'to-slate-700',
-    placeholderIcon: 'text-slate-500',
-    title: 'text-slate-100', author: 'text-slate-400', meta: 'text-slate-500',
-    toggleBg: 'bg-slate-800', toggleActive: 'bg-slate-700 text-slate-100 shadow-sm',
-    toggleInactive: 'text-slate-500 hover:text-slate-300',
-    btnPrimary: 'bg-indigo-600 hover:bg-indigo-500 text-white',
-    btnSecondary: 'bg-slate-700 hover:bg-slate-600 text-slate-200',
-    divider: 'border-slate-700',
-    chapterRow: 'hover:bg-slate-800/50',
-    chapterNum: 'text-slate-500',
-    chapterTitle: 'text-slate-300',
-    progressHighlight: 'bg-slate-800 border-l-2 border-indigo-400',
-    description: 'text-slate-300',
-    sectionTitle: 'text-slate-100',
-    link: 'text-indigo-400 hover:text-indigo-300',
-  },
-}
-
 const INITIAL_CHAPTERS = 50
 
 export default function BookDetail() {
@@ -95,10 +37,12 @@ export default function BookDetail() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [showAll, setShowAll] = useState(false)
+  const [chapterDesc, setChapterDesc] = useState(false)
+  const [chapterQuery, setChapterQuery] = useState('')
   const { prefs, setPrefs, theme } = useReaderPrefs()
   const [progress] = useLocalStorage('reader-progress', {})
   const { site_name, public_site_name, azw3_available } = useSite()
-  const t = T[prefs.theme] || T.light
+  const t = getPublicTheme(prefs.theme)
 
   const commentsModal = useUrlModal('comments')
   const commentsOpen = commentsModal.isOpen
@@ -125,9 +69,21 @@ export default function BookDetail() {
     queryFn: () => publicApi.listChapters(bookId),
   })
   const book = bookQuery.data ?? null
-  const chapters = chaptersQuery.data?.chapters || []
+  const chapters = useMemo(() => chaptersQuery.data?.chapters || [], [chaptersQuery.data])
   const loading = bookQuery.isPending || chaptersQuery.isPending
-  const error = bookQuery.isError || chaptersQuery.isError
+  const loadError = bookQuery.error || chaptersQuery.error
+  const isNotFound = !loading && (loadError?.status === 404 || (!loadError && !book))
+
+  // Which ebook format is currently downloading ('epub' | 'azw3' | null).
+  const [downloading, setDownloading] = useState(null)
+  const [kindleToast, setKindleToast] = useState(null)
+
+  useEffect(() => {
+    setShowAll(false)
+    setChapterDesc(false)
+    setChapterQuery('')
+    setKindleToast(null)
+  }, [bookId])
 
   useEffect(() => {
     if (book) document.title = `${book.title} — ${public_site_name}`
@@ -139,18 +95,9 @@ export default function BookDetail() {
 
   const cycleTheme = (id) => setPrefs(p => ({ ...p, theme: id }))
 
-  // Which ebook format is currently downloading ('epub' | 'azw3' | null).
-  // AZW3 can take a while to convert on the first hit, so the button shows a spinner.
-  const [downloading, setDownloading] = useState(null)
-  // Notice shown when a Kindle (AZW3) file must be generated on demand.
-  // { type: 'info' | 'error', msg } or null.
-  const [kindleToast, setKindleToast] = useState(null)
-
   const handleEbookDownload = async (format) => {
     setDownloading(format)
     try {
-      // For Kindle files, check first whether the artifact is already in the CDN.
-      // If not, it's built on demand (can take a few minutes) — warn the reader.
       if (format === 'azw3') {
         try {
           const status = await publicApi.getAzw3Status(bookId)
@@ -174,22 +121,24 @@ export default function BookDetail() {
       const disposition = res.headers.get('content-disposition') || ''
       const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i)
       const asciiMatch = disposition.match(/filename="([^"]+)"/i)
-      const parsedName = utf8Match ? decodeURIComponent(utf8Match[1]) : asciiMatch?.[1]
+      let parsedName = asciiMatch?.[1]
+      if (utf8Match) {
+        try { parsedName = decodeURIComponent(utf8Match[1]) } catch { /* keep fallback */ }
+      }
       a.download = parsedName || `${book?.title || 'book'}.${format}`
       document.body.appendChild(a)
       a.click()
       a.remove()
-      URL.revokeObjectURL(url)
-      // The file is here — clear any "preparing" notice.
-      if (format === 'azw3') setKindleToast(null)
+      // Defer revoke so Safari/Firefox finish starting the blob download first.
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setKindleToast(null)
     } catch {
-      // Surface Kindle failures (it may have been a long wait); EPUB stays silent.
-      if (format === 'azw3') {
-        setKindleToast({
-          type: 'error',
-          msg: 'Sorry — preparing the Kindle file didn\'t work. Please try again in a few minutes.',
-        })
-      }
+      setKindleToast({
+        type: 'error',
+        msg: format === 'azw3'
+          ? "Sorry — preparing the Kindle file didn't work. Please try again in a few minutes."
+          : 'Sorry — the EPUB download failed. Please try again in a moment.',
+      })
     } finally {
       setDownloading(null)
     }
@@ -199,7 +148,16 @@ export default function BookDetail() {
   // { chapter, scrollRatio } — handle both shapes.
   const storedProgress = progress?.[bookId]
   const currentChapter = typeof storedProgress === 'number' ? storedProgress : storedProgress?.chapter
-  const hasProgress = currentChapter && currentChapter > 1
+  const storedScrollRatio = (storedProgress && typeof storedProgress === 'object' && storedProgress.scrollRatio > 0)
+    ? storedProgress.scrollRatio : 0
+  const currentIdx = currentChapter != null ? chapters.findIndex(ch => ch.chapter === currentChapter) : -1
+  const hasProgress = currentChapter != null
+    && currentChapter > BOOK_DISCUSSION_CH
+    && currentIdx >= 0
+    && (currentChapter > 1 || storedScrollRatio > 0.05)
+  const readPct = hasProgress && chapters.length > 0
+    ? Math.min(100, Math.round(((currentIdx + 1) / chapters.length) * 100))
+    : 0
   // First real chapter to open when there's no saved progress. Skips the
   // book-discussion sentinel and doesn't assume chapters start at 1.
   const firstChapter = chapters.find(ch => ch.chapter > BOOK_DISCUSSION_CH)?.chapter ?? 1
@@ -209,17 +167,58 @@ export default function BookDetail() {
     null,
   )
 
-  const displayedChapters = showAll ? chapters : chapters.slice(0, INITIAL_CHAPTERS)
+  const orderedChapters = useMemo(() => {
+    const base = chapterDesc ? [...chapters].reverse() : chapters
+    const q = chapterQuery.trim().toLowerCase()
+    if (!q) return base
+    return base.filter(ch =>
+      String(ch.chapter).includes(q) || (ch.title || '').toLowerCase().includes(q)
+    )
+  }, [chapters, chapterDesc, chapterQuery])
+
+  const displayedChapters = (showAll || chapterQuery.trim())
+    ? orderedChapters
+    : orderedChapters.slice(0, INITIAL_CHAPTERS)
+
+  const jumpToCurrentChapter = () => {
+    setShowAll(true)
+    setChapterQuery('')
+    requestAnimationFrame(() => {
+      document.getElementById(`chapter-row-${currentChapter}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
+  }
 
   if (loading) {
     return (
-      <div className={`min-h-screen ${theme.bg} ${theme.text} flex items-center justify-center`}>
-        <Loader2 size={32} className="animate-spin text-indigo-400" />
+      <div className={`min-h-screen ${theme.bg} ${theme.text} transition-colors duration-300`}>
+        <header className={`${t.headerBg} border-b ${t.headerBorder}`}>
+          <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
+            <Link to={libraryHome()} className={`flex items-center gap-1.5 text-sm ${t.link}`}>
+              <ArrowLeft size={16} /> Library
+            </Link>
+            <span className={`text-lg font-bold ${t.title} hidden sm:inline`}>{public_site_name}</span>
+            <div className="w-24" />
+          </div>
+        </header>
+        <main className="max-w-4xl mx-auto px-6 py-8 animate-pulse">
+          <div className="flex flex-col sm:flex-row gap-6 sm:gap-8">
+            <div className={`w-48 sm:w-56 aspect-[2/3] rounded-lg mx-auto sm:mx-0 ${t.skeleton}`} />
+            <div className="flex-1 space-y-3 py-2">
+              <div className={`h-8 w-3/4 rounded ${t.skeleton} mx-auto sm:mx-0`} />
+              <div className={`h-5 w-1/3 rounded ${t.skeleton} mx-auto sm:mx-0`} />
+              <div className={`h-4 w-1/2 rounded ${t.skeleton} mx-auto sm:mx-0`} />
+              <div className="flex gap-2 pt-4 justify-center sm:justify-start">
+                <div className={`h-10 w-36 rounded-lg ${t.skeleton}`} />
+                <div className={`h-10 w-24 rounded-lg ${t.skeleton}`} />
+              </div>
+            </div>
+          </div>
+        </main>
       </div>
     )
   }
 
-  if (error || !book) {
+  if (isNotFound) {
     return (
       <div className={`min-h-screen ${theme.bg} ${theme.text} flex flex-col items-center justify-center gap-4`}>
         <BookText size={48} className="opacity-30" />
@@ -229,12 +228,37 @@ export default function BookDetail() {
     )
   }
 
+  if (loadError) {
+    return (
+      <div className={`min-h-screen ${theme.bg} ${theme.text}`}>
+        <ErrorState
+          size="page"
+          className={theme.text}
+          message="Couldn't load this book"
+          detail={loadError.message || 'The connection may have dropped. Try again.'}
+          onRetry={() => { bookQuery.refetch(); chaptersQuery.refetch() }}
+          buttonClassName={t.btnSecondary}
+        />
+        <div className="text-center -mt-24">
+          <Link to={libraryHome()} className={`${t.link} text-sm`}>Back to Library</Link>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className={`min-h-screen ${theme.bg} ${theme.text} transition-colors duration-300`}>
+      <a
+        href="#book-detail-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded-md focus:bg-indigo-600 focus:text-white focus:text-sm"
+      >
+        Skip to main content
+      </a>
+
       {/* Header */}
       <header className={`${t.headerBg} border-b ${t.headerBorder} shadow-sm transition-colors duration-300`}>
-        <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
-          <Link to={libraryHome()} className={`flex items-center gap-1.5 text-sm ${t.link} transition-colors`}>
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
+          <Link to={libraryHome()} className={`flex items-center gap-1.5 text-sm font-medium ${t.link} transition-colors`}>
             <ArrowLeft size={16} />
             Library
           </Link>
@@ -242,12 +266,15 @@ export default function BookDetail() {
             <BookOpen size={22} className="text-indigo-500" />
             <span className={`text-lg font-bold ${t.title} tracking-tight hidden sm:inline`}>{public_site_name}</span>
           </Link>
-          <div className={`flex items-center gap-0.5 ${t.toggleBg} rounded-lg p-1 transition-colors duration-300`}>
+          <div className={`flex items-center gap-0.5 ${t.toggleBg} rounded-lg p-1 transition-colors duration-300`} role="group" aria-label="Color theme">
             {THEME_TOGGLE.map(({ id, icon: Icon, label }) => (
               <button
                 key={id}
+                type="button"
                 onClick={() => cycleTheme(id)}
                 title={label}
+                aria-label={`${label} theme`}
+                aria-pressed={prefs.theme === id}
                 className={`p-1.5 rounded-md transition-all duration-200 ${prefs.theme === id ? t.toggleActive : t.toggleInactive}`}
               >
                 <Icon size={14} />
@@ -258,28 +285,16 @@ export default function BookDetail() {
       </header>
 
       {/* Content */}
-      <main className="max-w-4xl mx-auto px-6 py-8">
+      <main id="book-detail-main" className="max-w-4xl mx-auto px-4 sm:px-6 py-8">
         {/* Book info section */}
         <div className="flex flex-col sm:flex-row gap-6 sm:gap-8">
           {/* Cover */}
-          <div className="w-48 sm:w-56 flex-shrink-0 mx-auto sm:mx-0">
-            <div className={`aspect-[2/3] rounded-lg overflow-hidden ${t.cardBg} shadow-lg`}>
-              {book.cover_image ? (
-                <img
-                  src={bustUrl(book.cover_medium_url || `/api/public/books/${bookId}/cover/medium`)}
-                  alt={book.title}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className={`w-full h-full flex flex-col items-center justify-center bg-gradient-to-br ${t.placeholderFrom} ${t.placeholderTo} p-4`}>
-                  <BookOpen size={48} className={`${t.placeholderIcon} mb-3`} />
-                </div>
-              )}
-            </div>
+          <div className="w-44 sm:w-56 flex-shrink-0 mx-auto sm:mx-0">
+            <BookCover book={book} t={t} themeName={prefs.theme} className="shadow-lg" imgClassName="" />
           </div>
 
           {/* Metadata */}
-          <div className="flex flex-col justify-center text-center sm:text-left min-w-0">
+          <div className="flex flex-col justify-center text-center sm:text-left min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap justify-center sm:justify-start">
               <h1 className={`text-2xl sm:text-3xl font-bold ${t.title} leading-tight`}>{book.title}</h1>
               <ProtagonistBadge tags={book.tags} size="md" theme={prefs.theme} />
@@ -297,29 +312,23 @@ export default function BookDetail() {
                 {book.author}
               </p>
             )}
-            <p className={`mt-1 text-sm ${t.meta} flex items-center gap-1.5 flex-wrap justify-center sm:justify-start`}>
+            <p className={`mt-1.5 text-sm ${t.meta} flex items-center gap-1.5 flex-wrap justify-center sm:justify-start tabular-nums`}>
               <span>
                 {chapters.length} chapter{chapters.length !== 1 ? 's' : ''}
                 {book.total_source_chapters > 0 && (
-                  <> / {book.total_source_chapters} ({Math.round((chapters.length / book.total_source_chapters) * 100)}%)</>
+                  <> / {book.total_source_chapters} ({Math.min(100, Math.round((chapters.length / book.total_source_chapters) * 100))}%)</>
                 )}
               </span>
               {book.source_language && <span>&middot; Source: {book.source_language}</span>}
               {book.status && book.status !== 'ongoing' && (
-                <span className={`px-1.5 py-0 rounded text-[10px] font-medium ${
-                  book.status === 'completed' ? 'bg-emerald-500/20 text-emerald-400' :
-                  book.status === 'hiatus' ? 'bg-amber-500/20 text-amber-400' :
-                  book.status === 'dropped' ? 'bg-rose-500/20 text-rose-400' :
-                  book.status === 'ongoing-trial' ? 'bg-cyan-500/20 text-cyan-400' :
-                  'bg-slate-500/20 text-slate-400'
-                }`}>{book.status}</span>
+                <span className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${statusChipClass(book.status, prefs.theme)}`}>{book.status}</span>
               )}
             </p>
             {latestChapter && (
               <Link
                 to={`/library/read/${bookId}/${latestChapter.chapter}`}
                 title={`Chapter ${latestChapter.chapter}${latestChapter.title ? `: ${latestChapter.title}` : ''}`}
-                className={`mt-1 text-sm ${t.link} flex min-w-0 max-w-full gap-1 justify-center sm:justify-start transition-colors`}
+                className={`mt-1.5 text-sm ${t.link} flex min-w-0 max-w-full gap-1 justify-center sm:justify-start transition-colors`}
               >
                 <span className="shrink-0">Latest: Ch. {latestChapter.chapter}</span>
                 {latestChapter.title && (
@@ -328,7 +337,7 @@ export default function BookDetail() {
               </Link>
             )}
             {book.tags && book.tags.length > 0 && (
-              <div className="mt-2 flex justify-center sm:justify-start">
+              <div className="mt-2.5 flex justify-center sm:justify-start">
                 <TagChips
                   tags={book.tags}
                   size="md"
@@ -338,74 +347,93 @@ export default function BookDetail() {
               </div>
             )}
 
-            {/* Action buttons */}
-            <div className="flex items-center gap-3 mt-5 justify-center sm:justify-start flex-wrap">
+            {/* Slim reading-progress bar when reader has progress */}
+            {hasProgress && (
+              <div className="mt-4 max-w-sm mx-auto sm:mx-0 w-full">
+                <div className={`flex items-center justify-between text-xs ${t.meta} mb-1 tabular-nums`}>
+                  <span>Reading progress</span>
+                  <span>Ch. {currentChapter} of {chapters.length} ({readPct}%)</span>
+                </div>
+                <div className={`h-1.5 rounded-full ${t.progressTrack} overflow-hidden`}>
+                  <div className={`h-full ${t.progressFill} transition-all`} style={{ width: `${readPct}%` }} />
+                </div>
+              </div>
+            )}
+
+            {/* Action buttons: full-width primary Read CTA on mobile + clean secondary row */}
+            <div className="mt-5 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5">
               {chapters.length > 0 ? (
                 <Link
                   to={`/library/read/${bookId}/${hasProgress ? currentChapter : firstChapter}`}
-                  className={`${t.btnPrimary} px-5 py-2.5 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-2`}
+                  className={`${t.btnPrimary} w-full sm:w-auto justify-center px-5 py-2.5 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-2 shadow-sm`}
                 >
                   <BookOpen size={16} />
                   {hasProgress ? `Continue Reading (Ch. ${currentChapter})` : 'Start Reading'}
                 </Link>
               ) : (
-                <span className={`${t.btnSecondary} px-5 py-2.5 rounded-lg font-medium text-sm opacity-50 cursor-not-allowed inline-flex items-center gap-2`}>
+                <span className={`${t.btnSecondary} w-full sm:w-auto justify-center px-5 py-2.5 rounded-lg font-medium text-sm opacity-50 cursor-not-allowed inline-flex items-center gap-2`}>
                   <BookOpen size={16} />
                   No chapters yet
                 </span>
               )}
-              <button
-                onClick={() => handleEbookDownload('epub')}
-                disabled={!!downloading}
-                className={`${t.btnSecondary} px-4 py-2.5 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-2 ${downloading ? 'opacity-60 cursor-not-allowed' : ''}`}
-              >
-                {downloading === 'epub' ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-                {downloading === 'epub' ? 'Preparing...' : 'EPUB'}
-              </button>
-              {azw3_available && (
+              <div className="flex items-center gap-2 flex-wrap justify-center sm:justify-start">
                 <button
-                  onClick={() => handleEbookDownload('azw3')}
-                  disabled={!!downloading}
-                  title="Kindle-compatible AZW3 file"
-                  className={`${t.btnSecondary} px-4 py-2.5 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-2 ${downloading ? 'opacity-60 cursor-not-allowed' : ''}`}
+                  type="button"
+                  onClick={() => handleEbookDownload('epub')}
+                  disabled={!!downloading || chapters.length === 0}
+                  className={`${t.btnSecondary} px-3.5 py-2 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-1.5 ${downloading || chapters.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
                 >
-                  {downloading === 'azw3' ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-                  {downloading === 'azw3' ? 'Preparing...' : 'AZW3'}
+                  {downloading === 'epub' ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+                  {downloading === 'epub' ? 'Preparing...' : 'EPUB'}
                 </button>
-              )}
-              <a
-                href={`/api/public/books/${bookId}/feed.rss`}
-                title="RSS feed of newly translated chapters for this book"
-                className={`${t.btnSecondary} px-4 py-2.5 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-2`}
-              >
-                <Rss size={16} />
-                RSS
-              </a>
-              {commentsEnabled && (
-                <button
-                  onClick={() => commentsModal.open()}
-                  title="Discussion"
-                  className={`${t.btnSecondary} px-4 py-2.5 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-2`}
+                {azw3_available && (
+                  <button
+                    type="button"
+                    onClick={() => handleEbookDownload('azw3')}
+                    disabled={!!downloading || chapters.length === 0}
+                    title="Kindle-compatible AZW3 file"
+                    className={`${t.btnSecondary} px-3.5 py-2 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-1.5 ${downloading || chapters.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
+                  >
+                    {downloading === 'azw3' ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+                    {downloading === 'azw3' ? 'Preparing...' : 'AZW3'}
+                  </button>
+                )}
+                <a
+                  href={`/api/public/books/${bookId}/feed.rss`}
+                  title="RSS feed of newly translated chapters for this book"
+                  className={`${t.btnSecondary} px-3.5 py-2 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-1.5`}
                 >
-                  <MessageCircle size={16} />
-                  Comments
-                  {commentCount > 0 && (
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-medium flex items-center justify-center">
-                      {commentCount > 99 ? '99+' : commentCount}
-                    </span>
-                  )}
-                </button>
-              )}
-              {reportsEnabled && (
-                <button
-                  onClick={() => reportModal.open()}
-                  title="Report a translation error"
-                  className={`${t.btnSecondary} px-4 py-2.5 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-2`}
-                >
-                  <Flag size={16} />
-                  Report an error
-                </button>
-              )}
+                  <Rss size={15} />
+                  RSS
+                </a>
+                {commentsEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => commentsModal.open()}
+                    title="Discussion"
+                    className={`${t.btnSecondary} px-3.5 py-2 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-1.5`}
+                  >
+                    <MessageCircle size={15} />
+                    Comments
+                    {commentCount > 0 && (
+                      <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-medium flex items-center justify-center">
+                        {commentCount > 99 ? '99+' : commentCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {reportsEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => reportModal.open()}
+                    title="Report a translation error"
+                    className={`${t.btnSecondary} px-3.5 py-2 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-1.5`}
+                  >
+                    <Flag size={15} />
+                    Report an error
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -423,20 +451,70 @@ export default function BookDetail() {
         {/* Chapters */}
         {chapters.length > 0 && (
           <section className="mt-10">
-            <h2 className={`text-lg font-semibold ${t.sectionTitle} mb-3`}>Chapters</h2>
-            <div className={`border-t ${t.divider} md:columns-2 md:gap-x-6`}>
-              {displayedChapters.map(ch => {
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div className="flex items-baseline gap-2.5">
+                <h2 className={`text-lg font-semibold ${t.sectionTitle}`}>Chapters</h2>
+                {hasProgress && (
+                  <button
+                    type="button"
+                    onClick={jumpToCurrentChapter}
+                    className={`text-xs font-medium ${t.link} hover:underline`}
+                  >
+                    Jump to Ch. {currentChapter}
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {chapters.length > 20 && (
+                  <label className={`flex items-center gap-1.5 px-2.5 h-8 rounded-lg border ${t.searchBg} ${t.searchBorder}`}>
+                    <Search size={13} className={`${t.meta} shrink-0`} />
+                    <input
+                      type="search"
+                      value={chapterQuery}
+                      onChange={e => setChapterQuery(e.target.value)}
+                      placeholder="Filter chapters…"
+                      aria-label="Filter chapters"
+                      className={`w-32 sm:w-44 bg-transparent text-xs outline-none ${t.searchText}`}
+                    />
+                    {chapterQuery && (
+                      <button type="button" onClick={() => setChapterQuery('')} aria-label="Clear chapter filter" className={t.meta}>
+                        <X size={12} />
+                      </button>
+                    )}
+                  </label>
+                )}
+                {chapters.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setChapterDesc(d => !d)}
+                    aria-pressed={chapterDesc}
+                    title={chapterDesc ? 'Showing newest first' : 'Showing oldest first'}
+                    className={`h-8 px-2.5 rounded-lg border ${t.panelBorder} ${t.btnSecondary} text-xs font-medium inline-flex items-center gap-1.5`}
+                  >
+                    <ArrowUpDown size={13} />
+                    {chapterDesc ? 'Newest first' : 'Oldest first'}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className={`border-t ${t.divider} pt-2 grid grid-cols-1 md:grid-cols-2 gap-x-6`}>
+              {displayedChapters.length === 0 ? (
+                <p className={`col-span-full py-8 text-center text-sm ${t.meta}`}>
+                  No chapters match &ldquo;{chapterQuery.trim()}&rdquo;.
+                </p>
+              ) : displayedChapters.map(ch => {
                 const isCurrent = currentChapter === ch.chapter
                 return (
                   <Link
+                    id={`chapter-row-${ch.chapter}`}
                     key={ch.chapter}
                     to={`/library/read/${bookId}/${ch.chapter}`}
-                    className={`flex items-center py-3 px-3 -mx-3 rounded transition-colors break-inside-avoid ${isCurrent ? t.progressHighlight : t.chapterRow} group`}
+                    className={`cv-auto flex items-center py-2.5 px-3 rounded-lg transition-colors ${isCurrent ? t.progressHighlight : t.chapterRow} group`}
                   >
-                    <span className={`w-16 flex-shrink-0 text-sm font-mono ${t.chapterNum}`}>
+                    <span className={`min-w-[4.75rem] flex-shrink-0 text-sm font-mono tabular-nums ${t.chapterNum}`}>
                       Ch {ch.chapter}
                     </span>
-                    <span className={`flex-1 text-sm ${isCurrent ? t.title : t.chapterTitle} font-medium truncate`}>
+                    <span className={`flex-1 min-w-0 text-sm ${isCurrent ? t.title : t.chapterTitle} font-medium truncate`}>
                       {ch.title || `Chapter ${ch.chapter}`}
                     </span>
                     <ChevronRight size={16} className={`${t.chapterNum} opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0`} />
@@ -444,12 +522,13 @@ export default function BookDetail() {
                 )
               })}
             </div>
-            {chapters.length > INITIAL_CHAPTERS && !showAll && (
+            {orderedChapters.length > INITIAL_CHAPTERS && !showAll && !chapterQuery.trim() && (
               <button
+                type="button"
                 onClick={() => setShowAll(true)}
                 className={`mt-4 text-sm ${t.link} font-medium transition-colors`}
               >
-                Show all {chapters.length} chapters
+                Show all {orderedChapters.length} chapters
               </button>
             )}
           </section>
@@ -459,7 +538,7 @@ export default function BookDetail() {
       {/* Defaults to "Book-wide issue" — a reader on this page hasn't got a
           chapter in front of them, so the picker starts unset. */}
       <ReportErrorModal
-        open={reportModal.isOpen}
+        open={reportsEnabled && reportModal.isOpen}
         onClose={reportModal.close}
         bookId={Number(bookId)}
         bookTitle={book?.title}
@@ -478,17 +557,18 @@ export default function BookDetail() {
 
       {kindleToast && (
         <div
-          role="status"
+          role={kindleToast.type === 'error' ? 'alert' : 'status'}
           className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-2rem)]
-                      bg-slate-800 rounded-lg shadow-xl px-4 py-3 flex items-start gap-3 text-sm text-slate-100
-                      border ${kindleToast.type === 'error' ? 'border-red-700/60' : 'border-indigo-600/50'}`}
+                      ${t.toastBg} rounded-lg shadow-xl px-4 py-3 flex items-start gap-3 text-sm
+                      border ${kindleToast.type === 'error' ? 'border-rose-500/60' : 'border-indigo-500/50'}`}
         >
           {kindleToast.type === 'error'
-            ? <X size={16} className="text-red-400 mt-0.5 shrink-0" />
-            : <Loader2 size={16} className="text-indigo-400 mt-0.5 shrink-0 animate-spin" />}
+            ? <X size={16} className="text-rose-500 mt-0.5 shrink-0" />
+            : <Loader2 size={16} className="text-indigo-500 mt-0.5 shrink-0 animate-spin" />}
           <span className="flex-1 leading-snug">{kindleToast.msg}</span>
           <button
-            className="text-slate-500 hover:text-slate-300 transition-colors mt-0.5 shrink-0"
+            type="button"
+            className={`${t.meta} ${t.hoverTextPrimary} transition-colors mt-0.5 shrink-0`}
             onClick={() => setKindleToast(null)}
             aria-label="Dismiss"
           >

@@ -2,17 +2,16 @@ import { Link } from 'react-router-dom'
 import { User } from 'lucide-react'
 import ProtagonistBadge from '../ProtagonistBadge'
 import EditorsChoiceBadge from '../EditorsChoiceBadge'
-import TagChips from '../TagChips'
 import { hasEditorsChoice } from '../../utils/specialTags'
-import { tagsWithLanguage, isNewlyAdded, sortTags } from '../../lib/libraryFilter'
+import { tagsWithLanguage, isNewlyAdded } from '../../lib/libraryFilter'
 import { relativeTime } from '../../lib/relativeTime'
 import BookCover from './BookCover'
-import { STATUS_CHIP } from './theme'
+import { statusChipClass } from './theme'
 
 // One book in the grid or on a shelf: cover (badges + desktop hover pane with
-// the blurb and tags), a 2px translation-progress bar, then three text rows —
+// the blurb), a 2px translation-progress bar, then three text rows —
 // title, author, "Ch. N · 3h ago" (the last one links to the latest chapter).
-export default function BookCard({ book, t, themeName, onTagClick, now = Date.now() }) {
+export default function BookCard({ book, t, themeName, now = Date.now() }) {
   const tags = tagsWithLanguage(book)
   const editorsChoice = hasEditorsChoice(tags)
   const isNew = isNewlyAdded(book.created_date, now)
@@ -36,19 +35,16 @@ export default function BookCard({ book, t, themeName, onTagClick, now = Date.no
             </div>
           )}
           {editorsChoice && (
-            <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-10 group-hover:opacity-0 transition-opacity">
+            <div className={`absolute bottom-2 left-1/2 -translate-x-1/2 z-10 ${book.description ? 'group-hover:opacity-0 transition-opacity' : ''}`}>
               <EditorsChoiceBadge />
             </div>
           )}
-          {/* Desktop hover pane: blurb + tags. Pointer-only, so touch users keep a plain tap-through. */}
-          <div className="absolute inset-0 hidden md:flex flex-col justify-end p-2.5 bg-gradient-to-t from-black/90 via-black/55 to-black/0 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-            {book.description && (
-              <p className="text-[11px] leading-snug text-white/90 line-clamp-5 mb-2">{book.description}</p>
-            )}
-            {tags.length > 0 && (
-              <TagChips tags={sortTags(tags)} size="sm" theme="dark" onTagClick={onTagClick} />
-            )}
-          </div>
+          {/* Desktop hover/keyboard-focus pane: blurb only. Pointer-hover media query avoids stuck overlays on touch tablets. */}
+          {book.description && (
+            <div className="pointer-events-none absolute inset-0 hidden [@media(hover:hover)]:flex flex-col justify-end p-2.5 bg-gradient-to-t from-black/90 via-black/55 to-black/0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200">
+              <p className="text-[11px] leading-snug text-white/95 line-clamp-6">{book.description}</p>
+            </div>
+          )}
         </BookCover>
         {pct != null && (
           <div className={`mt-1.5 h-0.5 rounded-full ${t.progressTrack} overflow-hidden`}
@@ -80,7 +76,7 @@ export default function BookCard({ book, t, themeName, onTagClick, now = Date.no
           <span>{book.chapter_count} ch.</span>
         )}
         {status && (
-          <span className={`shrink-0 px-1.5 py-0 rounded text-[10px] font-medium ${STATUS_CHIP[status] || 'bg-slate-500/20 text-slate-400'}`}>
+          <span className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium ${statusChipClass(status, themeName)}`}>
             {status === 'ongoing-trial' ? 'trial' : status}
           </span>
         )}

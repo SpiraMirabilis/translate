@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { useLocalStorage } from './useLocalStorage'
 
 const DEFAULTS = {
@@ -17,10 +18,12 @@ const DEFAULTS = {
   highlightCharactersOnly: true,
 }
 
+// Responsive horizontal padding lets the Margins setting visibly take effect on
+// phones as well as wide desktop viewports.
 const MARGIN_CLASS = {
-  narrow: 'max-w-4xl',
-  medium: 'max-w-2xl',
-  wide:   'max-w-lg',
+  narrow: 'max-w-4xl px-3 sm:px-6',
+  medium: 'max-w-2xl px-5 sm:px-8',
+  wide:   'max-w-lg px-8 sm:px-10',
 }
 
 const THEME_CLASSES = {
@@ -29,9 +32,15 @@ const THEME_CLASSES = {
   sepia: { bg: 'bg-amber-50',   text: 'text-amber-950',   accent: 'border-amber-200' },
 }
 
-const FONT_MAP = {
-  serif: 'Georgia, "Times New Roman", serif',
-  sans:  'system-ui, -apple-system, sans-serif',
+const THEME_META_COLOR = {
+  dark:  '#0f172a',
+  light: '#fafaf9',
+  sepia: '#fffbeb',
+}
+
+export const FONT_MAP = {
+  serif: '"Literata", Georgia, "Times New Roman", serif',
+  sans:  '"Inter", system-ui, -apple-system, sans-serif',
   mono:  '"JetBrains Mono", "Fira Code", monospace',
 }
 
@@ -39,7 +48,23 @@ export function useReaderPrefs() {
   const [prefs, setPrefs] = useLocalStorage('reader-prefs', DEFAULTS)
 
   const merged = { ...DEFAULTS, ...prefs }
-  const theme = THEME_CLASSES[merged.theme] || THEME_CLASSES.dark
+  const themeKey = THEME_CLASSES[merged.theme] ? merged.theme : 'dark'
+  const theme = THEME_CLASSES[themeKey]
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const el = document.documentElement
+    const bgHex = THEME_META_COLOR[themeKey]
+    el.setAttribute('data-theme', themeKey)
+    el.classList.toggle('dark', themeKey === 'dark')
+    el.style.colorScheme = themeKey === 'dark' ? 'dark' : 'light'
+    el.style.backgroundColor = bgHex
+    if (document.body) {
+      document.body.style.backgroundColor = bgHex
+    }
+    const meta = document.querySelector('meta[name="theme-color"]')
+    if (meta) meta.setAttribute('content', bgHex)
+  }, [themeKey])
 
   const contentStyle = {
     fontSize: `${merged.fontSize}px`,
@@ -51,5 +76,5 @@ export function useReaderPrefs() {
 
   const marginClass = MARGIN_CLASS[merged.margins] || MARGIN_CLASS.medium
 
-  return { prefs: merged, setPrefs, theme, contentStyle, marginClass, DEFAULTS }
+  return { prefs: { ...merged, theme: themeKey }, setPrefs, theme, contentStyle, marginClass, DEFAULTS }
 }

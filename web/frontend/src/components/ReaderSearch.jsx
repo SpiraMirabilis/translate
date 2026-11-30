@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { X, Search, Loader2, ChevronUp, ChevronDown } from 'lucide-react'
+import { getPublicTheme } from './library/theme'
 
 function highlightText(text, query, maxLen = 120) {
   if (!text || !query) return text
@@ -48,6 +49,7 @@ function dedupeMatchesByLine(matches) {
 
 export default function ReaderSearch({ open, onClose, bookId, onNavigate, theme, api }) {
   const [query, setQuery] = useState('')
+  const [submittedQuery, setSubmittedQuery] = useState('')
   const [results, setResults] = useState([])
   const [totalMatches, setTotalMatches] = useState(0)
   const [searching, setSearching] = useState(false)
@@ -57,25 +59,32 @@ export default function ReaderSearch({ open, onClose, bookId, onNavigate, theme,
   const inputRef = useRef(null)
   const resultRefs = useRef({})
 
-  const isDark = theme === 'dark'
-  const panelBg = isDark ? 'bg-slate-800' : 'bg-white'
-  const borderColor = isDark ? 'border-slate-700' : 'border-stone-200'
-  const textPrimary = isDark ? 'text-slate-100' : 'text-gray-900'
-  const textSecondary = isDark ? 'text-slate-400' : 'text-gray-500'
-  const hoverBg = isDark ? 'hover:bg-slate-700' : 'hover:bg-stone-100'
-  const inputBg = isDark ? 'bg-slate-900 border-slate-600 text-slate-100 placeholder-slate-500'
-    : 'bg-white border-stone-300 text-gray-900 placeholder-gray-400'
+  const t = getPublicTheme(theme)
+  const panelBg = t.panelBg
+  const borderColor = t.panelBorder
+  const textPrimary = t.title
+  const textSecondary = t.subtleText
+  const hoverBg = t.hoverBg
+  const inputBg = `${t.inputBg} ${t.inputBorder} ${t.inputText}`
+
+  // Reset search state only when switching books, so closing and reopening
+  // the search drawer lets the reader jump across multiple results seamlessly.
+  useEffect(() => {
+    setQuery('')
+    setSubmittedQuery('')
+    setResults([])
+    setTotalMatches(0)
+    setSearched(false)
+    setSearchError('')
+    setCurrentIdx(-1)
+  }, [bookId])
 
   useEffect(() => {
     if (open) {
-      setTimeout(() => inputRef.current?.focus(), 50)
-    } else {
-      setQuery('')
-      setResults([])
-      setTotalMatches(0)
-      setSearched(false)
-      setSearchError('')
-      setCurrentIdx(-1)
+      setTimeout(() => {
+        inputRef.current?.focus()
+        inputRef.current?.select()
+      }, 50)
     }
   }, [open])
 
@@ -88,7 +97,9 @@ export default function ReaderSearch({ open, onClose, bookId, onNavigate, theme,
 
   const searchSeqRef = useRef(0)
   const doSearch = useCallback(async (q) => {
-    if (!q.trim()) {
+    const trimmed = q.trim()
+    if (!trimmed) {
+      setSubmittedQuery('')
       setResults([])
       setTotalMatches(0)
       setSearched(false)
@@ -100,13 +111,15 @@ export default function ReaderSearch({ open, onClose, bookId, onNavigate, theme,
     setSearching(true)
     setSearchError('')
     try {
-      const data = await api.searchBook(bookId, { query: q, scope: 'translated' })
+      const data = await api.searchBook(bookId, { query: trimmed, scope: 'translated' })
       if (seq !== searchSeqRef.current) return
+      setSubmittedQuery(trimmed)
       setResults(data.results || [])
       setTotalMatches(data.total_matches || 0)
       setCurrentIdx(data.results?.length > 0 ? 0 : -1)
     } catch (e) {
       if (seq !== searchSeqRef.current) return
+      setSubmittedQuery(trimmed)
       setResults([])
       setTotalMatches(0)
       setCurrentIdx(-1)
@@ -132,18 +145,26 @@ export default function ReaderSearch({ open, onClose, bookId, onNavigate, theme,
       e.preventDefault()
       e.stopPropagation()
       onClose()
+    } else if (e.key === 'ArrowDown' && results.length > 0) {
+      e.preventDefault()
+      navResult(1)
+    } else if (e.key === 'ArrowUp' && results.length > 0) {
+      e.preventDefault()
+      navResult(-1)
     } else if (e.key === 'Enter' && e.shiftKey) {
       e.preventDefault()
       navResult(-1)
-    } else if (e.key === 'Enter' && !e.shiftKey && results.length > 0 && currentIdx >= 0) {
-      // If results exist and we already searched, navigate to current
-      if (results.length > 0 && currentIdx >= 0) {
-        const r = results[currentIdx]
-        // onNavigate closes the modal as part of its navigation
-        // (Reader.selectChapter); an extra onClose() would pop history back
-        // to the pre-modal entry and undo the chapter change.
-        onNavigate(r.chapter_number)
-      }
+    } else if (
+      e.key === 'Enter' && !e.shiftKey &&
+      query.trim() === submittedQuery &&
+      results.length > 0 && currentIdx >= 0
+    ) {
+      e.preventDefault()
+      const r = results[currentIdx]
+      // onNavigate closes the modal as part of its navigation
+      // (Reader.selectChapter); an extra onClose() would pop history back
+      // to the pre-modal entry and undo the chapter change.
+      onNavigate(r.chapter_number, submittedQuery)
     }
   }
 
@@ -183,15 +204,15 @@ export default function ReaderSearch({ open, onClose, bookId, onNavigate, theme,
           {searching && <Loader2 size={16} className="animate-spin text-indigo-400" />}
           {results.length > 0 && (
             <div className="flex items-center gap-1">
-              <button type="button" onClick={() => navResult(-1)} className={`p-1 rounded ${hoverBg} ${textSecondary}`}>
+              <button type="button" onClick={() => navResult(-1)} aria-label="Previous result" className={`p-1 rounded ${hoverBg} ${textSecondary}`}>
                 <ChevronUp size={14} />
               </button>
-              <button type="button" onClick={() => navResult(1)} className={`p-1 rounded ${hoverBg} ${textSecondary}`}>
+              <button type="button" onClick={() => navResult(1)} aria-label="Next result" className={`p-1 rounded ${hoverBg} ${textSecondary}`}>
                 <ChevronDown size={14} />
               </button>
             </div>
           )}
-          <button type="button" onClick={onClose} className={`${textSecondary} p-1`}>
+          <button type="button" onClick={onClose} aria-label="Close search" className={`${textSecondary} ${t.hoverTextPrimary} p-1 rounded`}>
             <X size={16} />
           </button>
         </form>
@@ -206,11 +227,9 @@ export default function ReaderSearch({ open, onClose, bookId, onNavigate, theme,
               <button
                 key={r.chapter_number}
                 ref={el => resultRefs.current[i] = el}
-                onClick={() => onNavigate(r.chapter_number)}
+                onClick={() => onNavigate(r.chapter_number, submittedQuery)}
                 className={`w-full text-left px-4 py-3 border-b ${borderColor} transition-colors
-                  ${i === currentIdx
-                    ? isDark ? 'bg-indigo-600/20' : 'bg-indigo-50'
-                    : hoverBg}`}
+                  ${i === currentIdx ? t.activeBg : hoverBg}`}
               >
                 <div className="flex items-center justify-between mb-1">
                   <span className={`text-sm font-medium ${textPrimary}`}>
@@ -223,7 +242,7 @@ export default function ReaderSearch({ open, onClose, bookId, onNavigate, theme,
                 {/* Show first few unique match lines */}
                 {dedupeMatchesByLine(r.matches || []).slice(0, 3).map((m, j) => (
                   <p key={j} className={`text-xs ${textSecondary} mt-0.5 line-clamp-1`}>
-                    {highlightText(m.text || '', query)}
+                    {highlightText(m.text || '', submittedQuery)}
                   </p>
                 ))}
                 {dedupeMatchesByLine(r.matches || []).length > 3 && (

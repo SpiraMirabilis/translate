@@ -57,6 +57,7 @@ export default function ProtagonistBadge({ tags, size = 'md', className = '', sh
   return (
     <span
       title={special.raw}
+      aria-label={showLabel ? undefined : special.raw}
       className={`inline-flex items-center rounded border font-semibold ${sz.wrap} ${colorCls} ${className}`}
     >
       <Icon size={sz.icon} />

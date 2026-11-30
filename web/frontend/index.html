@@ -3,13 +3,32 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0f172a" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>Translator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Literata:ital,opsz,wght@0,7..72,400..700;1,7..72,400..700&display=swap" rel="stylesheet" />
     <link rel="alternate" type="application/rss+xml" title="Recently Translated Chapters" href="/api/public/feed.rss" />
+    <!-- ES5-only pre-paint theme sync: prevents a dark flash on reload for Light/Sepia readers -->
+    <script>
+      (function () {
+        try {
+          var raw = window.localStorage.getItem('reader-prefs');
+          var prefs = raw ? JSON.parse(raw) : null;
+          var t = prefs && (prefs.theme === 'light' || prefs.theme === 'sepia' || prefs.theme === 'dark') ? prefs.theme : 'dark';
+          var el = document.documentElement;
+          el.setAttribute('data-theme', t);
+          if (t === 'dark') { el.classList.add('dark'); } else { el.classList.remove('dark'); }
+          var colors = { dark: '#0f172a', light: '#fafaf9', sepia: '#fffbeb' };
+          el.style.backgroundColor = colors[t];
+          el.style.colorScheme = t === 'dark' ? 'dark' : 'light';
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', colors[t]);
+        } catch (e) {}
+      })();
+    </script>
     <style>
       /* Fallback shown only when the SPA fails to render (old / e-ink browsers
          that run JS but can't handle a modern SPA). Self-contained colors so it

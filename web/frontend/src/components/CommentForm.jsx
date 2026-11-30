@@ -57,6 +57,7 @@ export default function CommentForm({
   const initial = loadIdentity()
   const [displayName, setDisplayName] = useState(initial?.displayName || '')
   const [email, setEmail] = useState(initial?.email || '')
+  const [editingIdentity, setEditingIdentity] = useState(!(initial?.displayName && initial?.email))
   const [body, setBody] = useState('')
   const [notifyReplies, setNotifyReplies] = useState(!!initial?.notifyReplies)
   const [siteKey, setSiteKey] = useState('')
@@ -70,7 +71,7 @@ export default function CommentForm({
 
   const markInteracted = () => { if (!interacted) setInteracted(true) }
 
-  const turnstileTheme = themeMode === 'dark' ? 'dark' : themeMode === 'sepia' ? 'light' : 'auto'
+  const turnstileTheme = themeMode === 'dark' ? 'dark' : 'light'
   // useTurnstile is a no-op when siteKey is '' — passing an empty string
   // both prevents the script load and keeps the hook's internal state idle.
   const { ref: tsRef, token: tsToken, reset: tsReset } = useTurnstile(
@@ -140,6 +141,7 @@ export default function CommentForm({
       }
       const data = await res.json()
       setBody('')
+      setEditingIdentity(false)
       tsReset()
       onSubmitted && onSubmitted(data.comment)
     } catch (err2) {
@@ -155,30 +157,45 @@ export default function CommentForm({
 
   return (
     <form ref={formRef} onSubmit={handleSubmit} className={`p-3 rounded-lg ${theme.formBg || 'bg-stone-50'} space-y-2.5`}>
-      <div className="flex gap-2">
-        <div className="flex-1">
-          <label className={labelCls}>Display name</label>
-          <input
-            type="text"
-            value={displayName}
-            onChange={e => { setDisplayName(e.target.value); markInteracted() }}
-            maxLength={40}
-            placeholder="Your name"
-            className={inputCls}
-          />
+      {!editingIdentity && displayName && email ? (
+        <div className="flex items-center justify-between text-xs">
+          <span className={theme.subtleText || 'text-gray-600'}>
+            Posting as <strong className={theme.nameText || 'text-gray-900'}>{displayName}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => setEditingIdentity(true)}
+            className="text-indigo-500 hover:underline font-medium"
+          >
+            Edit name / email
+          </button>
         </div>
-        <div className="flex-1">
-          <label className={labelCls}>Email <span className={theme.subtleText || 'text-gray-400'}>(not shown publicly)</span></label>
-          <input
-            type="email"
-            value={email}
-            onChange={e => { setEmail(e.target.value); markInteracted() }}
-            maxLength={255}
-            placeholder="you@example.com"
-            className={inputCls}
-          />
+      ) : (
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="flex-1">
+            <label className={labelCls}>Display name</label>
+            <input
+              type="text"
+              value={displayName}
+              onChange={e => { setDisplayName(e.target.value); markInteracted() }}
+              maxLength={40}
+              placeholder="Your name"
+              className={inputCls}
+            />
+          </div>
+          <div className="flex-1">
+            <label className={labelCls}>Email <span className={theme.subtleText || 'text-gray-500'}>(not shown publicly)</span></label>
+            <input
+              type="email"
+              value={email}
+              onChange={e => { setEmail(e.target.value); markInteracted() }}
+              maxLength={255}
+              placeholder="you@example.com"
+              className={inputCls}
+            />
+          </div>
         </div>
-      </div>
+      )}
       <div>
         <label className={labelCls}>
           {parentId ? 'Reply' : 'Comment'}
@@ -215,7 +232,7 @@ export default function CommentForm({
       {error && <p className="text-sm text-rose-500">{error}</p>}
       <div className="flex items-center gap-2 justify-end">
         {onCancel && (
-          <button type="button" onClick={onCancel} className={`px-3 py-1.5 rounded-lg text-sm ${theme.subtleText || 'text-gray-500'} hover:${theme.modalText || 'text-gray-900'}`}>
+          <button type="button" onClick={onCancel} className={`px-3 py-1.5 rounded-lg text-sm ${theme.subtleText || 'text-gray-500'} ${theme.hoverNameText || 'hover:text-gray-900'}`}>
             <X size={14} className="inline -mt-0.5 mr-1" /> Cancel
           </button>
         )}

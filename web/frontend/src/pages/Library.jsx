@@ -58,9 +58,19 @@ export default function Library() {
   const reportsEnabled = useErrorReportsEnabled()
   const { prefs, setPrefs, theme } = useReaderPrefs()
   const { site_name, public_site_name } = useSite()
-  const t = LIBRARY_THEME[prefs.theme] || LIBRARY_THEME.light
+  const t = LIBRARY_THEME[prefs.theme] || LIBRARY_THEME.dark
   const [searchParams, setSearchParams] = useSearchParams()
-  const [progress] = useLocalStorage('reader-progress', {})
+  const [progress, setProgress] = useLocalStorage('reader-progress', {})
+
+  const dismissContinue = useCallback((bookId) => {
+    setProgress(prev => {
+      if (!prev || typeof prev !== 'object') return prev
+      const next = { ...prev }
+      delete next[bookId]
+      delete next[String(bookId)]
+      return next
+    })
+  }, [setProgress])
 
   const filters = useMemo(() => readFilters(searchParams), [searchParams])
   // Typing and chip toggles replace the history entry; leaving the shelves
@@ -77,11 +87,6 @@ export default function Library() {
       return next
     }, { replace: !push })
   }, [setSearchParams])
-  const addTag = useCallback((tag) => {
-    const lower = tag.toLowerCase()
-    updateFilters({ tags: filters.tags.includes(lower) ? filters.tags : [...filters.tags, lower] })
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-  }, [filters.tags, updateFilters])
   const showAll = useCallback((nextSort) => {
     setSort(nextSort)
     if (filters.view !== 'all') updateFilters({ view: 'all' }, { push: true })
@@ -111,10 +116,10 @@ export default function Library() {
     return () => { document.title = site_name }
   }, [public_site_name, site_name])
 
-  const card = (book) => <BookCard key={book.id} book={book} t={t} themeName={prefs.theme} onTagClick={addTag} now={now} />
+  const card = (book) => <BookCard key={book.id} book={book} t={t} themeName={prefs.theme} now={now} />
 
   const recommendCard = (
-    <button key="recommend" onClick={() => recommendModal.open()} className="group block text-left min-w-0">
+    <button key="recommend" type="button" onClick={() => recommendModal.open()} className="group block text-left min-w-0 self-start w-full">
       <div className={`aspect-[2/3] rounded-lg overflow-hidden ${t.cardBg} shadow-md group-hover:shadow-xl transition-shadow duration-300 relative border-2 border-dashed ${t.divider}`}>
         <div className="w-full h-full flex flex-col items-center justify-center p-4">
           <MessageSquarePlus size={32} className={`${t.chapters} mb-3 group-hover:scale-110 group-hover:text-indigo-500 transition-all duration-300`} />
@@ -150,12 +155,18 @@ export default function Library() {
 
   return (
     <div className={`min-h-screen ${theme.bg} ${theme.text} transition-colors duration-300`}>
+      <a
+        href="#library-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded-md focus:bg-indigo-600 focus:text-white focus:text-sm"
+      >
+        Skip to main content
+      </a>
       <header className={`${t.headerBg} border-b ${t.headerBorder} shadow-sm transition-colors duration-300`}>
         <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-4 sm:pt-7 sm:pb-5">
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="flex items-center gap-3">
-                <BookOpen size={28} className="text-indigo-500 shrink-0" />
+              <div className="flex items-center gap-2.5 sm:gap-3">
+                <BookOpen size={26} className="text-indigo-500 shrink-0" />
                 <h1 className={`text-2xl sm:text-3xl font-bold ${t.title} tracking-tight truncate`}>{public_site_name}</h1>
               </div>
               <p className={`mt-1 ${t.subtitle} text-sm tabular-nums`}>
@@ -166,31 +177,15 @@ export default function Library() {
                   </>
                 )}
               </p>
-              <nav className={`mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm ${t.subtitle}`}>
-                <button onClick={() => recommendModal.open()}
-                  className="inline-flex items-center gap-1.5 hover:text-indigo-500 transition-colors">
-                  <MessageSquarePlus size={14} /> Recommend a Novel
-                </button>
-                {reportsEnabled && (
-                  <button onClick={() => reportModal.open()}
-                    className="inline-flex items-center gap-1.5 hover:text-indigo-500 transition-colors">
-                    <Flag size={14} /> Report an Error
-                  </button>
-                )}
-                <Link to="/library/about"
-                  className="inline-flex items-center gap-1.5 hover:text-indigo-500 transition-colors">
-                  <Info size={14} /> About Us
-                </Link>
-              </nav>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <a href="/api/public/feed.rss" title="RSS feed of recently translated chapters"
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <a href="/api/public/feed.rss" title="RSS feed of recently translated chapters" aria-label="RSS feed of recently translated chapters"
                  className={`p-2 rounded-md transition-all duration-200 ${t.toggleInactive}`}>
                 <Rss size={16} />
               </a>
-              <div className={`flex items-center gap-0.5 ${t.toggleBg} rounded-lg p-1 transition-colors duration-300`}>
+              <div className={`flex items-center gap-0.5 ${t.toggleBg} rounded-lg p-1 transition-colors duration-300`} role="group" aria-label="Color theme">
                 {THEME_TOGGLE.map(({ id, icon: Icon, label }) => (
-                  <button key={id} onClick={() => setPrefs(p => ({ ...p, theme: id }))} title={label}
+                  <button key={id} type="button" onClick={() => setPrefs(p => ({ ...p, theme: id }))} title={label} aria-label={`${label} theme`} aria-pressed={prefs.theme === id}
                     className={`p-2 rounded-md transition-all duration-200 ${prefs.theme === id ? t.toggleActive : t.toggleInactive}`}>
                     <Icon size={16} />
                   </button>
@@ -198,11 +193,27 @@ export default function Library() {
               </div>
             </div>
           </div>
+          <nav aria-label="Library actions" className={`mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm ${t.subtitle}`}>
+            <button type="button" onClick={() => recommendModal.open()}
+              className="inline-flex items-center gap-1.5 hover:text-indigo-500 transition-colors">
+              <MessageSquarePlus size={14} /> Recommend a Novel
+            </button>
+            {reportsEnabled && (
+              <button type="button" onClick={() => reportModal.open()}
+                className="inline-flex items-center gap-1.5 hover:text-indigo-500 transition-colors">
+                <Flag size={14} /> Report an Error
+              </button>
+            )}
+            <Link to="/library/about"
+              className="inline-flex items-center gap-1.5 hover:text-indigo-500 transition-colors">
+              <Info size={14} /> About Us
+            </Link>
+          </nav>
         </div>
       </header>
 
       {/* Sticky toolbar: search, sort, filters */}
-      <div className={`sticky top-0 z-20 ${t.headerBg} border-b ${t.headerBorder} backdrop-blur transition-colors duration-300`}>
+      <div className={`sticky top-0 z-20 ${t.headerBg} border-b ${t.headerBorder} backdrop-blur-md transition-colors duration-300`}>
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3">
           <LibraryToolbar
             books={books} filters={filters} onChange={updateFilters}
@@ -212,7 +223,7 @@ export default function Library() {
         </div>
       </div>
 
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+      <main id="library-main" className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
         {loading ? (
           <div className={GRID}>
             {Array.from({ length: 15 }, (_, i) => <BookCardSkeleton key={i} t={t} />)}
@@ -226,7 +237,7 @@ export default function Library() {
             <div className="text-center py-32">
               <BookText size={48} className="mx-auto mb-4 opacity-30" />
               <p className={`${t.subtitle} text-lg`}>No books match these filters</p>
-              <button onClick={() => updateFilters({ ...EMPTY_FILTERS })} className="mt-3 text-sm text-indigo-500 hover:underline">Clear filters</button>
+              <button onClick={() => updateFilters({ ...EMPTY_FILTERS, view: '' })} className="mt-3 text-sm text-indigo-500 hover:underline">Clear filters</button>
             </div>
           ) : (
             <div className={GRID}>{filtered.map(card)}{recommendCard}</div>
@@ -243,7 +254,7 @@ export default function Library() {
             {shelves.continue.length > 0 && (
               <BookShelf title="Continue reading" icon={BookMarked} count={shelves.continue.length} t={t}>
                 {shelves.continue.map(({ book, chapter }) => (
-                  <ContinueReadingCard key={book.id} book={book} chapter={chapter} t={t} themeName={prefs.theme} />
+                  <ContinueReadingCard key={book.id} book={book} chapter={chapter} t={t} themeName={prefs.theme} onDismiss={dismissContinue} />
                 ))}
               </BookShelf>
             )}
