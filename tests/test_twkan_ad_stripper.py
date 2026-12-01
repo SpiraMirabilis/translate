@@ -41,6 +41,8 @@ def test_inline_markers_are_cut_and_the_sentence_kept(script, ad, cleaned):
     "【記住本站域名 讀台灣好書上台灣小說網，ⓣⓦⓚⓐⓝ.ⓒⓞⓜ超省心 】",  # twkan banner
     "這章沒有結束，請點擊下一頁繼續閱讀！",                          # twkan page-break notice
     "繁體小說網首發",                                                # novels.com.tw watermark
+    # twkan banner with the domain in Armenian lookalikes (book 182 ch7)
+    "本書首發 看台灣小說認準台灣小說網，էաҟąղ.çօʍ超順暢 ,提供給你無錯章節，無亂序章節的閱讀體驗",
 ])
 def test_ad_lines_are_deleted(script, ad):
     assert strip(["前一行。", script(ad), "後一行。"]) == ["前一行。", "後一行。"]
@@ -54,6 +56,7 @@ def test_ad_lines_are_deleted(script, ad):
     "他打開網頁，輸入了一個.com結尾的網址。",
     "這本繁體小說很好看。",
     "他在筆趣閣看過這本書。",   # the bare site name without 新 is left alone
+    "台灣的小說很好看。",
 ])
 def test_real_text_is_left_alone(script, line):
     lines = ["前一行。", script(line)]

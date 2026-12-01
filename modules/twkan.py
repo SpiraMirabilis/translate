@@ -28,7 +28,8 @@ same canonical form before matching. Patterns are confusable-aware globs
 (``*``/``?``/``[...]`` supported).
 
 Both defaults ship as *editable per-book settings*: the whole-line list defaults
-to ``twkan`` plus twkan's page-break notice and novels.com.tw's watermark line,
+to ``twkan`` plus twkan's page-break notice, its 台灣小說網 banner and
+novels.com.tw's watermark line,
 and the substring list to ``69shux.com`` (also with twkan's trailing ``閱讀``),
 uukanshu's ``.\\nＣＯＭ`` remnant and ixdzs's ``新笔趣阁``; CJK patterns come in
 both scripts.
@@ -68,6 +69,10 @@ _DEFAULT_LINE_PATTERNS = "\n".join([
     "# twkan page-break notice inside a merged chapter",
     "這章沒有結束*下一頁*",
     "这章没有结束*下一页*",
+    "# twkan's banner names the site in plain text even when the domain is in",
+    "# lookalike letters the skeleton can't fold (էաҟąղ.çօʍ — book 182 ch7)",
+    "台灣小說網",
+    "台湾小说网",
     "# novels.com.tw watermark line",
     "繁體小說網首發",
     "繁体小说网首发",
@@ -266,8 +271,8 @@ class TwkanModule(TranslationModule):
          "help": ("Confusable-aware glob patterns. Any source line whose text "
                   "matches one is deleted entirely — use for ads on their own "
                   "dedicated line. Lines starting with # are comments. Clear to "
-                  "disable. Defaults: twkan, twkan's page-break notice, "
-                  "novels.com.tw's watermark.")},
+                  "disable. Defaults: twkan, twkan's page-break notice and "
+                  "台灣小說網 banner, novels.com.tw's watermark.")},
         {"key": "substring_patterns", "type": "textarea",
          "default": _DEFAULT_SUBSTRING_PATTERNS,
          "label": "Inline ad markers to excise (one per line)",
