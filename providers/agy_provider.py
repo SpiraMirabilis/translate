@@ -14,7 +14,11 @@ runs a throwaway *custom agent* instead:
 - The call's workspace holds `.agents/agents/t9-translate.md` with
   `excludeDefaultComponents: true` and `tools: []`, and the translation system
   prompt as the agent's body. Measured: a trivial call drops from ~9.6k to
-  ~400 input tokens, i.e. only our prompt reaches the model.
+  ~400 input tokens, i.e. only our prompt reaches the model. When T9's
+  read-only research MCP tools are enabled for a call, the throwaway home's
+  `.gemini/config/mcp_config.json` exposes only the scoped `t9` server (with
+  the 9 read-only tools marked eager/foreground) and `settings.json` allows
+  only those 9 tools while keeping all built-in tools off.
 - `--sandbox` and `--disable-slash-commands` on top.
 - The user prompt goes in on stdin as one `stream-json` message
   (`{"event":"user","message":{"content":…}}`) — prompts routinely exceed the
@@ -74,10 +78,22 @@ from .base import (
     looks_session_limited,
 )
 from .claude_code_provider import _Chunk, _drain_stderr
+from research_tools import (MCP_SERVER_NAME, RESEARCH_TOOLS, _mcp_reachable,
+                            mcp_tools_section, valid_research_config)
 
 logger = logging.getLogger(__name__)
 
 AGENT_NAME = "t9-translate"
+
+_ALLOWED_MCP_TOOLS = frozenset(f"mcp_{MCP_SERVER_NAME}_{t}" for t in RESEARCH_TOOLS)
+
+# User customizations/MCP configs under ~/.gemini/config that must never leak
+# into a translation call's throwaway home.
+_CONFIG_EXCLUDED = frozenset({
+    "mcp_config.json", "config.json", "plugins", "plugins.json",
+    "hooks.json", "skills", "skills.json", "rules", "rules.json",
+    "agents", "GEMINI.md", "AGENTS.md",
+})
 
 _AGENT_HEADER = (
     "---\n"
@@ -298,6 +314,8 @@ class _AgyStream(StreamingResponse):
 class AgyProvider(ModelProvider):
     """Provider that invokes the local `agy` CLI in headless print mode."""
 
+    supports_mcp_tools = True
+
     def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None, **kwargs):
         super().__init__(api_key or "", base_url, **kwargs)
         self.bin_path = kwargs.get("bin_path") or os.environ.get("AGY_BIN") or shutil.which("agy")
@@ -318,7 +336,79 @@ class AgyProvider(ModelProvider):
     # ------------------------------------------------------------ call dirs
 
     @staticmethod
-    def _make_call_dir(system_prompt: str, real_home: str) -> tuple:
+    def _mcp_config(mcp_tools: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Per-call ~/.gemini/config/mcp_config.json: empty, or only the scoped
+        read-only t9 server with its 9 research tools eagerly registered."""
+        if not mcp_tools:
+            return {"mcpServers": {}}
+        return {
+            "mcpServers": {
+                MCP_SERVER_NAME: {
+                    "serverUrl": mcp_tools["url"],
+                    "headers": {
+                        "X-T9-Caller": "translation",
+                        "X-T9-Book": str(mcp_tools["book_id"]),
+                        "X-T9-Chapter": str(mcp_tools["chapter_number"]),
+                    },
+                    "enabledTools": list(RESEARCH_TOOLS),
+                    "tools": {
+                        name: {"eager": True, "background": "off"}
+                        for name in RESEARCH_TOOLS
+                    },
+                    "timeoutSeconds": 15,
+                }
+            }
+        }
+
+    @classmethod
+    def _write_call_configs(cls, home: str, mcp_tools: Optional[Dict[str, Any]]) -> None:
+        """Write isolated MCP and permission configs into the throwaway home.
+
+        Always replaces mcp_config.json so personal MCP servers never leak in,
+        and pins agentMode/toolPermission/permissions in settings.json so a
+        user's personal strict/plan/deny/allow settings neither break research
+        nor auto-approve unrelated tools. Neither file is in _PUBLISHED.
+        """
+        cfg_dir = os.path.join(home, ".gemini", "config")
+        os.makedirs(cfg_dir, exist_ok=True)
+        mcp_path = os.path.join(cfg_dir, "mcp_config.json")
+        fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cls._mcp_config(mcp_tools), f)
+
+        cli_dir = os.path.join(home, ".gemini", "antigravity-cli")
+        os.makedirs(cli_dir, exist_ok=True)
+        settings_path = os.path.join(cli_dir, "settings.json")
+        settings: Dict[str, Any] = {}
+        raw = _read(settings_path)
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    settings = parsed
+            except ValueError:
+                pass
+        settings["agentMode"] = ""
+        settings["toolPermission"] = "request-review"
+        if mcp_tools:
+            settings["permissions"] = {
+                "allow": [f"mcp({MCP_SERVER_NAME}/{t})" for t in RESEARCH_TOOLS],
+                "ask": [],
+                "deny": [],
+            }
+        else:
+            settings["permissions"] = {
+                "allow": [],
+                "ask": [],
+                "deny": ["mcp(*)"],
+            }
+        fd = os.open(settings_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(settings, f)
+
+    @staticmethod
+    def _make_call_dir(system_prompt: str, real_home: str,
+                       mcp_tools: Optional[Dict[str, Any]] = None) -> tuple:
         """<root>/ws holds the no-tools agent; <root>/home is agy's HOME for
         this call, holding a private copy of the sign-in. Returns (root,
         snapshot): snapshot maps each published sign-in file to the bytes the
@@ -352,6 +442,7 @@ class AgyProvider(ModelProvider):
             finally:
                 if lock_fd is not None:
                     os.close(lock_fd)
+            AgyProvider._write_call_configs(home, mcp_tools)
             return root, snapshot
         except BaseException:
             shutil.rmtree(root, ignore_errors=True)
@@ -375,9 +466,12 @@ class AgyProvider(ModelProvider):
         for rel in _LOGIN_DIRS:
             src = os.path.join(real_home, rel)
             if os.path.isdir(src) and not os.path.islink(src):
-                shutil.copytree(src, os.path.join(home, rel), symlinks=True,
-                                ignore=lambda d, names: [n for n in names
-                                                         if os.path.islink(os.path.join(d, n))])
+                def _ignore(d, names, _src=src):
+                    skipped = [n for n in names if os.path.islink(os.path.join(d, n))]
+                    if d == _src:
+                        skipped.extend(n for n in names if n in _CONFIG_EXCLUDED)
+                    return skipped
+                shutil.copytree(src, os.path.join(home, rel), symlinks=True, ignore=_ignore)
 
     @staticmethod
     def _publish_login(root: str, real_home: str, snapshot: Dict[str, Optional[bytes]]) -> None:
@@ -481,9 +575,23 @@ class AgyProvider(ModelProvider):
         thinking_effort: Optional[str] = None,  # absorbed; effort is in the model id
         **kwargs,
     ) -> Union[Dict[str, Any], StreamingResponse]:
-        kwargs.pop("mcp_tools", None)  # research tools not supported here
+        mcp_tools = kwargs.pop("mcp_tools", None)
+        if mcp_tools and (not valid_research_config(mcp_tools)
+                          or not _mcp_reachable(mcp_tools.get("url", ""))):
+            logger.warning("agy CLI: research server unavailable or scope invalid — translating without tools")
+            mcp_tools = None
+        lookup_budget = None
+        if mcp_tools:
+            try:
+                max_turns = max(2, int(mcp_tools.get("max_turns") or 8))
+            except (TypeError, ValueError):
+                max_turns = 8
+            mcp_tools = {**mcp_tools, "max_turns": max_turns}
+            lookup_budget = max_turns - 1
         json_mode = bool(response_format and response_format.get("type") == "json_object")
         system_prompt, user_prompt = self._split_messages(messages)
+        if mcp_tools:
+            system_prompt += mcp_tools_section(mcp_tools)
         if json_mode:
             user_prompt += (
                 "\n\nIMPORTANT: You must respond with valid JSON only. "
@@ -491,9 +599,9 @@ class AgyProvider(ModelProvider):
                 "Do not wrap the JSON in markdown code fences."
             )
         real_home = _real_home()
-        root, snapshot = self._make_call_dir(system_prompt, real_home)
-        logger.info("agy CLI call: model=%s stream=%s json_mode=%s sys_chars=%d user_chars=%d",
-                    model, stream, json_mode, len(system_prompt), len(user_prompt))
+        root, snapshot = self._make_call_dir(system_prompt, real_home, mcp_tools=mcp_tools)
+        logger.info("agy CLI call: model=%s stream=%s json_mode=%s sys_chars=%d user_chars=%d mcp=%s",
+                    model, stream, json_mode, len(system_prompt), len(user_prompt), bool(mcp_tools))
 
         handed_off = False
         proc = None
@@ -570,7 +678,8 @@ class AgyProvider(ModelProvider):
                 self._raise_failure(_last_stderr_error(
                     stderr_buf, f"agy CLI exited {proc.returncode} before reading the prompt"))
 
-            events = self._events(proc, stderr_buf, cleanup, timed_out, self.timeout)
+            events = self._events(proc, stderr_buf, cleanup, timed_out, self.timeout,
+                                  lookup_budget=lookup_budget)
             handed_off = True
             if stream:
                 return _AgyStream(self._stream_iter(events), cleanup)
@@ -585,13 +694,27 @@ class AgyProvider(ModelProvider):
             if not handed_off:
                 cleanup()
 
-    def _events(self, proc, stderr_buf, cleanup, timed_out=None, timeout=None):
+    def _events(self, proc, stderr_buf, cleanup, timed_out=None, timeout=None,
+                lookup_budget=None):
         """Yield ("delta", text) while the answer streams, then
         ("final", (full_text, usage)). Raises on a failed turn. Every exit
         path runs `cleanup` (graceful only after a successful result)."""
         final = None
         failure = None
         advertised_tools = ()
+        tools_enabled = lookup_budget is not None
+        lookups = set()
+        # With research tools enabled, agy concatenates all agent_response steps
+        # in the turn into result.response — including pre-tool prose ("Let me
+        # look that up."). Buffer each response step until it looks like the
+        # answer ("{" or fence), drop buffered prose on any tool call, and strip
+        # dropped pre-tool prefixes from result.response.
+        held: List[str] = []
+        live = not tools_enabled
+        emitted_any_delta = False
+        dropped_prefix = ""
+        post_tool_text = ""
+        saw_tool = False
         try:
             for line in proc.stdout:
                 line = line.strip()
@@ -611,12 +734,55 @@ class AgyProvider(ModelProvider):
                 elif kind == "step_update":
                     step = ev.get("step_update") or {}
                     stype = step.get("step_type")
-                    if (step.get("tool_name") or step.get("tool_info")
-                            or stype in _TOOL_STEP_TYPES or stype in advertised_tools):
-                        raise ClassifiedProviderError(f"agy CLI ran an unexpected tool step: {stype}")
+                    tname = step.get("tool_name")
+                    tinfo = step.get("tool_info")
+                    info_name = tinfo.get("name") if isinstance(tinfo, dict) else None
+                    is_tool = bool(
+                        tname or tinfo or stype in _TOOL_STEP_TYPES
+                        or stype == "tool" or stype in advertised_tools
+                    )
+                    if is_tool:
+                        candidate = tname or info_name
+                        names_ok = (
+                            candidate in _ALLOWED_MCP_TOOLS
+                            and (tname is None or tname in _ALLOWED_MCP_TOOLS)
+                            and (info_name is None or info_name in _ALLOWED_MCP_TOOLS)
+                        )
+                        if not (tools_enabled and stype in ("tool", "tool_call", "tool_result") and names_ok):
+                            raise ClassifiedProviderError(
+                                f"agy CLI ran an unexpected tool step: {candidate or stype}")
+                        if emitted_any_delta:
+                            raise ClassifiedProviderError(
+                                "agy CLI emitted response text before a research tool call")
+                        step_idx = step.get("step_index")
+                        if step_idx is not None:
+                            lookups.add(step_idx)
+                        elif step.get("state") in ("DONE", "ERROR", None):
+                            lookups.add(f"call-{len(lookups)}")
+                        if len(lookups) > lookup_budget:
+                            raise ClassifiedProviderError("agy CLI research lookup budget exceeded")
+                        if post_tool_text:
+                            dropped_prefix += post_tool_text
+                            post_tool_text = ""
+                        held = []
+                        live = False
+                        saw_tool = True
+                        continue
                     if stype == "agent_response":
-                        if step.get("text_delta"):
-                            yield ("delta", step["text_delta"])
+                        delta = step.get("text_delta")
+                        if delta:
+                            post_tool_text += delta
+                            if live:
+                                emitted_any_delta = True
+                                yield ("delta", delta)
+                            else:
+                                held.append(delta)
+                                head = "".join(held).lstrip()
+                                if head.startswith(("{", "`")) or len(head) > 4000:
+                                    emitted_any_delta = True
+                                    yield ("delta", "".join(held))
+                                    held = []
+                                    live = True
                     elif stype not in (None, "user_input"):
                         logger.debug("agy: ignoring step type %s", stype)
                 elif kind == "result":
@@ -624,7 +790,23 @@ class AgyProvider(ModelProvider):
                     if res.get("status") != "SUCCESS" or res.get("finished_reason"):
                         failure = res
                         break
-                    final = (res.get("response") or "", res.get("usage") or {})
+                    res_text = res.get("response") or ""
+                    if dropped_prefix:
+                        if res_text.startswith(dropped_prefix):
+                            candidate_text = res_text[len(dropped_prefix):]
+                            if (post_tool_text and not candidate_text.startswith(post_tool_text)
+                                    and candidate_text.lstrip("\n").startswith(post_tool_text)):
+                                candidate_text = candidate_text.lstrip("\n")
+                            final_text = candidate_text
+                        elif post_tool_text and res_text.startswith(post_tool_text):
+                            final_text = res_text
+                        else:
+                            final_text = post_tool_text
+                    else:
+                        final_text = res_text
+                    if saw_tool and not final_text.strip():
+                        raise ClassifiedProviderError("agy CLI research turn completed without a final answer")
+                    final = (final_text, res.get("usage") or {})
                     break
         finally:
             cleanup(graceful=final is not None)

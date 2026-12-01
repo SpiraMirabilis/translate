@@ -321,7 +321,7 @@ export default function Settings() {
                 onChange={e => setSettings(s => ({ ...s, claude_code_mcp_tools: e.target.checked }))}
               />
               Let CLI translation models use research tools
-              <span className="text-xs text-slate-500 font-normal">— read-only T9 MCP tools (glossary, note history, other chapters) while translating. This is the default for books whose "Research tools" module is on Auto; setting a book to On or Off under Modules overrides it. Supported by the claudecode and codex providers. Every lookup is logged to logs/mcp_usage.log.</span>
+              <span className="text-xs text-slate-500 font-normal">— read-only T9 MCP tools (glossary, note history, other chapters) while translating. This is the default for books whose "Research tools" module is on Auto; setting a book to On or Off under Modules overrides it. Supported by the claudecode, codex, and agy providers. Every lookup is logged to logs/mcp_usage.log.</span>
             </label>
           </div>
         </section>

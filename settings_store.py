@@ -83,7 +83,7 @@ SCHEMA = {
     # retranslation_reason) colliding with an older chapter goes right after
     # the chapter this run just saved, when that slot is free.
     "chapter_conflict_gap_slide": ("CHAPTER_CONFLICT_GAP_SLIDE", True,             bool),
-    # Default for Claude Code and Codex read-only MCP lookup tools: what a
+    # Default for Claude Code, Codex, and Antigravity CLI read-only MCP lookup tools: what a
     # book's claude_code_tools module does on Auto (On/Off per book override it).
     # The URL is the t9-mcp-readonly.service endpoint.
     "claude_code_mcp_tools":   ("CLAUDE_CODE_MCP_TOOLS",   False,                     bool),

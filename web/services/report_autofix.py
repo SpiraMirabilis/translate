@@ -90,7 +90,7 @@ def research_enabled() -> bool:
 
 def research_kwargs(provider, ctx: dict, config=None) -> dict:
     """``{"mcp_tools": {...}}`` for a provider that can take them (claudecode,
-    codex), else ``{}`` — OpenAI-compatible providers would forward an unknown
+    codex, agy), else ``{}`` — OpenAI-compatible providers would forward an unknown
     kwarg to the API. Same shape TranslationEngine._mcp_tools_kwargs builds; the
     read-only server bounds reads at this chapter. Unreachable server → the
     provider drops the tools and the call goes out without them."""

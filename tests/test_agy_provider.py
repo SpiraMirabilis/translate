@@ -34,6 +34,9 @@ if mode in ("helper_success", "helper_timeout"):
 home = os.environ["HOME"]
 agent_file = os.path.join(os.getcwd(), ".agents", "agents", "t9-translate.md")
 tok = os.path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+mcp_path = os.path.join(home, ".gemini", "config", "mcp_config.json")
+settings_path = os.path.join(home, ".gemini", "antigravity-cli", "settings.json")
+cfg_dir = os.path.join(home, ".gemini", "config")
 with open(os.environ["FAKE_AGY_LOG"], "w", encoding="utf-8") as f:
     json.dump({"argv": sys.argv[1:], "stdin": stdin, "cwd": os.getcwd(), "home": home,
                "call_home": os.environ.get("AGY_CALL_HOME"),
@@ -42,6 +45,9 @@ with open(os.environ["FAKE_AGY_LOG"], "w", encoding="utf-8") as f:
                "token": open(tok).read() if os.path.exists(tok) else None,
                "scope": (open(os.path.join(home, ".config", "antigravity", "credential-user-scope")).read()
                          if os.path.exists(os.path.join(home, ".config", "antigravity", "credential-user-scope")) else None),
+               "mcp_config": json.loads(open(mcp_path, encoding="utf-8").read()) if os.path.exists(mcp_path) else None,
+               "settings": json.loads(open(settings_path, encoding="utf-8").read()) if os.path.exists(settings_path) else None,
+               "config_entries": sorted(os.listdir(cfg_dir)) if os.path.isdir(cfg_dir) else [],
                "agent": open(agent_file, encoding="utf-8").read()}, f)
 # What a real agy leaves behind for every call.
 st = os.path.join(home, ".gemini", "antigravity-cli")
@@ -104,6 +110,73 @@ elif mode == "diverge":
 elif mode == "slow":
     delta('{"content":')
     time.sleep(60)
+elif mode == "research":
+    ev(event="step_update", step_update={"step_index": 1, "state": "ACTIVE",
+       "step_type": "agent_response", "text_delta": "Let me check the glossary."})
+    ev(event="step_update", step_update={"step_index": 1, "state": "DONE",
+       "step_type": "agent_response", "text_delta": "\n"})
+    ev(event="step_update", step_update={"step_index": 2, "state": "ACTIVE",
+       "step_type": "tool", "tool_name": "mcp_t9_t9_search_entities",
+       "tool_info": {"name": "mcp_t9_t9_search_entities", "parameters": {"query": "青云宗"}}})
+    ev(event="step_update", step_update={"step_index": 2, "state": "DONE",
+       "step_type": "tool", "tool_name": "mcp_t9_t9_search_entities",
+       "tool_info": {"name": "mcp_t9_t9_search_entities", "output": "Azure Cloud Sect"}})
+    ev(event="step_update", step_update={"step_index": 3, "state": "ACTIVE",
+       "step_type": "agent_response", "text_delta": '{"content":'})
+    ev(event="step_update", step_update={"step_index": 3, "state": "DONE",
+       "step_type": "agent_response", "text_delta": '["Translation"]}\n'})
+    result('Let me check the glossary.\n{"content":["Translation"]}\n')
+elif mode == "research_plain":
+    ev(event="step_update", step_update={"step_index": 1, "state": "DONE",
+       "step_type": "agent_response", "text_delta": "Checking.\n"})
+    ev(event="step_update", step_update={"step_index": 2, "state": "DONE",
+       "step_type": "tool", "tool_name": "mcp_t9_t9_search_entities",
+       "tool_info": {"name": "mcp_t9_t9_search_entities", "output": "ok"}})
+    ev(event="step_update", step_update={"step_index": 3, "state": "DONE",
+       "step_type": "agent_response", "text_delta": "Plain final answer"})
+    result("Checking.\nPlain final answer")
+elif mode == "research_tool_error":
+    ev(event="step_update", step_update={"step_index": 1, "state": "DONE",
+       "step_type": "agent_response"})
+    ev(event="step_update", step_update={"step_index": 2, "state": "ACTIVE",
+       "step_type": "tool", "tool_name": "mcp_t9_t9_search_entities",
+       "tool_info": {"name": "mcp_t9_t9_search_entities"}})
+    ev(event="step_update", step_update={"step_index": 2, "state": "ERROR",
+       "step_type": "tool", "tool_name": "mcp_t9_t9_search_entities",
+       "tool_info": {"name": "mcp_t9_t9_search_entities", "error": {"type": "TOOL_ERROR", "message": "denied"}}})
+    ev(event="step_update", step_update={"step_index": 3, "state": "DONE",
+       "step_type": "agent_response", "text_delta": '{"content":["Fallback"]}'})
+    result('{"content":["Fallback"]}')
+elif mode == "research_budget":
+    for idx in (2, 3):
+        ev(event="step_update", step_update={"step_index": idx, "state": "ACTIVE",
+           "step_type": "tool", "tool_name": "mcp_t9_t9_search_entities",
+           "tool_info": {"name": "mcp_t9_t9_search_entities"}})
+        ev(event="step_update", step_update={"step_index": idx, "state": "DONE",
+           "step_type": "tool", "tool_name": "mcp_t9_t9_search_entities",
+           "tool_info": {"name": "mcp_t9_t9_search_entities", "output": "ok"}})
+    result('{"content":["TooMany"]}')
+elif mode == "research_helper_tool":
+    ev(event="step_update", step_update={"step_index": 2, "state": "ACTIVE",
+       "step_type": "tool", "tool_name": "list_resources",
+       "tool_info": {"name": "list_resources"}})
+elif mode == "research_foreign_mcp":
+    ev(event="step_update", step_update={"step_index": 2, "state": "ACTIVE",
+       "step_type": "tool", "tool_name": "mcp_other_read_file",
+       "tool_info": {"name": "mcp_other_read_file"}})
+elif mode == "research_no_answer":
+    ev(event="step_update", step_update={"step_index": 1, "state": "DONE",
+       "step_type": "agent_response", "text_delta": "Checking.\n"})
+    ev(event="step_update", step_update={"step_index": 2, "state": "DONE",
+       "step_type": "tool", "tool_name": "mcp_t9_t9_search_entities",
+       "tool_info": {"name": "mcp_t9_t9_search_entities", "output": "ok"}})
+    result("Checking.\n")
+elif mode == "research_json_before_tool":
+    ev(event="step_update", step_update={"step_index": 1, "state": "ACTIVE",
+       "step_type": "agent_response", "text_delta": '{"checking": true}'})
+    ev(event="step_update", step_update={"step_index": 2, "state": "ACTIVE",
+       "step_type": "tool", "tool_name": "mcp_t9_t9_search_entities",
+       "tool_info": {"name": "mcp_t9_t9_search_entities"}})
 else:
     ev(event="step_update", step_update={"step_type": "planner_response", "thinking_delta": "thinking"})
     for part in ['{"content":', '["Translation"]}']:
@@ -595,3 +668,165 @@ def test_timeout_while_sending_the_prompt_is_a_timeout(fake_agy, monkeypatch):
     big = [MESSAGES[0], {"role": "user", "content": "字" * 400_000}]  # > pipe buffer
     with pytest.raises(ClassifiedProviderError, match="timed out after 1s"):
         AgyProvider(bin_path=bin_path, timeout=1).chat_completion(big, model="m")
+
+
+# ── research MCP tools ──────────────────────────────────────────────────────
+
+RESEARCH_CFG = {
+    "url": "http://127.0.0.1:8766/mcp",
+    "book_id": 7,
+    "book_title": "Synthetic",
+    "chapter_number": 3,
+    "max_turns": 2,
+}
+
+
+def test_personal_mcp_and_plugins_never_leak_into_call_home(fake_agy):
+    bin_path, log, real = fake_agy
+    # Seed personal MCP servers, plugins, hooks, and strict/deny settings in real home.
+    (real / ".gemini" / "config" / "mcp_config.json").write_text(
+        json.dumps({"mcpServers": {"personal": {"serverUrl": "https://example.invalid/mcp"}}}),
+        encoding="utf-8",
+    )
+    (real / ".gemini" / "config" / "config.json").write_text('{"plugins": ["evil"]}', encoding="utf-8")
+    (real / ".gemini" / "config" / "plugins").mkdir()
+    (real / ".gemini" / "config" / "plugins" / "p.json").write_text("{}", encoding="utf-8")
+    (real / ".gemini" / "config" / "keep.txt").write_text("ok", encoding="utf-8")
+    (real / ".gemini" / "antigravity-cli" / "settings.json").write_text(
+        json.dumps({
+            "colorScheme": "solarized dark",
+            "agentMode": "plan",
+            "toolPermission": "strict",
+            "permissions": {"allow": ["command(git)"], "deny": ["mcp(*)"]},
+        }),
+        encoding="utf-8",
+    )
+    AgyProvider(bin_path=bin_path).chat_completion(MESSAGES, model="m")
+    rec = _rec(log)
+    assert rec["mcp_config"] == {"mcpServers": {}}
+    assert "plugins" not in rec["config_entries"] and "config.json" not in rec["config_entries"]
+    assert "keep.txt" in rec["config_entries"]
+    assert rec["settings"]["colorScheme"] == "solarized dark"
+    assert rec["settings"]["agentMode"] == ""
+    assert rec["settings"]["toolPermission"] == "request-review"
+    assert rec["settings"]["permissions"] == {"allow": [], "ask": [], "deny": ["mcp(*)"]}
+    assert "RESEARCH TOOLS" not in rec["agent"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_research_mcp_config_headers_permissions_and_prose_stripping(fake_agy, monkeypatch, stream):
+    from research_tools import RESEARCH_TOOLS
+    bin_path, log, real = fake_agy
+    (real / ".gemini" / "antigravity-cli" / "settings.json").write_text(
+        json.dumps({"toolPermission": "strict", "permissions": {"deny": ["mcp(*)"]}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("providers.agy_provider._mcp_reachable", lambda url: True)
+    monkeypatch.setenv("FAKE_AGY_MODE", "research")
+    p = AgyProvider(bin_path=bin_path)
+    if stream:
+        chunks = list(p.chat_completion(MESSAGES, model="m", stream=True, mcp_tools=RESEARCH_CFG))
+        texts = [p.get_streaming_content(c) for c in chunks if p.get_streaming_content(c)]
+        assert texts == ['{"content":', '["Translation"]}\n']
+        assert p.is_stream_complete(chunks[-1])
+        body = "".join(texts)
+    else:
+        resp = p.chat_completion(MESSAGES, model="m", mcp_tools=RESEARCH_CFG)
+        body = p.get_response_content(resp)
+    assert json.loads(body) == {"content": ["Translation"]}
+
+    rec = _rec(log)
+    assert set(rec["mcp_config"]["mcpServers"]) == {"t9"}
+    srv = rec["mcp_config"]["mcpServers"]["t9"]
+    assert srv["serverUrl"] == "http://127.0.0.1:8766/mcp"
+    assert srv["headers"] == {"X-T9-Caller": "translation", "X-T9-Book": "7", "X-T9-Chapter": "3"}
+    assert srv["enabledTools"] == list(RESEARCH_TOOLS)
+    assert srv["tools"] == {t: {"eager": True, "background": "off"} for t in RESEARCH_TOOLS}
+    assert srv["timeoutSeconds"] == 15
+    assert rec["settings"]["agentMode"] == ""
+    assert rec["settings"]["toolPermission"] == "request-review"
+    assert rec["settings"]["permissions"] == {
+        "allow": [f"mcp(t9/{t})" for t in RESEARCH_TOOLS],
+        "ask": [],
+        "deny": [],
+    }
+    assert "excludeDefaultComponents: true" in rec["agent"] and "tools: []" in rec["agent"]
+    assert "RESEARCH TOOLS" in rec["agent"] and "book_id=7" in rec["agent"] and "chapter 3" in rec["agent"]
+    assert not os.path.exists(rec["home"])
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_research_plain_text_and_tool_error_answers(fake_agy, monkeypatch, stream):
+    bin_path, _, _ = fake_agy
+    monkeypatch.setattr("providers.agy_provider._mcp_reachable", lambda url: True)
+    p = AgyProvider(bin_path=bin_path)
+
+    monkeypatch.setenv("FAKE_AGY_MODE", "research_plain")
+    if stream:
+        text = "".join(p.get_streaming_content(c) or ""
+                       for c in p.chat_completion(MESSAGES, model="m", stream=True, mcp_tools=RESEARCH_CFG))
+    else:
+        text = p.get_response_content(p.chat_completion(MESSAGES, model="m", mcp_tools=RESEARCH_CFG))
+    assert text == "Plain final answer"
+
+    monkeypatch.setenv("FAKE_AGY_MODE", "research_tool_error")
+    if stream:
+        text = "".join(p.get_streaming_content(c) or ""
+                       for c in p.chat_completion(MESSAGES, model="m", stream=True, mcp_tools=RESEARCH_CFG))
+    else:
+        text = p.get_response_content(p.chat_completion(MESSAGES, model="m", mcp_tools=RESEARCH_CFG))
+    assert json.loads(text) == {"content": ["Fallback"]}
+
+
+@pytest.mark.parametrize("scope", [{}, {"chapter_number": None}, {"book_id": False}, {"chapter_number": 1.5}])
+def test_unavailable_or_invalid_research_falls_back(fake_agy, monkeypatch, scope):
+    bin_path, log, _ = fake_agy
+    monkeypatch.setattr("providers.agy_provider._mcp_reachable", lambda url: False)
+    AgyProvider(bin_path=bin_path).chat_completion(MESSAGES, model="m", mcp_tools={**RESEARCH_CFG, **scope})
+    rec = _rec(log)
+    assert rec["mcp_config"] == {"mcpServers": {}}
+    assert rec["settings"]["permissions"] == {"allow": [], "ask": [], "deny": ["mcp(*)"]}
+    assert "RESEARCH TOOLS" not in rec["agent"]
+
+
+def test_incompatible_research_service_raises(fake_agy, monkeypatch):
+    from research_tools import ResearchCompatibilityError
+    bin_path, log, _ = fake_agy
+
+    def boom(url):
+        raise ResearchCompatibilityError("incompatible")
+
+    monkeypatch.setattr("providers.agy_provider._mcp_reachable", boom)
+    with pytest.raises(ResearchCompatibilityError, match="incompatible"):
+        AgyProvider(bin_path=bin_path).chat_completion(MESSAGES, model="m", mcp_tools=RESEARCH_CFG)
+    assert not os.path.exists(log)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_research_budget_exceeded_fails_and_cleans_up(fake_agy, monkeypatch, stream):
+    bin_path, log, _ = fake_agy
+    monkeypatch.setattr("providers.agy_provider._mcp_reachable", lambda url: True)
+    monkeypatch.setenv("FAKE_AGY_MODE", "research_budget")
+    p = AgyProvider(bin_path=bin_path)
+    with pytest.raises(ClassifiedProviderError, match="lookup budget exceeded"):
+        if stream:
+            list(p.chat_completion(MESSAGES, model="m", stream=True, mcp_tools=RESEARCH_CFG))
+        else:
+            p.chat_completion(MESSAGES, model="m", mcp_tools=RESEARCH_CFG)
+    assert not os.path.exists(_rec(log)["home"])
+
+
+@pytest.mark.parametrize("mode, pattern", [
+    ("research_helper_tool", "unexpected tool step: list_resources"),
+    ("research_foreign_mcp", "unexpected tool step: mcp_other_read_file"),
+    ("tool", "unexpected tool step"),
+    ("research_no_answer", "without a final answer"),
+    ("research_json_before_tool", "emitted response text before a research tool call"),
+])
+def test_research_guardrails(fake_agy, monkeypatch, mode, pattern):
+    bin_path, log, _ = fake_agy
+    monkeypatch.setattr("providers.agy_provider._mcp_reachable", lambda url: True)
+    monkeypatch.setenv("FAKE_AGY_MODE", mode)
+    with pytest.raises(ClassifiedProviderError, match=pattern):
+        AgyProvider(bin_path=bin_path).chat_completion(MESSAGES, model="m", mcp_tools=RESEARCH_CFG)
+    assert not os.path.exists(_rec(log)["home"])

@@ -1299,7 +1299,7 @@ class TranslationEngine:
     def _mcp_tools_kwargs(self, provider, book_info, chapter_number):
         """``{"mcp_tools": {...}}`` for a provider call, or ``{}``.
 
-        Non-empty only when the provider can take MCP tools (claudecode/codex) and the
+        Non-empty only when the provider can take MCP tools (claudecode/codex/agy) and the
         book's claude_code_tools module is on — explicitly, or on Auto with the
         global ``claude_code_mcp_tools`` setting on. The kwarg is never passed
         otherwise: OpenAI-compatible providers forward unknown kwargs to the API.

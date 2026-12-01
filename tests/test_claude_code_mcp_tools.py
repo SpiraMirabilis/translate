@@ -47,10 +47,11 @@ def _set_module(db, book, value):
     (True, False, True),    # a book set On wins over the global off
     (False, True, False),   # a book set Off wins over the global on
 ])
-@pytest.mark.parametrize("provider_name", ["claudecode", "codex"])
+@pytest.mark.parametrize("provider_name", ["claudecode", "codex", "agy"])
 def test_book_override_beats_global(db, book, override, global_on, expected, provider_name):
+    from providers.agy_provider import AgyProvider
     from providers.codex_provider import CodexProvider
-    cls = ClaudeCodeProvider if provider_name == "claudecode" else CodexProvider
+    cls = {"claudecode": ClaudeCodeProvider, "codex": CodexProvider, "agy": AgyProvider}[provider_name]
     provider = cls(bin_path="/bin/true")
     if override is not None:
         book = _set_module(db, book, override)
