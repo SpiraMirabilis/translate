@@ -131,6 +131,10 @@ def test_zhe_vs_zhu(src, expected):
     ("喊著名字", "喊着名字"),
     ("他们正写著作业", "他们正写着作业"),
     ("双方进行著作战", "双方进行着作战"),
+    # 彰显/凸显/突显 + 着, not 显著 (book 182 ch18).
+    ("身軀彰顯著霸道的力量之美", "身躯彰显着霸道的力量之美"),
+    ("凸顯著她的身份", "凸显着她的身份"),
+    ("突顯著他的野心", "突显着他的野心"),
     # …while the genuine zhù readings still survive.
     ("这是一家著名单位", "这是一家著名单位"),
     ("她的著名单曲", "她的著名单曲"),
@@ -139,6 +143,8 @@ def test_zhe_vs_zhu(src, expected):
     ("理解经文著作者的心境", "理解经文著作者的心境"),
     ("抢她著作权", "抢她著作权"),
     ("效果显著", "效果显著"),
+    ("效果明顯顯著", "效果明显显著"),
+    ("以此彰顯著名品牌", "以此彰显著名品牌"),
     ("臭名昭著的盗贼", "臭名昭著的盗贼"),
 ])
 def test_zhu_word_boundary_straddle(src, expected):
@@ -188,6 +194,8 @@ def test_no_sentinel_leakage():
     # Book 180's Qianwu Universe Nation (Swallowed Star).
     ("一枚乾巫幣等於一千黑龍幣，乾巫道場", "一枚乾巫币等于一千黑龙币，乾巫道场"),
     ("吃了塊餅乾，乾巫宇宙國", "吃了块饼干，乾巫宇宙国"),
+    # Book 184's names; 乾兒 "godson" and 乾糧 still fold.
+    ("李乾風看了看徐乾，拿出乾糧給乾兒", "李乾风看了看徐乾，拿出干粮给干儿"),
     ("乾皇震怒", "乾皇震怒"),
     # ...and 乾 "dry" in the same line still folds.
     ("乾轉界很乾淨", "乾转界很干净"),

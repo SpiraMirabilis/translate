@@ -88,6 +88,10 @@ PROTECTED_TERMS = {
     # Book 180's Swallowed Star crossover: the Qianwu Universe Nation (乾巫宇宙国),
     # its coins, dojo and continent. Simplified editions keep 乾; t2s gave 干巫.
     "乾巫": "乾巫",
+    # Book 184's 李乾风 (Li Qianfeng) and 徐乾 (Xu Qian of the 徐 family).
+    "李乾風": "李乾风",
+    "李乾风": "李乾风",
+    "徐乾": "徐乾",
     # 徵 is zhǐ, the fourth note of the pentatonic scale, not 征 "levy". OpenCC
     # knows 宫商角徵羽 and 變徵 but not the scale written with 、, nor book 106's
     # 徵音/徵神音 or the names 八徵日轮 and 血徵.
@@ -121,6 +125,11 @@ ZHU_MEDIAL = (
 # 著雍 is the Taisui year name; OpenCC leaves it alone and only our 著→着
 # pass would break it.
 ZHU_INITIAL = ("著名", "著作", "著称", "著述", "著者", "著录", "著雍")
+
+# 显著 straddles when 显 ends a verb that takes the particle: 彰显著霸道 is
+# 彰显+着 (book 182 ch18), likewise 凸显着 / 突显着. Rewritten to 着 before the
+# 显著 mask, unless 著 starts a zhù word of its own (彰显著名品牌).
+_ZHE_AFTER_XIAN = re.compile("(?<=[彰凸突])显著(?![名作称])")
 
 # A 著 closing a 《book title》 is the verb zhù, "authored by" (《结丹心得——慎独道人著》),
 # never the aspect particle — a particle cannot precede 》.
@@ -259,6 +268,7 @@ def _convert_one(text):
     text = _keep_bmp(text, _t2s(text))
     # Shield the zhù words (in their post-conversion form), then normalise the
     # remaining 著 to the simplified aspect particle 着.
+    text = _ZHE_AFTER_XIAN.sub("显着", text)
     text = _mask(text, ZHU_MEDIAL, table)
     text = _mask_re(text, _ZHU_INITIAL_RE, table)
     text = _mask_re(text, _ZHU_BEFORE_BRACKET, table)
