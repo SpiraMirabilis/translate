@@ -3,8 +3,9 @@
 Import one book from another t9 install's SQLite database into this one,
 under a fresh book id.
 
-Copies the book row, its chapters, entities, footnotes and the per-chapter
-entity index (chapter_entities), remapping every chapter/entity id. Columns
+Copies the book row, its chapters, entities (with their note/gender revision
+history), footnotes and the per-chapter entity index (chapter_entities),
+remapping every chapter/entity id. Columns
 are matched by name, so a source a few migrations behind or ahead imports
 cleanly; columns only one side has are left at their defaults.
 
@@ -16,7 +17,7 @@ What is deliberately NOT carried over:
     view_count   — their readers, not ours.
     is_public    — the book arrives private unless --public is passed, so it
                    can be looked over before it shows in the Library.
-Logs, comments, queue rows, revisions etc. are never copied.
+Logs, comments, queue rows, chapter revisions etc. are never copied.
 
 Everything is written in one transaction; a failure leaves nothing behind.
 
@@ -224,6 +225,27 @@ def main():
         for loser, survivor in merges.items():
             entity_map[loser] = entity_map[survivor]
 
+        # Note / gender history. notes_as_of reads it chronologically by id to
+        # rewind each note to the chapter being read, so without it every
+        # chapter would see the newest note (spoilers). Inserted in source id
+        # order; history of an entity not in this book is skipped.
+        rev_counts = {}
+        for table in ("entity_note_revisions", "entity_gender_revisions"):
+            if not src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                               (table,)).fetchone():
+                continue
+            cols = _shared_columns(db, conn, src, table, {"id"})
+            dt_cols = _datetime_columns(db, conn, table)
+            sql = _insert_sql(table, cols)
+            rows_rev = [_row_values(r, cols, dt_cols, book_id=new_book,
+                                    entity_id=entity_map[r["entity_id"]])
+                        for r in src.execute(f"SELECT * FROM {table} WHERE book_id = ? "
+                                             "ORDER BY id", (sb,))
+                        if r["entity_id"] in entity_map]
+            for i in range(0, len(rows_rev), BATCH):
+                cur.executemany(sql, rows_rev[i:i + BATCH])
+            rev_counts[table] = len(rows_rev)
+
         # Footnotes
         cols = _shared_columns(db, conn, src, "footnotes", {"id"})
         dt_cols = _datetime_columns(db, conn, "footnotes")
@@ -265,6 +287,8 @@ def main():
           f"{len(entity_map) - len(merges)} entities, {len(rows)} footnotes"
           + (f" ({len(merges)} merged by collation)" if merges else "")
           + (f"; skipped {skipped} index rows for foreign entities" if skipped else ""))
+    for t, n in rev_counts.items():
+        print(f"  {t}: {n}")
 
     if args.cover:
         upload_cover(new_book, args.cover)
