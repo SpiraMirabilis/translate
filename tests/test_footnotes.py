@@ -272,3 +272,80 @@ def test_occurrence_at_is_inverse_of_find_occurrence_with_brackets():
     for occ in (1, 2):
         li, col = fn.find_occurrence(prose, "Title", occ)
         assert fn.occurrence_at(prose, "Title", li, col) == occ
+
+
+# ---------------------------------------------------------------------------
+# Notification-line marker placement: on lines that markdown_notifications turns
+# into Markdown tables (whole-line 【…】 / [...], multi-span, speaker-labeled,
+# trailing-description, multi-line closer), the marker must stay INSIDE the
+# closing bracket — never outside — or markdown_notifications skips the line.
+# Inline prose mentions of 【…】 are unaffected and still hop.
+# ---------------------------------------------------------------------------
+def test_marker_stays_inside_whole_line_notification_brackets():
+    # Book 183 ch1 line 1: anchor spans the entire notification text.
+    line = "【Want to know what it feels like to fall in love? Want to truly… be alive?】"
+    inner = "Want to know what it feels like to fall in love? Want to truly… be alive?"
+    expected = "【Want to know what it feels like to fall in love? Want to truly… be alive?[1]】"
+    assert _place(line, inner) == expected
+    # Anchor itself includes the brackets or ends in "】": still inside "】".
+    assert _place(line, line) == expected
+    assert _place(line, "be alive?】") == expected
+
+
+def test_marker_hops_inner_quotes_but_stops_inside_notification_closer():
+    # Book 131 ch99: quoted line inside a whole-line notification.
+    line = '【"Hang the demons up in the azure sky!"】'
+    assert _place(line, "Hang the demons up in the azure sky!") == (
+        '【"Hang the demons up in the azure sky!"[1]】')
+    assert _place(line, line) == '【"Hang the demons up in the azure sky!"[1]】'
+
+
+def test_marker_handles_nested_brackets_inside_notification():
+    line = "【Li Yu: 【Video】】"
+    # Inner 【Video】 is inside the cell, so hopping the inner 】 stays safe.
+    assert _place(line, "Video") == "【Li Yu: 【Video】[1]】"
+    # Outer wrapper must not be hopped.
+    assert _place(line, "Li Yu: 【Video】") == "【Li Yu: 【Video】[1]】"
+
+
+def test_marker_stays_inside_multi_speaker_trailing_and_multiline_notifications():
+    assert _place("【A】 【B】", "A") == "【A[1]】 【B】"
+    assert _place("【A】 【B】", "【B】") == "【A】 【B[1]】"
+    assert _place("[Status: ok] [Scanning...]", "Status: ok") == "[Status: ok[1]] [Scanning...]"
+    assert _place("Molly: 【Because you were tested twice】", "Because you were tested twice") == (
+        "Molly: 【Because you were tested twice[1]】")
+    assert _place("【Food Appraisal】: An excellent chef.", "Food Appraisal") == (
+        "【Food Appraisal[1]】: An excellent chef.")
+    assert _place("【Professional Skills】:", "【Professional Skills】") == (
+        "【Professional Skills[1]】:")
+    assert _place("Upon settlement, the richer the rewards.】", "the richer the rewards.】") == (
+        "Upon settlement, the richer the rewards.[1]】")
+
+
+def test_inline_prose_lenticular_brackets_still_hop_and_keep_anchor():
+    line = "His ID was 【I'm Not Jiahao】."
+    assert _place(line, "I'm Not Jiahao") == "His ID was 【I'm Not Jiahao】[1]."
+    assert _place(line, "【I'm Not Jiahao】") == "His ID was 【I'm Not Jiahao】[1]."
+    assert fn.trim_notification_anchor(line, line.find("【"), line.find("】") + 1) == "【I'm Not Jiahao】"
+
+
+def test_trim_notification_anchor_and_table_fallback():
+    notif = "【Want to know… be alive?】"
+    assert fn.trim_notification_anchor(notif, 0, len(notif)) == "Want to know… be alive?"
+    tail_idx = notif.find("be alive?】")
+    assert fn.trim_notification_anchor(notif, tail_idx, len(notif)) == "be alive?"
+
+    row = "| Want to know… be alive? |"
+    assert fn.find_table_fallback_match(row, "【Want to know… be alive?】") == (
+        2, 25, "Want to know… be alive?")
+    assert fn.find_table_fallback_match(row, "be alive?】") == (16, 25, "be alive?")
+    # Never matches ordinary prose or separator rows.
+    assert fn.find_table_fallback_match("Want to know… be alive?", "【Want to know… be alive?】") is None
+    assert fn.find_table_fallback_match("| --- |", "【---】") is None
+
+
+def test_occurrence_at_is_inverse_for_whole_line_notification():
+    prose = ["【Want to know…?】", "【Want to know…?】"]
+    for occ in (1, 2):
+        li, col = fn.find_occurrence(prose, "Want to know…?", occ)
+        assert fn.occurrence_at(prose, "Want to know…?", li, col) == occ

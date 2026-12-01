@@ -58,8 +58,10 @@ Usage:
 import argparse
 import json
 
-from footnotes import (content_to_list, heading_languages, is_heading_line,
-                       marker_position, prose_end_index, renumber_chapter)
+from footnotes import (content_to_list, find_table_fallback_match,
+                       heading_languages, is_heading_line, marker_position,
+                       occurrence_at, prose_end_index, renumber_chapter,
+                       strip_footnotes, trim_notification_anchor)
 
 
 # ── importable library (no printing, no exits) ────────────────────────────────
@@ -102,6 +104,52 @@ HEADING_WARNING = ("first occurrence is in the chapter heading (line 0) — the 
                    "marker will land in the title")
 
 
+def _find_term_in_chapter(lines, term):
+    """Locate ``term`` in the prose portion of ``lines``.
+
+    Returns ``(line_idx, insert_at, anchor, occurrence)`` or None. When ``term``
+    includes the closing (and optionally opening) bracket of a notification
+    line (e.g. ``【…】`` or ``…】``), ``anchor`` is trimmed to the inner text so
+    it survives ``markdown_notifications`` converting the brackets into a pipe
+    table; if the chapter was already converted to a pipe table, falls back to
+    matching the inner text inside a table row.
+    """
+    prose_end = prose_end_index(lines)
+    prose = lines[:prose_end]
+    for li, line in enumerate(prose):
+        idx = line.find(term)
+        if idx != -1:
+            end = idx + len(term)
+            # Shared with render_footnotes so the marker the table
+            # re-renders lands exactly where this preview puts it.
+            pos = marker_position(line, idx, end)
+            anchor = trim_notification_anchor(line, idx, end)
+            occ = 1
+            if anchor != term:
+                stripped = strip_footnotes(lines)
+                s_idx = stripped[li].find(term) if li < len(stripped) else -1
+                if s_idx != -1:
+                    s_col = marker_position(stripped[li], s_idx, s_idx + len(term))
+                    occ = occurrence_at(stripped, anchor, li, s_col)
+            return li, pos, anchor, occ
+    if term.endswith("】"):
+        for li, line in enumerate(prose):
+            hit = find_table_fallback_match(line, term)
+            if hit is not None:
+                s, e, inner = hit
+                pos = marker_position(line, s, e)
+                stripped = strip_footnotes(lines)
+                s_hit = (find_table_fallback_match(stripped[li], term)
+                         if li < len(stripped) else None)
+                if s_hit is not None:
+                    s_col = marker_position(stripped[li], s_hit[0], s_hit[1])
+                    occ = occurrence_at(stripped, inner, li, s_col)
+                else:
+                    occ = 1
+                return li, pos, inner, occ
+    return None
+
+
 def plan_footnotes(footnotes, chapters, content, full_text, *, chapter=None,
                    heading_languages=None):
     """Decide where each {term: body} footnote goes.
@@ -117,14 +165,15 @@ def plan_footnotes(footnotes, chapters, content, full_text, *, chapter=None,
 
     Returns (plan, skipped, not_found):
       plan:      list of dicts ordered by (chapter, line_idx, insert_at), each
-                 {chapter, anchor, body, line_idx, insert_at, number,
-                  renumbers_existing, warning}. `number` is the previewed [n]
-                 after the chapter is renumbered; `renumbers_existing` is true
-                 when existing markers in that chapter shift; `warning` is a
-                 string when the anchor's first occurrence is line 0 AND that
-                 line reads as a heading (footnotes.is_heading_line, in
-                 `heading_languages`; None = any language), else None. Most
-                 chapters open straight into prose, where line 0 is fair game.
+                 {chapter, anchor, body, line_idx, insert_at, occurrence,
+                  number, renumbers_existing, warning}. `number` is the
+                 previewed [n] after the chapter is renumbered;
+                 `renumbers_existing` is true when existing markers in that
+                 chapter shift; `warning` is a string when the anchor's first
+                 occurrence is line 0 AND that line reads as a heading
+                 (footnotes.is_heading_line, in `heading_languages`; None = any
+                 language), else None. Most chapters open straight into prose,
+                 where line 0 is fair game.
       skipped:   terms whose body is already in the book
       not_found: terms with no prose occurrence in the searched chapters
     """
@@ -133,7 +182,7 @@ def plan_footnotes(footnotes, chapters, content, full_text, *, chapter=None,
     if chapter is not None and chapter not in content:
         raise ValueError(f"Chapter {chapter} is not a translated chapter of this book.")
 
-    by_ch = {}  # chapter -> list of (term, body, line_idx, insert_at)
+    by_ch = {}  # chapter -> list of (anchor, body, line_idx, insert_at, occurrence)
     skipped = []
     not_found = []
     for term, body in footnotes.items():
@@ -143,17 +192,11 @@ def plan_footnotes(footnotes, chapters, content, full_text, *, chapter=None,
         placed = False
         search_chapters = [chapter] if chapter is not None else chapters
         for cn in search_chapters:
-            prose_end = prose_end_index(content[cn])
-            for li, line in enumerate(content[cn][:prose_end]):
-                idx = line.find(term)
-                if idx != -1:
-                    # Shared with render_footnotes so the marker the table
-                    # re-renders lands exactly where this preview puts it.
-                    pos = marker_position(line, idx, idx + len(term))
-                    by_ch.setdefault(cn, []).append((term, body, li, pos))
-                    placed = True
-                    break
-            if placed:
+            hit = _find_term_in_chapter(content[cn], term)
+            if hit is not None:
+                li, pos, anchor, occ = hit
+                by_ch.setdefault(cn, []).append((anchor, body, li, pos, occ))
+                placed = True
                 break
         if not placed:
             not_found.append(term)
@@ -162,14 +205,16 @@ def plan_footnotes(footnotes, chapters, content, full_text, *, chapter=None,
     for cn in sorted(by_ch, key=lambda n: (n is None, n)):
         items = sorted(by_ch[cn], key=lambda x: (x[2], x[3]))
         # Preview the resulting numbering (the table-driven render reproduces it).
-        _new_lines, final_for_item, changed = renumber_chapter(content[cn], items)
-        for k, (term, body, li, pos) in enumerate(items):
+        _new_lines, final_for_item, changed = renumber_chapter(
+            content[cn], [(a, b, li, pos) for a, b, li, pos, _occ in items])
+        for k, (anchor, body, li, pos, occ) in enumerate(items):
             plan.append({
                 "chapter": cn,
-                "anchor": term,
+                "anchor": anchor,
                 "body": body,
                 "line_idx": li,
                 "insert_at": pos,
+                "occurrence": occ,
                 "number": final_for_item.get(k),
                 "renumbers_existing": bool(changed),
                 "warning": (HEADING_WARNING if li == 0 and is_heading_line(
@@ -200,7 +245,7 @@ def apply_footnote_plan(db, book_id, plan, chapter_id_by_num, is_source):
             fid = db.add_footnote(
                 book_id, chapter_id, item["anchor"], item["body"],
                 source_term=(item["anchor"] if is_source else None),
-                occurrence=1, is_source=is_source,
+                occurrence=item.get("occurrence", 1), is_source=is_source,
             )
             if fid is None:
                 raise RuntimeError(

@@ -501,3 +501,68 @@ class TestStatPanel:
         out = mod.transform_translated_lines(self.PANEL, ctx)
         assert "| Knife Work (Intermediate): 8604/10000 (Up to most dishes) |" in out
         assert "| Professional Skills: |" in out
+
+
+class TestTrailingFootnoteMarkers:
+    """Notification lines that already carry a footnote marker hugging the
+    closing bracket (`【…】[1]`) must still convert into tables with the marker
+    pulled inside the cell instead of being skipped."""
+
+    def test_single_notification_with_trailing_footnote_merges_into_table(self):
+        lines = [
+            "【Want to know what it feels like to fall in love? Want to truly… be alive?】[1]",
+            "",
+            "【YES/NO】",
+        ]
+        table = _to_tables(lines)
+        assert table == [
+            "| Want to know what it feels like to fall in love? Want to truly… be alive?[1] |",
+            "| --- |",
+            "| YES/NO |",
+        ]
+        # Round-trip reversal keeps [1] inside 【…】 and re-converts identically.
+        back = _from_tables(table)
+        assert back[0] == (
+            "【Want to know what it feels like to fall in love? Want to truly… be alive?[1]】")
+        assert _to_tables(back) == table
+
+    def test_multiple_trailing_markers_and_ascii_brackets(self):
+        assert _to_tables(["【Prompt】[1][2]"]) == ["| Prompt[1][2] |", "| --- |"]
+        assert _to_tables(["[System status: ok][1]"]) == ["| System status: ok[1] |", "| --- |"]
+
+    def test_multi_notification_line_with_hugging_markers(self):
+        assert _to_tables(["【A】[1] 【B】[2]"]) == [
+            "| A[1] |",
+            "| --- |",
+            "| B[2] |",
+        ]
+
+    def test_speaker_fold_with_trailing_footnote(self):
+        folded = _fold_speaker_line("Molly: 【Hello.】[1]", SPEAKERS)
+        assert folded == "【Molly: Hello.[1]】"
+        assert _to_tables([folded]) == ["| Molly: Hello.[1] |", "| --- |"]
+
+    def test_trailing_description_fold_with_footnote_on_label(self):
+        folded = _fold_trailing_line("【Food Appraisal】[1]: An excellent chef.")
+        assert folded == "【Food Appraisal[1]: An excellent chef.】"
+        assert _to_tables([folded]) == ["| Food Appraisal[1]: An excellent chef. |", "| --- |"]
+
+    def test_stat_panel_header_with_footnote(self):
+        lines = ["【Professional Skills】[1]:", "", "Knife Work (Intermediate): 8604/10000"]
+        assert _to_tables(lines, stat_panel=True) == [
+            "| Professional Skills[1]: |",
+            "| --- |",
+            "| Knife Work (Intermediate): 8604/10000 |",
+        ]
+
+    def test_multiline_notification_with_trailing_footnote(self):
+        lines = [
+            "【Mission Issued: teach her swordsmanship.",
+            "",
+            "Upon settlement, the richer the rewards.】[1]",
+        ]
+        assert _to_tables(lines) == [
+            "| Mission Issued: teach her swordsmanship. |",
+            "| --- |",
+            "| Upon settlement, the richer the rewards.[1] |",
+        ]

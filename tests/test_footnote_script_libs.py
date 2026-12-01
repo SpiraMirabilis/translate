@@ -149,6 +149,62 @@ def test_apply_rejects_unknown_chapter(book):
                                {1: 1}, 0)
 
 
+@pytest.mark.parametrize("term", [
+    "Want to know what it feels like to fall in love? Want to truly… be alive?",
+    "【Want to know what it feels like to fall in love? Want to truly… be alive?】",
+    "be alive?】",
+])
+def test_add_footnotes_notification_line_stays_inside_brackets_and_survives_tables(db, term):
+    """Book 183 ch1 line 1: whether the anchor sits inside 【…】 or ends in '】',
+    the marker stays inside '】', markdown_notifications merges it into the
+    table, and a later rerender still anchors without orphaning."""
+    from modules.markdown_notifications_module import _to_tables
+    book_id = db.create_book("Sim Book", "Author")
+    ch_id = db.save_chapter(book_id, 1, "The Secret Admirer",
+                            ["【想體驗戀愛的感覺嗎？】", "", "【YES/NO】"],
+                            ["【Want to know what it feels like to fall in love? Want to truly… be alive?】",
+                             "", "【YES/NO】"])
+    text = af.load_book_text(db, book_id)
+    plan, skipped, not_found = af.plan_footnotes(
+        {term: "Terror Infinity allusion."},
+        text["chapters"], text["content"], text["full_text"])
+    assert not skipped and not not_found and len(plan) == 1
+    assert not plan[0]["anchor"].endswith("】")
+    af.apply_footnote_plan(db, book_id, plan, text["chapter_id_by_num"], 0)
+
+    lines = _content(db, book_id, 1)
+    assert lines[0] == "【Want to know what it feels like to fall in love? Want to truly… be alive?[1]】"
+
+    # Markdown notifications converts and merges both notification lines cleanly.
+    tabled = _to_tables(lines)
+    assert tabled[:3] == [
+        "| Want to know what it feels like to fall in love? Want to truly… be alive?[1] |",
+        "| --- |",
+        "| YES/NO |",
+    ]
+
+    # After table conversion, re-rendering footnotes keeps the anchor active.
+    db.save_chapter(book_id, 1, "The Secret Admirer",
+                    ["【想體驗戀愛的感覺嗎？】", "", "【YES/NO】"], tabled)
+    assert db.get_book_footnotes(book_id)[0]["status"] == "active"
+    assert _content(db, book_id, 1)[0] == (
+        "| Want to know what it feels like to fall in love? Want to truly… be alive?[1] |")
+
+
+def test_add_footnotes_bracketed_term_matches_already_converted_table_row(db):
+    book_id = db.create_book("Tabled Book", "Author")
+    db.save_chapter(book_id, 1, "One", ["【想體驗戀愛的感覺嗎？】"],
+                    ["| Want to know… be alive? |", "| --- |", "| YES/NO |"])
+    text = af.load_book_text(db, book_id)
+    plan, _, not_found = af.plan_footnotes(
+        {"【Want to know… be alive?】": "Terror Infinity."},
+        text["chapters"], text["content"], text["full_text"])
+    assert not not_found and len(plan) == 1
+    assert plan[0]["anchor"] == "Want to know… be alive?"
+    af.apply_footnote_plan(db, book_id, plan, text["chapter_id_by_num"], 0)
+    assert _content(db, book_id, 1)[0] == "| Want to know… be alive?[1] |"
+
+
 # ── delete_footnote ──────────────────────────────────────────────────────────
 
 @pytest.fixture

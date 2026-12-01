@@ -42,24 +42,198 @@ CLOSER_FOR = {
     "“": "”", "‘": "’", '"': '"', "'": "'", "(": ")", "[": "]", "{": "}",
 }
 
+# Notification bracket styles that modules/markdown_notifications_module.py
+# consumes when converting notification lines into Markdown tables. A marker
+# sitting OUTSIDE one of these outer closers (e.g. `【…】[1]`) prevents the
+# line from matching as a notification, so markers on notification lines stay
+# INSIDE the closing bracket (`【…[1]】`). Inline prose mentions like
+# `【Skill Acquired】 flashed past` are not notification lines and still hop.
+_NOTIF_BRACKETS = (("【", "】"), ("[", "]"))
+_SPEAKER_PREFIX_RE = re.compile(r"^[^【】\[\]|]*[^\s:：【】\[\]|][:：]\s*")
+_PIPE_ROW_RE = re.compile(r"^(\s*\|)(.*)(\|\s*)$")
+_PIPE_SEP_RE = re.compile(r"^:?-+:?$")
+
+
+def _scan_notif_spans(s, offset=0):
+    """If ``s`` is a whitespace-separated run of 1+ balanced, non-numeric
+    ``【…】`` / ``[...]`` spans, return ``[(open_idx, close_idx), ...]`` shifted
+    by ``offset``, else None."""
+    spans = []
+    i, n = 0, len(s)
+    while i < n:
+        if s[i].isspace():
+            i += 1
+            continue
+        pair = next((p for p in _NOTIF_BRACKETS if s[i] == p[0]), None)
+        if pair is None:
+            return None
+        opener, closer = pair
+        depth = 0
+        j = i
+        while j < n:
+            if s[j] == opener:
+                depth += 1
+            elif s[j] == closer:
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if depth != 0:
+            return None
+        if opener == "[" and s[i + 1:j].strip().isdigit():
+            return None
+        spans.append((offset + i, offset + j))
+        i = j + 1
+    return spans or None
+
+
+def _notification_bracket_spans(line):
+    """Return ``[(open_idx, close_idx), ...]`` for the outer notification
+    brackets that ``markdown_notifications_module`` consumes on ``line``.
+
+    ``open_idx`` is None when the line only carries the closing bracket of a
+    multi-line notification opened on an earlier line. Inline prose mentions
+    (``【Skill Acquired】 flashed past``) return ``[]``.
+    """
+    if not isinstance(line, str):
+        return []
+    ls = len(line) - len(line.lstrip())
+    rs = len(line.rstrip())
+    s = line[ls:rs]
+    if not s:
+        return []
+
+    # 1. Whole-line single or multi-span notification: 【…】, 【A】 【B】, [A] [B].
+    spans = _scan_notif_spans(s, ls)
+    if spans is not None:
+        return spans
+
+    # 2. Speaker-labeled notification: `Molly: 【…】`, `Bullet comments: 【…】`.
+    m = _SPEAKER_PREFIX_RE.match(s)
+    if m:
+        rest_spans = _scan_notif_spans(s[m.end():], ls + m.end())
+        if rest_spans is not None and len(rest_spans) == 1:
+            return rest_spans
+
+    # 3. Trailing-description / stat-panel heading: `【Label】: …` or `【Label】:`.
+    pair = next((p for p in _NOTIF_BRACKETS if s[0] == p[0]), None)
+    if pair is not None:
+        opener, closer = pair
+        depth = 0
+        for j, ch in enumerate(s):
+            if ch == opener:
+                depth += 1
+            elif ch == closer:
+                depth -= 1
+                if depth == 0:
+                    if not (opener == "[" and s[1:j].strip().isdigit()):
+                        tail = s[j + 1:]
+                        if tail.startswith((":", "：")):
+                            after_colon = tail[1:].lstrip()
+                            if not after_colon or _scan_notif_spans(after_colon) is None:
+                                return [(ls, ls + j)]
+                    break
+
+    # 4. Multi-line notification closing line: `…the richer the rewards.】`.
+    for opener, closer in _NOTIF_BRACKETS:
+        if s.endswith(closer) and s.count(closer) > s.count(opener):
+            return [(None, ls + len(s) - 1)]
+
+    return []
+
+
+def trim_notification_anchor(line, start, end):
+    """If ``line[start:end]`` includes the outer closing (and optionally
+    opening) bracket of a notification wrapper on ``line``, return the inner
+    text without those consumed wrapper brackets; else return ``line[start:end]``.
+
+    ``markdown_notifications`` consumes the outer ``【…】`` / ``[...]`` when
+    turning the line into a table row, so an anchor stored with those brackets
+    would orphan on the next footnote re-render. Inline prose brackets are
+    untouched.
+    """
+    spans = _notification_bracket_spans(line)
+    if not spans:
+        return line[start:end]
+    new_start, new_end = start, end
+    for open_idx, close_idx in spans:
+        if new_end > new_start and new_end - 1 == close_idx:
+            new_end -= 1
+            if open_idx is not None and new_start == open_idx and new_start < new_end:
+                new_start += 1
+            break
+    trimmed = line[new_start:new_end]
+    return trimmed if trimmed.strip() else line[start:end]
+
+
+def find_table_fallback_match(line, term):
+    """When ``term`` ends with a notification closer (``【…】`` or ``…】``) and
+    was not found verbatim because ``markdown_notifications`` already converted
+    the line into a pipe-table row ``| … |``, locate the corresponding inner
+    text inside ``line``. Returns ``(start, end, inner_anchor)`` or None."""
+    if not isinstance(line, str) or not term or not term.endswith("】"):
+        return None
+    m = _PIPE_ROW_RE.match(line)
+    if not m:
+        return None
+    cell = m.group(2)
+    if _PIPE_SEP_RE.match(cell.strip()):
+        return None
+    # Single-column notification table row has no unescaped interior pipe.
+    prev = ""
+    for ch in cell:
+        if ch == "|" and prev != "\\":
+            return None
+        prev = ch
+    cell_offset = len(m.group(1))
+    if term.startswith("【") and len(term) > 2:
+        inner = term[1:-1]
+        if not inner.strip():
+            return None
+        idx = cell.find(inner)
+        if idx == -1:
+            return None
+        return cell_offset + idx, cell_offset + idx + len(inner), inner
+    inner = term[:-1]
+    if not inner.strip():
+        return None
+    trimmed_cell = cell.rstrip()
+    if trimmed_cell.endswith(inner):
+        idx = len(trimmed_cell) - len(inner)
+        return cell_offset + idx, cell_offset + idx + len(inner), inner
+    return None
+
 
 def marker_position(line, start, end):
     """Where a footnote marker for line[start:end] should be inserted.
 
-    Normally that is `end` (immediately after the term). Two adjustments:
+    Normally that is `end` (immediately after the term). Three adjustments:
 
     1. A marker never lands *inside* a word. An anchor that happens to match a
        prefix of a longer word — "widow" in "widowed", "Licentiate" in
        "Licentiates" — advances to the end of that word, so the rendering is
        "widowed[3]" rather than "widow[3]ed".
-    2. If the term is wrapped in a matching bracket/quote pair, the marker hops
-       outside the closer — repeatedly, so nested wrappers like 《"Title"》 are
-       handled too. This runs after (1), so "(Licentiates)" still hops the paren.
+    2. On a notification line (whole-line ``【…】`` / ``[...]``, multi-span
+       notification, speaker-labeled or trailing-description notification, or
+       multi-line closer), a marker never lands *outside* the notification's
+       closing bracket — whether the anchor itself ended with ``】`` or sits
+       just before it — so ``markdown_notifications`` still converts the line
+       into a table.
+    3. Otherwise, if the term is wrapped in a matching bracket/quote pair, the
+       marker hops outside the closer — repeatedly, so nested wrappers like
+       ``《"Title"》`` or ``【"Quote"】`` (hopping ``"`` but stopping inside
+       ``】``) are handled too. This runs after (1), so "(Licentiates)" still
+       hops the paren.
     """
     if 0 < end < len(line) and line[end - 1].isalnum() and line[end].isalnum():
         while end < len(line) and line[end].isalnum():
             end += 1
+    notif_closers = {close_idx for _, close_idx in _notification_bracket_spans(line)}
+    if end > start and (end - 1) in notif_closers:
+        end -= 1
     while 0 < start and end < len(line) and CLOSER_FOR.get(line[start - 1]) == line[end]:
+        if end in notif_closers:
+            break
         start -= 1
         end += 1
     return end

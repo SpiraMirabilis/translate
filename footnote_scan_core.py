@@ -853,6 +853,50 @@ def chapter_prose(db, chapter_id):
     return strip_footnotes(content_to_list(ch.get("content")))
 
 
+def _resolve_anchor(prose, term, languages=None):
+    """(line_idx, marker_col, occurrence, anchor) of the first match of ``term``,
+    or None. Case-sensitive, like render_footnotes.
+
+    Line 0 is skipped only when it reads as a heading (footnotes.is_heading_line
+    in ``languages``; None = any language) — most chapters open straight into
+    prose. render_footnotes counts a skipped heading's matches, so a term that
+    is also in the title is stored as occurrence 2.
+
+    When ``term`` includes the outer closing (and optionally opening) bracket of
+    a notification line (e.g. ``【…】`` or ``…】``), ``anchor`` is trimmed to the
+    inner text so it survives ``markdown_notifications`` converting the brackets
+    into a pipe table; if the chapter was already converted to a pipe table,
+    falls back to matching the inner text inside a table row."""
+    from footnotes import (find_table_fallback_match, is_heading_line,
+                           marker_position, occurrence_at,
+                           trim_notification_anchor)
+    if not term or not prose:
+        return None
+    start = 1 if is_heading_line(prose[0], languages) else 0
+    for li in range(start, len(prose)):
+        line = prose[li]
+        idx = line.find(term)
+        if idx != -1:
+            end = idx + len(term)
+            col = marker_position(line, idx, end)
+            anchor = trim_notification_anchor(line, idx, end)
+            if anchor != term:
+                occ = occurrence_at(prose, anchor, li, col)
+            else:
+                head = prose[0].count(term) if start else 0
+                occ = head + 1
+            return li, col, occ, anchor
+    if term.endswith("】"):
+        for li in range(start, len(prose)):
+            hit = find_table_fallback_match(prose[li], term)
+            if hit is not None:
+                s, e, inner = hit
+                col = marker_position(prose[li], s, e)
+                occ = occurrence_at(prose, inner, li, col)
+                return li, col, occ, inner
+    return None
+
+
 def locate_anchor(prose, term, languages=None):
     """(line_idx, marker_col, occurrence) of the first match of ``term``, or
     None. Case-sensitive, like render_footnotes.
@@ -861,16 +905,8 @@ def locate_anchor(prose, term, languages=None):
     in ``languages``; None = any language) — most chapters open straight into
     prose. render_footnotes counts a skipped heading's matches, so a term that
     is also in the title is stored as occurrence 2."""
-    from footnotes import is_heading_line, marker_position
-    if not term or not prose:
-        return None
-    start = 1 if is_heading_line(prose[0], languages) else 0
-    head = prose[0].count(term) if start else 0
-    for li in range(start, len(prose)):
-        idx = prose[li].find(term)
-        if idx != -1:
-            return li, marker_position(prose[li], idx, idx + len(term)), head + 1
-    return None
+    res = _resolve_anchor(prose, term, languages)
+    return res[:3] if res is not None else None
 
 
 def book_heading_languages(db, book_id):
@@ -880,9 +916,10 @@ def book_heading_languages(db, book_id):
 
 def _placement(row, prose, anchors, bodies, languages=None):
     """(location, None) when ``row`` can be placed in ``prose``, else
-    (None, reason). ``anchors`` are the book's footnote anchors (lower-cased),
-    ``bodies`` its footnote bodies, ``languages`` the book's heading
-    languages (see locate_anchor)."""
+    (None, reason). ``location`` is ``(line_idx, marker_col, occurrence, anchor)``.
+    ``anchors`` are the book's footnote anchors (lower-cased), ``bodies`` its
+    footnote bodies, ``languages`` the book's heading languages (see
+    locate_anchor)."""
     term = (row.get("term_en") or "").strip()
     if len(term) < 2:
         return None, "no English term"
@@ -890,9 +927,14 @@ def _placement(row, prose, anchors, bodies, languages=None):
         return None, "already footnoted in this book"
     if (row.get("body") or "").strip() in bodies:
         return None, "the same note is already in this book"
-    loc = locate_anchor(prose, term, languages)
+    loc = _resolve_anchor(prose, term, languages)
     if loc is None:
         return None, "term not found in the translation"
+    anchor = loc[3]
+    if len(anchor) < 2:
+        return None, "no English term"
+    if anchor.lower() in anchors:
+        return None, "already footnoted in this book"
     return loc, None
 
 
@@ -951,14 +993,17 @@ def apply_inline_candidates(db, book_id, chapter_number, chapter_id, incoming=()
         }
         if not term or term.lower() in other_anchors:
             continue
-        loc = locate_anchor(prose, term, langs)
+        loc = _resolve_anchor(prose, term, langs)
         if loc is None:
             continue
-        if db.update_footnote(fn["id"], anchor=term, occurrence=loc[2]):
-            db.update_footnote_candidate(r["id"], term_en=term)
-            fn["anchor"] = term
-            anchors.add(term.lower())
-            out["reanchored"].append(dict(r, term_en=term))
+        anchor = loc[3]
+        if anchor.lower() in other_anchors:
+            continue
+        if db.update_footnote(fn["id"], anchor=anchor, occurrence=loc[2]):
+            db.update_footnote_candidate(r["id"], term_en=anchor)
+            fn["anchor"] = anchor
+            anchors.add(anchor.lower())
+            out["reanchored"].append(dict(r, term_en=anchor))
             changed = True
 
     # 2. Place the pending rows, reading order, up to the cap. The cap is per
@@ -993,7 +1038,7 @@ def apply_inline_candidates(db, book_id, chapter_number, chapter_id, incoming=()
     placeable.sort(key=lambda p: (p[0][0], p[0][1], p[1]["id"]))
     placed_count = 0
     for loc, r in placeable:
-        term = r["term_en"].strip()
+        term = loc[3]
         if term.lower() in anchors:
             out["unplaced"].append((r, "term already footnoted in this book"))
             continue
@@ -1099,12 +1144,15 @@ def edit_candidate(db, cand_id, term_en=None, body=None):
                       if f["id"] != fn["id"]}
             if term.lower() in others:
                 raise CandidateActionError(f"{term!r} is already footnoted in this book.")
-            loc = locate_anchor(chapter_prose(db, fn["chapter_id"]) or [], term,
-                                book_heading_languages(db, row["book_id"]))
+            loc = _resolve_anchor(chapter_prose(db, fn["chapter_id"]) or [], term,
+                                  book_heading_languages(db, row["book_id"]))
             if loc is None:
                 raise CandidateActionError(
                     f"{term!r} is not in chapter {row['chapter_number']}'s translation"
                     " (the match is case-sensitive and skips a heading line).")
+            term = loc[3]
+            if term.lower() in others:
+                raise CandidateActionError(f"{term!r} is already footnoted in this book.")
             changes.update(anchor=term, occurrence=loc[2])
         if body is not None and body.strip() != (fn.get("body") or ""):
             changes["body"] = body.strip()
@@ -1134,7 +1182,7 @@ def place_candidate(db, cand_id):
                              book_heading_languages(db, row["book_id"]))
     if reason:
         raise CandidateActionError(f"Cannot place: {reason}.")
-    fid = db.add_footnote(row["book_id"], ch["id"], row["term_en"].strip(),
+    fid = db.add_footnote(row["book_id"], ch["id"], loc[3],
                           row["body"].strip(),
                           source_term=(row.get("term_zh") or "").strip() or None,
                           occurrence=loc[2])

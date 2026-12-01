@@ -205,13 +205,32 @@ _BARE_HEADER_RE = re.compile(r"^[^【】\[\]|:：。．!?！？]{1,40}[:：]$")
 # Longest stat-panel section we will scan, in raw lines. With chapter_spacing's
 # double-spacing that is ~100 entries.
 _MAX_PANEL_SPAN = 200
+# Inline footnote markers hugging a notification's closing bracket with no
+# whitespace (`【…】[1]`, `[Note][1][2]`). Absorbed inside the cell so a line
+# whose footnote landed outside the bracket still boxes up as a table instead
+# of being skipped.
+_TRAILING_FN_RE = re.compile(r"((?:\[\d+\])+)$")
+_LEADING_FN_RE = re.compile(r"((?:\[\d+\])+)")
 
 
 def _notif(line):
-    """Return the inner text of a whole-line 【…】 / [...] notification, else None."""
+    """Return the inner text of a whole-line 【…】 / [...] notification, else None.
+
+    Trailing footnote markers hugging the closing bracket (`【…】[1]`) are
+    pulled inside the returned cell text (`…[1]`) so the notification still
+    converts into a table row.
+    """
     if not isinstance(line, str):
         return None
-    m = _NOTIF_RE.match(line)
+    s = line.strip()
+    fn_tail = ""
+    m_fn = _TRAILING_FN_RE.search(s)
+    if m_fn and m_fn.start() > 0 and s[m_fn.start() - 1] in ("】", "]"):
+        prefix = s[:m_fn.start()]
+        if not (prefix.startswith("[") and prefix.endswith("]") and prefix[1:-1].strip().isdigit()):
+            fn_tail = m_fn.group(1)
+            s = prefix
+    m = _NOTIF_RE.match(s)
     if not m:
         return None
     # Exactly one of the two alternation groups matched.
@@ -220,7 +239,7 @@ def _notif(line):
     # notification — swallowing it into a table breaks the footnote system.
     if m.group(2) is not None and inner.strip().isdigit():
         return None
-    return inner
+    return (inner.rstrip() + fn_tail) if fn_tail else inner
 
 
 def _bracket_spans(line):
@@ -231,7 +250,10 @@ def _bracket_spans(line):
     Nesting is depth-tracked per style, so ``【Li Yu: 【Video】】`` is ONE span,
     while ``[A] [B]`` is two. Any non-whitespace character outside a group
     (ordinary prose around a bracketed term) → None; so does an unbalanced
-    bracket, which belongs to the multi-line block path instead.
+    bracket, which belongs to the multi-line block path instead. Footnote
+    markers hugging a non-numeric span with no whitespace (``【A】[1]``) are
+    folded inside that span (``【A[1]】``) so downstream matchers keep them in
+    the cell; whitespace-separated numeric spans (``[Note] [3]``) stay separate.
     """
     if not isinstance(line, str):
         return None
@@ -260,8 +282,14 @@ def _bracket_spans(line):
             j += 1
         if depth != 0:
             return None  # unbalanced — not a whole-line run
-        spans.append(s[i:j + 1])
+        span = s[i:j + 1]
         i = j + 1
+        if not (opener == "[" and span[1:-1].strip().isdigit()):
+            m_fn = _LEADING_FN_RE.match(s, i)
+            if m_fn:
+                span = span[:-1] + m_fn.group(1) + span[-1]
+                i = m_fn.end()
+        spans.append(span)
     return spans or None
 
 
@@ -338,11 +366,16 @@ def _multiline_notif(lines, i):
         if depth < 0:
             return None  # more closers than openers — unbalanced, leave alone
         if depth == 0:
+            fn_tail = ""
+            m_fn = _TRAILING_FN_RE.search(s)
+            if m_fn and m_fn.start() > 0 and s[:m_fn.start()].endswith(closer):
+                fn_tail = m_fn.group(1)
+                s = s[:m_fn.start()]
             if not s.endswith(closer):
                 return None  # closer mid-line — not a whole-line block
             tail = s[:-len(closer)].strip()
-            if tail:
-                cells.append(tail)
+            if tail or fn_tail:
+                cells.append(tail + fn_tail)
             return (cells, j) if cells else None
         cells.append(s)
     return None
@@ -355,7 +388,8 @@ def _leading_span(line):
     ``span`` includes its brackets and is depth-matched, so ``【A: 【B】】: x``
     yields the whole outer group; ``tail`` is whatever follows it, stripped of
     trailing whitespace. A group that never closes on this line (the multi-line
-    block case) returns None.
+    block case) returns None. Footnote markers hugging the closing bracket of a
+    non-numeric span (``【Food Appraisal】[1]: …``) are folded inside ``span``.
     """
     if not isinstance(line, str):
         return None
@@ -373,7 +407,14 @@ def _leading_span(line):
         elif ch == closer:
             depth -= 1
             if depth == 0:
-                return s[:j + 1], s[j + 1:]
+                span = s[:j + 1]
+                rest = s[j + 1:]
+                if not (opener == "[" and span[1:-1].strip().isdigit()):
+                    m_fn = _LEADING_FN_RE.match(rest)
+                    if m_fn:
+                        span = span[:-1] + m_fn.group(1) + span[-1]
+                        rest = rest[m_fn.end():]
+                return span, rest
     return None
 
 

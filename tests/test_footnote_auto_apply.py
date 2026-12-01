@@ -108,6 +108,59 @@ def test_a_prose_line_0_takes_the_marker(db):
     assert _content(db, chapter_id)[0] == "Chen Yuan looked at the straw dogs[1]."
 
 
+@pytest.mark.parametrize("term_en", [
+    "Want to know what it feels like to fall in love? Want to truly… be alive?",
+    "【Want to know what it feels like to fall in love? Want to truly… be alive?】",
+    "be alive?】",
+])
+def test_auto_apply_keeps_marker_inside_notification_brackets(db, term_en):
+    """Automated inline placement on a 【…】 notification puts [1] inside '】'
+    and strips outer notification brackets from the stored anchor so it survives
+    markdown_notifications converting the line to a table."""
+    from modules.markdown_notifications_module import _to_tables
+    src = ["【想體驗戀愛的感覺嗎？想真正的……活著嗎？】", "", "【YES/NO】"]
+    tr = ["【Want to know what it feels like to fall in love? Want to truly… be alive?】",
+          "", "【YES/NO】"]
+    book_id = db.create_book("Sim", "Author")
+    chapter_id = db.save_chapter(book_id, 1, "The Secret Admirer", src, tr)
+    cand = {"term_zh": "想真正的……活著嗎", "term_en": term_en,
+            "body": "Terror Infinity allusion.", "sentence": src[0]}
+    core.persist_inline_candidates(db, book_id, 1, "The Secret Admirer",
+                                   "test:model", "\n".join(src), [cand])
+    res = core.apply_inline_candidates(db, book_id, 1, chapter_id,
+                                       incoming=[cand], cap=4)
+    assert len(res["placed"]) == 1
+    content = _content(db, chapter_id)
+    assert content[0] == "【Want to know what it feels like to fall in love? Want to truly… be alive?[1]】"
+    assert not db.get_book_footnotes(book_id)[0]["anchor"].endswith("】")
+
+    tabled = _to_tables(content)
+    assert tabled[:3] == [
+        "| Want to know what it feels like to fall in love? Want to truly… be alive?[1] |",
+        "| --- |",
+        "| YES/NO |",
+    ]
+
+
+def test_auto_apply_matches_bracketed_term_against_already_tabled_chapter(db):
+    """When markdown_notifications ran before auto-apply, a candidate whose
+    term_en still carries 【…】 from the translator's JSON still places into
+    the pipe-table row."""
+    src = ["【想體驗戀愛的感覺嗎？】"]
+    tr = ["| Want to know… be alive? |", "| --- |", "| YES/NO |"]
+    book_id = db.create_book("Sim Table", "Author")
+    chapter_id = db.save_chapter(book_id, 1, "One", src, tr)
+    cand = {"term_zh": "想體驗戀愛的感覺嗎", "term_en": "【Want to know… be alive?】",
+            "body": "Terror Infinity allusion.", "sentence": src[0]}
+    core.persist_inline_candidates(db, book_id, 1, "One",
+                                   "test:model", "\n".join(src), [cand])
+    res = core.apply_inline_candidates(db, book_id, 1, chapter_id,
+                                       incoming=[cand], cap=4)
+    assert len(res["placed"]) == 1
+    assert db.get_book_footnotes(book_id)[0]["anchor"] == "Want to know… be alive?"
+    assert _content(db, chapter_id)[0] == "| Want to know… be alive?[1] |"
+
+
 def test_the_cap_places_in_reading_order_and_leaves_the_rest_pending(db):
     book_id, chapter_id = _chapter(db)
     # Model order is the reverse of reading order.
