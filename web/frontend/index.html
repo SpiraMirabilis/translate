@@ -11,14 +11,20 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Literata:ital,opsz,wght@0,7..72,400..700;1,7..72,400..700&display=swap" rel="stylesheet" />
     <link rel="alternate" type="application/rss+xml" title="Recently Translated Chapters" href="/api/public/feed.rss" />
-    <!-- ES5-only pre-paint theme sync: prevents a dark flash on reload for Light/Sepia readers -->
+    <!-- ES5-only pre-paint theme sync: prevents a dark flash on reload for Light/Sepia readers.
+         Reader pages only: this shell is shared with the admin app, which is always dark.
+         data-reader-host is added by the public process (web/app_factory.py::_public_page),
+         whose "/" is the Library; on the admin host only the /library, /read and
+         /books/N/read paths qualify. -->
     <script>
       (function () {
         try {
+          var el = document.documentElement;
+          if (!el.hasAttribute('data-reader-host') &&
+              !/^\/(library|read|books\/\d+\/read)(\/|$)/.test(window.location.pathname)) return;
           var raw = window.localStorage.getItem('reader-prefs');
           var prefs = raw ? JSON.parse(raw) : null;
           var t = prefs && (prefs.theme === 'light' || prefs.theme === 'sepia' || prefs.theme === 'dark') ? prefs.theme : 'dark';
-          var el = document.documentElement;
           el.setAttribute('data-theme', t);
           if (t === 'dark') { el.classList.add('dark'); } else { el.classList.remove('dark'); }
           var colors = { dark: '#0f172a', light: '#fafaf9', sepia: '#fffbeb' };

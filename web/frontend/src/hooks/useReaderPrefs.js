@@ -47,6 +47,25 @@ export const FONT_MAP = {
   mono:  '"JetBrains Mono", "Fira Code", monospace',
 }
 
+// The reader theme is written onto <html>/<body> (data-theme, the `dark` class,
+// inline backgrounds) so the page behind the reader matches it. The admin app
+// shares that document and is always dark, so when the last component using
+// the theme unmounts, the document goes back to the shell's own state.
+// Counted rather than reset per unmount: Reader and its settings modal both
+// use this hook, and closing the modal must not strip the open Reader's theme.
+let documentThemeUsers = 0
+
+function resetDocumentTheme() {
+  const el = document.documentElement
+  el.removeAttribute('data-theme')
+  el.classList.add('dark')
+  el.style.removeProperty('color-scheme')
+  el.style.removeProperty('background-color')
+  if (document.body) document.body.style.removeProperty('background-color')
+  const meta = document.querySelector('meta[name="theme-color"]')
+  if (meta) meta.setAttribute('content', THEME_META_COLOR.dark)
+}
+
 export function useReaderPrefs() {
   const [prefs, setPrefs] = useLocalStorage('reader-prefs', DEFAULTS)
 
@@ -58,6 +77,7 @@ export function useReaderPrefs() {
     if (typeof document === 'undefined') return
     const el = document.documentElement
     const bgHex = THEME_META_COLOR[themeKey]
+    documentThemeUsers += 1
     el.setAttribute('data-theme', themeKey)
     el.classList.toggle('dark', themeKey === 'dark')
     el.style.colorScheme = themeKey === 'dark' ? 'dark' : 'light'
@@ -67,6 +87,10 @@ export function useReaderPrefs() {
     }
     const meta = document.querySelector('meta[name="theme-color"]')
     if (meta) meta.setAttribute('content', bgHex)
+    return () => {
+      documentThemeUsers -= 1
+      if (documentThemeUsers === 0) resetDocumentTheme()
+    }
   }, [themeKey])
 
   const contentStyle = {

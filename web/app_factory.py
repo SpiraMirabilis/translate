@@ -494,8 +494,17 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     # ------------------------------------------------------------------
     def _public_page(html: str) -> str:
         """Add the Google Tag Manager snippet in the public process only —
-        the admin host serves the same pages and stays out of analytics."""
-        return analytics.with_gtm(html) if public_only else html
+        the admin host serves the same pages and stays out of analytics.
+
+        Also marks <html data-reader-host>: index.html's pre-paint script
+        applies the reader's light/sepia theme only on reader pages, and on
+        this host every page is one — including "/", which on the admin host
+        is the (always dark) dashboard."""
+        if not public_only:
+            return html
+        if "data-reader-host" not in html:
+            html = html.replace("<html", "<html data-reader-host", 1)
+        return analytics.with_gtm(html)
 
     def _public_catalog_allowed() -> bool:
         """The same public-library gate as /api/public/*, for the pages that
