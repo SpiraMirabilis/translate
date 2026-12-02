@@ -254,6 +254,30 @@ export default function ReaderSettings({ open, onClose, prefs, setPrefs, hasSour
             )}
           </div>
 
+          {/* Reading progress bar */}
+          <div>
+            <span className={`text-xs font-medium ${t.subtleText} uppercase tracking-wider`}>Progress Bar</span>
+            <div className="flex gap-2 mt-2" role="group" aria-label="Reading progress bar">
+              {[
+                { id: false, label: 'Off' },
+                { id: true,  label: 'On'  },
+              ].map(opt => (
+                <button
+                  key={String(opt.id)}
+                  type="button"
+                  aria-pressed={(prefs.showProgressBar !== false) === opt.id}
+                  onClick={() => update('showProgressBar', opt.id)}
+                  className={`flex-1 py-2 rounded-lg border text-sm font-medium transition-all ${optClass((prefs.showProgressBar !== false) === opt.id)}`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <p className={`text-xs ${t.subtleText} mt-1.5`}>
+              Shows chapter reading progress along the top edge of the screen.
+            </p>
+          </div>
+
           {/* Source / Translation toggle */}
           {hasSource && (
             <div>

@@ -16,6 +16,8 @@ const DEFAULTS = {
   // marked, so the prose stays clean.
   highlightTerms: true,
   highlightCharactersOnly: true,
+  // 2px reading progress bar pinned to the top viewport edge.
+  showProgressBar: true,
 }
 
 // Responsive horizontal padding lets the Margins setting visibly take effect on

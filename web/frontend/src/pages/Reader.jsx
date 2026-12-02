@@ -499,12 +499,25 @@ export default function Reader({ isPublic = false }) {
     }
   }, [flushScrollRatio])
 
+  const showProgressBar = prefs.showProgressBar !== false
+
+  // Keep scrollPct accurate when the progress bar is toggled back on mid-chapter.
+  useEffect(() => {
+    if (!showProgressBar) return
+    const el = contentRef.current
+    if (!el) return
+    const max = el.scrollHeight - el.clientHeight
+    setScrollPct(max > 0 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 0)
+  }, [showProgressBar])
+
   const handleScroll = useCallback(() => {
     const el = contentRef.current
     if (!el) return
     const y = el.scrollTop
-    const max = el.scrollHeight - el.clientHeight
-    setScrollPct(max > 0 ? Math.min(100, Math.max(0, (y / max) * 100)) : 0)
+    if (showProgressBar) {
+      const max = el.scrollHeight - el.clientHeight
+      setScrollPct(max > 0 ? Math.min(100, Math.max(0, (y / max) * 100)) : 0)
+    }
     if (y > lastScroll.current && y > 80) {
       // Scrolling down — hide bar and track furthest point
       setBarVisible(false)
@@ -522,7 +535,7 @@ export default function Reader({ isPublic = false }) {
     if (scrollSaveTimer.current == null) {
       scrollSaveTimer.current = setTimeout(flushScrollRatio, SCROLL_SAVE_MS)
     }
-  }, [flushScrollRatio])
+  }, [flushScrollRatio, showProgressBar])
 
   const currentIdx = chapters.findIndex(c => c.chapter === currentNum)
   const prevChapter = currentIdx > 0 ? chapters[currentIdx - 1] : null
@@ -867,7 +880,7 @@ export default function Reader({ isPublic = false }) {
       </a>
 
       {/* 2px reading progress bar pinned to the top viewport edge */}
-      {chapter && (
+      {chapter && showProgressBar && (
         <div
           aria-hidden="true"
           className="fixed top-0 left-0 right-0 z-40 h-0.5 pointer-events-none bg-transparent"
