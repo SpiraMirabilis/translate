@@ -40,6 +40,9 @@ const THEME_META_COLOR = {
 
 export const FONT_MAP = {
   serif: '"Literata", Georgia, "Times New Roman", serif',
+  // The reader's serif before Literata became the default (2026-11-30) —
+  // kept as an option for readers who preferred it.
+  georgia: 'Georgia, "Times New Roman", serif',
   sans:  '"Inter", system-ui, -apple-system, sans-serif',
   mono:  '"JetBrains Mono", "Fira Code", monospace',
 }

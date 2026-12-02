@@ -9,9 +9,10 @@ const THEMES = [
 ]
 
 const FONTS = [
-  { id: 'serif', label: 'Literata (Serif)', sample: FONT_MAP.serif },
-  { id: 'sans',  label: 'Inter (Sans)',     sample: FONT_MAP.sans },
-  { id: 'mono',  label: 'JetBrains Mono',   sample: FONT_MAP.mono },
+  { id: 'serif',   label: 'Literata (Serif)',        sample: FONT_MAP.serif },
+  { id: 'georgia', label: 'Georgia (Classic Serif)', sample: FONT_MAP.georgia },
+  { id: 'sans',    label: 'Inter (Sans)',            sample: FONT_MAP.sans },
+  { id: 'mono',    label: 'JetBrains Mono',          sample: FONT_MAP.mono },
 ]
 
 const MARGINS = [
