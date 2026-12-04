@@ -639,7 +639,9 @@ _POINT_PREFIX = (
 # leading article so the bare form ("the wu hour") is consumed whole.
 _POINT_HOUR = (
     r"(?:"
-        r"(?:the\s+)?(?P<pin>" + _BRANCH_PIN_ALT + r")[\s\-](?:hour|shichen)"
+        # A capitalised "Shichen" is a given name, not the unit: 陈世晨 "Chen
+        # Shichen" (book 156) and "Wu Shichen" read as 辰时辰 / 午时辰.
+        r"(?:the\s+)?(?P<pin>" + _BRANCH_PIN_ALT + r")[\s\-](?:hour|(?-i:shichen|SHICHEN))"
         r"|(?:the\s+)?hour\s+of\s+(?:the\s+)?(?P<pin2>" + _BRANCH_PIN_NOYOU + r")\b"
         # "hour of You" only when capitalised: the pronoun is lowercase
         # mid-sentence. Not before a hyphen ("You-know-what") or a capitalised
@@ -1657,6 +1659,8 @@ def convert_units(lines: List[str], cleaning_model: Optional[str] = None,
             if any(s < match.end() and match.start() < e
                    for s, e in point_spans + main_spans):
                 continue  # overlaps a higher-precedence match; skip
+            if _name_rejects(match):
+                continue  # a given name (陈世晨 "Chen Shichen"), not "the appointed shichen"
             match_kind[len(all_matches)] = "bare"
             all_matches.append((line_idx, match, len(all_matches)))
         for match in (_KE_QUALIFIED_RE.finditer(line) if uset.chinese_time else ()):

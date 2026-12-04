@@ -320,6 +320,20 @@ def test_bare_branch_before_a_name_is_not_an_hour():
     assert convert_units([line]) == [line]
 
 
+def test_capitalised_shichen_is_a_given_name():
+    # 陈世晨 "Chen Shichen" (book 156) read as 辰时辰 and became "the hour of
+    # the Dragon"; with the point pass fixed, the bare pass made it "Chen Hour".
+    for line in ["Chen Shichen nodded.", '"Wu Shichen?" she asked.',
+                 "Shichen, his son, left."]:
+        assert convert_units([line]) == [line]
+    assert convert_units(["Chen Shichen waited two shichen."]) == [
+        "Chen Shichen waited four hours."]
+    # The lowercase unit is still the hour.
+    assert convert_units(["At the Chen shichen he left."]) == [
+        "At the hour of the Dragon he left."]
+    assert convert_units(["at the appointed shichen"]) == ["at the appointed hour"]
+
+
 def test_no_matches_returns_copy():
     lines = ["Nothing to convert here."]
     out = convert_units(lines)
