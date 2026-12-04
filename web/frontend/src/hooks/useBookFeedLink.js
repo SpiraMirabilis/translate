@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 
+// Still matches the retired ?around=N form, so a tag from a cached page is cleaned up.
 const PER_BOOK_FEED_RE = /^\/api\/public\/books\/\d+\/feed\.rss(\?around=\d+)?$/
 // Must mirror the global autodiscovery tag in index.html.
 const GLOBAL_FEED_HREF = '/api/public/feed.rss'
@@ -24,15 +25,12 @@ function addLink(href, title) {
 // for these routes (web/app.py), so on a full page load the effect finds
 // the head already in the desired state and changes nothing.
 //
-// chapterNum semantics: a number → chapter-windowed feed (?around=N →
-// chapters N-50..N+100, so feed readers discovering the feed from an older
-// chapter URL still see everything from that point on); undefined (arg
-// omitted, e.g. BookDetail) → plain book feed; null → "chapter not
-// resolved yet" — leave the head alone until the reader knows its chapter.
-export function useBookFeedLink(bookId, bookTitle, chapterNum) {
+// Chapter pages name the same plain book feed as the book page: one feed
+// URL per book (a per-chapter ?around=N variant was ~76k crawlable URLs).
+export function useBookFeedLink(bookId, bookTitle) {
   useEffect(() => {
-    if (!bookId || chapterNum === null) return
-    const href = `/api/public/books/${bookId}/feed.rss${chapterNum !== undefined ? `?around=${chapterNum}` : ''}`
+    if (!bookId) return
+    const href = `/api/public/books/${bookId}/feed.rss`
     for (const el of feedLinks()) {
       const h = el.getAttribute('href') || ''
       // Drop the global tag and per-book tags for other books/chapters
@@ -51,5 +49,5 @@ export function useBookFeedLink(bookId, bookTitle, chapterNum) {
         addLink(GLOBAL_FEED_HREF, GLOBAL_FEED_TITLE)
       }
     }
-  }, [bookId, bookTitle, chapterNum])
+  }, [bookId, bookTitle])
 }

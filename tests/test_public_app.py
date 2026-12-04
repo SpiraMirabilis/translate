@@ -588,3 +588,27 @@ def test_crawler_user_agents_do_not_increment_reader_views(pub_client, public_bo
     assert pub_client.get(f"/api/public/books/{public_book}", headers=human_headers).status_code == 200
     assert pub_client.post(f"/api/public/books/{public_book}/chapters/1/view", headers=human_headers).status_code == 204
     assert bumped == [public_book] and len(logged) == 1
+
+
+def test_pages_revalidate_with_etag(pub_client, public_book):
+    if not os.path.isdir(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                      "web", "frontend", "dist")):
+        pytest.skip("frontend dist not built")
+    path = f"/library/read/{public_book}/1"
+    first = pub_client.get(path)
+    etag = first.headers["etag"]
+    assert first.status_code == 200 and etag.startswith('W/"')
+    again = pub_client.get(path, headers={"If-None-Match": etag})
+    assert again.status_code == 304 and again.content == b""
+    assert again.headers["etag"] == etag
+    # A 304 refreshes the stored response's headers: it must not say no-store.
+    assert again.headers["cache-control"] == first.headers["cache-control"]
+    assert pub_client.get(path, headers={"If-None-Match": '"other"'}).status_code == 200
+    # Errors and redirects carry no validator.
+    assert "etag" not in pub_client.get("/library/nope").headers
+
+
+def test_api_json_is_noindex_but_feeds_and_pages_are_not(pub_client, public_book):
+    assert pub_client.get(f"/api/public/books/{public_book}").headers["x-robots-tag"] == "noindex"
+    assert "x-robots-tag" not in pub_client.get("/api/public/feed.rss").headers
+    assert "x-robots-tag" not in pub_client.get("/").headers

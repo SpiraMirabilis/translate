@@ -272,3 +272,31 @@ def test_get_adjacent_chapters_respects_published_only(db, seo_book):
     assert db.get_adjacent_chapters(seo_book, 2, published_only=False) == (
         {"chapter": 1, "title": "Title 1"}, {"chapter": 3, "title": "Draft"}
     )
+
+
+def test_pages_carry_social_tags_and_chapter_dates():
+    ch = {"chapter": 1, "title": "Start", "content": ["He said \"hi\" & left."],
+          "translation_date": "2026-05-02T10:00:00", "published_at": "2026-05-01T08:00:00"}
+    page = seo_html.chapter_page(BOOK, ch, CHAPTERS, "Boonnovels",
+                                 base_url="https://reader.example.com")
+    html = seo_html.splice("<html><head><title>x</title></head><body></body></html>", page)
+    assert '<meta property="og:type" content="article" />' in html
+    assert '<meta property="og:title" content="Chapter 1: Start — Mirror &amp; Sword" />' in html
+    assert '<meta property="og:url" content="https://reader.example.com/library/read/7/1" />' in html
+    assert '<meta property="og:site_name" content="Boonnovels" />' in html
+    assert '<meta property="og:description" content="He said &quot;hi&quot; &amp; left." />' in html
+    assert '<meta name="twitter:card" content="summary" />' in html  # BOOK has no cover
+    assert '"datePublished": "2026-05-01T08:00:00+' in html
+    assert '"dateModified": "2026-05-02T10:00:00+' in html
+
+    # No base URL configured: no relative og:url, and no dates invented.
+    bare = seo_html.splice("<html><head><title>x</title></head><body></body></html>",
+                           seo_html.chapter_page(BOOK, {"chapter": 1, "content": ["x"]},
+                                                 CHAPTERS, "Boonnovels"))
+    assert "og:url" not in bare and "datePublished" not in bare
+
+    book = seo_html.book_page(dict(BOOK, cover_image="c.png"), CHAPTERS, "Boonnovels",
+                              base_url="https://reader.example.com")
+    html = seo_html.splice("<html><head><title>x</title></head><body></body></html>", book)
+    assert '<meta property="og:type" content="book" />' in html
+    assert '<meta name="twitter:card" content="summary_large_image" />' in html

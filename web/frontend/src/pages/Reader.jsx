@@ -381,7 +381,7 @@ export default function Reader({ isPublic = false }) {
   }, [book, chapter, currentNum, isPublic, site_name, public_site_name])
 
   // Per-book RSS autodiscovery — no-op when the server already injected the tag
-  useBookFeedLink(bookId, book?.title, currentNum)
+  useBookFeedLink(bookId, book?.title)
 
   // Save progress + update URL. Preserve the query string so drawer modal
   // state (?modal=toc etc.) survives chapter-to-chapter navigation.

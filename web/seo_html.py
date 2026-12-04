@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 import json
+from datetime import datetime
 from html import escape, unescape
 
 from output_formatter import render_lines_html
@@ -158,6 +159,21 @@ def _book_ld(book: dict, url: str = None, image_url: str = None) -> dict:
     return data
 
 
+def _iso(value) -> str | None:
+    """A stored naive server-local timestamp as an ISO 8601 instant with its
+    offset (schema.org dates without one are read as the crawler's zone)."""
+    if not value:
+        return None
+    try:
+        dt = value if isinstance(value, datetime) else datetime.fromisoformat(
+            str(value).strip().replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt.isoformat(timespec="seconds")
+
+
 def _abs_url(path: str, base_url: str | None = None) -> str:
     if path.startswith(("http://", "https://")):
         return path
@@ -178,6 +194,23 @@ def _og_image_tag(image_url: str | None) -> str:
     if not image_url:
         return ""
     return f'<meta property="og:image" content="{_text(image_url)}" />'
+
+
+def _social_tags(page: dict) -> str:
+    """Open Graph / Twitter card tags from a page's own title and description,
+    so a link shared on Discord, Reddit or NovelUpdates forums unfurls as the
+    chapter or book rather than as a bare URL. og:url is emitted only when
+    absolute (a base URL is configured)."""
+    tags = [("og:type", page.get("og_type") or "website"),
+            ("og:title", page.get("og_title") or page.get("title")),
+            ("og:description", page.get("description")),
+            ("og:site_name", page.get("site_name"))]
+    url = page.get("url") or ""
+    if url.startswith(("http://", "https://")):
+        tags.append(("og:url", url))
+    out = "".join(f'<meta property="{k}" content="{_text(v)}" />' for k, v in tags if v)
+    card = "summary_large_image" if "og:image" in (page.get("head") or "") else "summary"
+    return out + f'<meta name="twitter:card" content="{card}" />'
 
 
 def _breadcrumb_ld(items: list[tuple[str, str]], base_url: str | None = None) -> dict:
@@ -249,12 +282,20 @@ def chapter_page(book: dict, ch: dict, chapters: list | None, site_name: str,
         "url": chapter_url,
         "isPartOf": _book_ld(book, book_url, image_url),
     }
+    published = _iso(ch.get("published_at")) or _iso(ch.get("translation_date"))
+    modified = max(filter(None, (_iso(ch.get("translation_date")), published)), default=None)
+    if published:
+        ld["datePublished"] = published
+    if modified:
+        ld["dateModified"] = modified
     crumbs = _breadcrumb_ld(
         [(site_name, "/"), (book["title"], f"/library/book/{book_id}"), (label, f"/library/read/{book_id}/{n}")],
         base_url,
     )
     head = _og_image_tag(image_url) + _json_ld(ld) + _json_ld(crumbs)
-    return {"title": title, "description": description, "html": html, "head": head}
+    return {"title": title, "description": description, "html": html, "head": head,
+            "url": chapter_url, "og_type": "article", "site_name": site_name,
+            "og_title": f"{label} — {book['title']}"}
 
 
 def book_page(book: dict, chapters: list, site_name: str, *,
@@ -291,7 +332,9 @@ def book_page(book: dict, chapters: list, site_name: str, *,
     ld = dict(_book_ld(book, book_url, image_url), **{"@context": "https://schema.org"})
     crumbs = _breadcrumb_ld([(site_name, "/"), (book["title"], f"/library/book/{book_id}")], base_url)
     head = _og_image_tag(image_url) + _json_ld(ld) + _json_ld(crumbs)
-    return {"title": title, "description": description, "html": html, "head": head}
+    return {"title": title, "description": description, "html": html, "head": head,
+            "url": book_url, "og_type": "book", "site_name": site_name,
+            "og_title": book["title"]}
 
 
 def library_page(books: list, site_name: str, *, base_url: str | None = None) -> dict:
@@ -316,7 +359,8 @@ def library_page(books: list, site_name: str, *, base_url: str | None = None) ->
         "name": site_name,
         "url": _abs_url("/", base_url),
     }
-    return {"title": site_name, "description": description, "html": html, "head": _json_ld(ld)}
+    return {"title": site_name, "description": description, "html": html, "head": _json_ld(ld),
+            "url": _abs_url("/", base_url), "site_name": site_name}
 
 
 def about_page(site_name: str, nu_forum_username: str = "", *, base_url: str | None = None) -> dict:
@@ -338,13 +382,14 @@ def about_page(site_name: str, nu_forum_username: str = "", *, base_url: str | N
         f"</article></div>"
     )
     crumbs = _breadcrumb_ld([(site_name, "/"), ("About Us", "/library/about")], base_url)
-    return {"title": title, "description": description, "html": html, "head": _json_ld(crumbs)}
+    return {"title": title, "description": description, "html": html, "head": _json_ld(crumbs),
+            "url": _abs_url("/library/about", base_url), "site_name": site_name}
 
 
 def splice(shell: str, page: dict) -> str:
     """Put a page's title, description and #ssr block into the SPA shell."""
     head = (f'<meta name="description" content="{_text(page["description"])}" />'
-            if page.get("description") else "") + (page.get("head") or "")
+            if page.get("description") else "") + _social_tags(page) + (page.get("head") or "")
     html = _TITLE_RE.sub(lambda _: f"<title>{_text(page['title'])}</title>", shell, count=1)
     if head:
         html = html.replace("</head>", head + "</head>", 1)

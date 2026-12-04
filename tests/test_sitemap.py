@@ -456,7 +456,8 @@ class TestCanonicalTags:
 
     def test_rss_autodiscovery_still_spliced(self, public_client, seeded_book):
         html = public_client.get(f"/library/read/{seeded_book}/2").text
-        assert f'href="/api/public/books/{seeded_book}/feed.rss?around=2"' in html
+        assert f'href="/api/public/books/{seeded_book}/feed.rss"' in html
+        assert "around=" not in html
 
     def test_no_base_url_no_tag(self, public_client, seeded_book, monkeypatch):
         monkeypatch.delenv("SITE_BASE_URL", raising=False)

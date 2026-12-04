@@ -66,40 +66,17 @@ describe('useBookFeedLink', () => {
     expect(feedLinks()).toEqual([GLOBAL])
   })
 
-  it('uses the chapter-windowed href when a chapter number is given', () => {
-    addHeadLink(GLOBAL, 'Recently Translated Chapters')
-    renderHook(() => useBookFeedLink('4', 'Some Book', 120))
-    expect(feedLinks()).toEqual(['/api/public/books/4/feed.rss?around=120'])
-  })
-
-  it('is a no-op when the server already injected the same windowed tag', () => {
-    const server = addHeadLink('/api/public/books/4/feed.rss?around=120', 'Some Book — New Chapters')
-    renderHook(() => useBookFeedLink('4', 'Some Book', 120))
-    expect(feedLinks()).toEqual(['/api/public/books/4/feed.rss?around=120'])
-    expect(document.head.contains(server)).toBe(true)
-  })
-
-  it('replaces a stale windowed tag on chapter navigation', () => {
+  it('replaces a retired chapter-windowed tag with the plain book feed', () => {
     addHeadLink('/api/public/books/4/feed.rss?around=120', 'Some Book — New Chapters')
-    const { rerender } = renderHook(({ n }) => useBookFeedLink('4', 'Some Book', n), {
-      initialProps: { n: 120 },
-    })
-    rerender({ n: 121 })
-    expect(feedLinks()).toEqual(['/api/public/books/4/feed.rss?around=121'])
-  })
-
-  it('leaves the head alone while the chapter is unresolved (null)', () => {
-    const server = addHeadLink('/api/public/books/4/feed.rss?around=120', 'Some Book — New Chapters')
-    renderHook(() => useBookFeedLink('4', 'Some Book', null))
-    expect(feedLinks()).toEqual(['/api/public/books/4/feed.rss?around=120'])
-    expect(document.head.contains(server)).toBe(true)
+    renderHook(() => useBookFeedLink('4', 'Some Book'))
+    expect(feedLinks()).toEqual(['/api/public/books/4/feed.rss'])
   })
 
   it('restores the global tag on unmount even when it was never present', () => {
     // Full page load of a chapter page: server swapped the global tag out,
     // then the user SPA-navigates away — baseline must be recreated.
-    addHeadLink('/api/public/books/4/feed.rss?around=120', 'Some Book — New Chapters')
-    const { unmount } = renderHook(() => useBookFeedLink('4', 'Some Book', 120))
+    addHeadLink('/api/public/books/4/feed.rss', 'Some Book — New Chapters')
+    const { unmount } = renderHook(() => useBookFeedLink('4', 'Some Book'))
     unmount()
     expect(feedLinks()).toEqual([GLOBAL])
   })

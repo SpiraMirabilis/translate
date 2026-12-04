@@ -261,8 +261,17 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         async def dispatch(self, request: Request, call_next):
             response = await call_next(request)
             path = request.url.path
-            ok = response.status_code == 200
-            if path.startswith("/assets/") and ok:
+            # A 304 revalidates a stored 200 and its headers replace the stored
+            # ones, so it must carry the 200's policy — never the error one.
+            ok = response.status_code in (200, 304)
+            if path.startswith("/api/"):
+                # Googlebot fetches these while rendering and would otherwise
+                # index the JSON URLs themselves as thin duplicates of the
+                # pages. noindex (unlike a robots.txt Disallow) leaves them
+                # fetchable for rendering. Feeds and images are left alone.
+                if response.headers.get("content-type", "").startswith("application/json"):
+                    response.headers.setdefault("X-Robots-Tag", "noindex")
+            elif path.startswith("/assets/") and ok:
                 # Vite-built assets have content hashes — cache for 1 year
                 response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             elif path.startswith("/assets/"):
@@ -769,12 +778,11 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 })
             site_tag = _inline_json("site-data", public.public_site_info())
             title = escape(f"{book.get('title', 'Book')} — New Chapters", quote=True)
-            # Chapter pages advertise a chapter-windowed feed (?around=N,
-            # chapters N-50..N+100) so a feed reader that discovers the feed
-            # from an older chapter URL still sees everything from there on.
+            # One feed URL per book, on its book page and every chapter page.
+            # Chapter pages used to advertise a windowed ?around=N feed, which
+            # handed crawlers ~76k distinct feed URLs; the endpoint still
+            # accepts the parameter, nothing links to it.
             href = f"/api/public/books/{book_id}/feed.rss"
-            if chapter is not None:
-                href += f"?around={chapter}"
             tag = (f'<link rel="alternate" type="application/rss+xml" '
                    f'title="{title}" href="{href}" />')
             html, n = _global_feed_re.subn(tag.replace("\\", "\\\\"), _index_html_text, count=1)
@@ -849,9 +857,29 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
 
         static_root = os.path.realpath(static_dir)
 
+        def _conditional(response, request: Request):
+            """ETag + 304 for the generated pages. Crawlers revalidate with
+            If-None-Match; without a validator every recrawl of an unchanged
+            chapter re-downloaded and re-processed the whole page, which is
+            crawl budget spent on nothing across ~76k URLs. Weak, because
+            Apache and Cloudflare re-encode the body."""
+            if not isinstance(response, HTMLResponse) or response.status_code != 200:
+                return response
+            import hashlib
+            etag = 'W/"%s"' % hashlib.md5(response.body).hexdigest()
+            seen = [t.strip() for t in request.headers.get("if-none-match", "").split(",")]
+            if etag in seen or etag[2:] in seen or "*" in seen:
+                from starlette.responses import Response
+                return Response(status_code=304, headers={"ETag": etag})
+            response.headers["ETag"] = etag
+            return response
+
         # SPA catch-all: any non-API path serves index.html for client-side routing
         @app.get("/{full_path:path}")
         def serve_spa(full_path: str, request: Request):
+            return _conditional(_serve_spa(full_path, request), request)
+
+        def _serve_spa(full_path: str, request: Request):
             if public_only:
                 if full_path.lower() == "index.html":
                     return _redirect_with_query("/", request)

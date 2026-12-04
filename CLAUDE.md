@@ -1202,6 +1202,12 @@ public book (~38k URLs, ~20s, 5 MB), so no crawler may trigger a build.
   host; RSS feeds emit canonical `/library/*` links directly. `app_factory` splices
   an absolute `<link rel="canonical">`, JSON-LD, `#ssr` content, `#site-data`, and
   route data (`#library-data` / `#book-data` / `#chapter-data`) into served HTML.
+- **Crawl hygiene** (2026-12-04): generated pages carry a weak `ETag` and answer
+  `If-None-Match` with a 304 (`_conditional` in `app_factory`; the 304 keeps the 200's
+  `Cache-Control`); every `/api/` JSON response is `X-Robots-Tag: noindex` (still
+  fetchable for rendering — never Disallow `/api/public` in robots.txt; feeds and images
+  are not tagged); pages carry Open Graph/Twitter tags (`seo_html._social_tags`) and
+  chapter JSON-LD carries `datePublished`/`dateModified`.
 
 ### API-call log retention (`prune_api_calls.py`, 60 days)
 `api_calls` holds the full prompt and response of every model call — the largest
