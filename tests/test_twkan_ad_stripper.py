@@ -70,7 +70,62 @@ def test_idempotent():
 
 def test_default_comment_lines_are_not_patterns():
     for field in TwkanModule.settings_schema:
+        if field["type"] != "textarea":
+            continue
         default = field["default"]
         assert any(l.startswith("#") for l in default.splitlines()), field["key"]
         patterns = _parse_patterns(default)
         assert patterns and not any(p.startswith("#") for p in patterns), field["key"]
+
+
+# --- strip_trailing_junk (opt-in per book; book 187's decorated 69shux markers) ---
+
+from modules.twkan import strip_trailing_junk
+
+
+def strip_with_junk(lines):
+    ctx = {"module_settings": {"twkan": {"strip_trailing_junk": True}}}
+    return TwkanModule().transform_source_lines(list(lines), ctx)
+
+
+@pytest.mark.parametrize("line, cleaned", [
+    # tail after the sentence, decoration on both sides
+    ("道历两万零二十二年，九月初十。ıllıllı ❻➈รⒽ𝓤x.¢𝔬𝔪 ıllıllı", "道历两万零二十二年，九月初十。"),
+    ("这种话墨画当然不会傻傻地说出来。♡👽 ➅➈𝐒Ħ𝔲Ⓧ.ᑕ𝓸ᗰ 🍬🍬", "这种话墨画当然不会傻傻地说出来。"),
+    # emoji pair with no domain at all
+    ("各式各样的东西，让人目不暇接。♚♞  🐻💝", "各式各样的东西，让人目不暇接。"),
+    # inside dialogue: the closing quote stays
+    ("「前面有妖兽，要绕下远路。🍭💜 ➅❾𝐒卄Ｕx.Č𝐎𝔪 🐜★」", "「前面有妖兽，要绕下远路。」"),
+    # lookalike ideographs (丂 乂) inside the marker are not Chinese text
+    ("价格最终定在了十枚。◦•●◉✿ ➅➈丂н𝔲x.Ć𝐨м ✿◉●•◦", "价格最终定在了十枚。"),
+    # spliced mid-paragraph
+    ("境界不足者慎学。▀▄▀▄▀▄ ➅９𝔰ʰยx.𝕔𝐎ϻ ▄▀▄▀▄▀若是境界不够", "境界不足者慎学。若是境界不够"),
+    # a decoration full of middle dots, mid-sentence
+    ("阵法也不多。(¯`·.¸¸.·´¯`··´¯`·.¸¸.·´¯)这个阵师的水准", "阵法也不多。这个阵师的水准"),
+])
+def test_trailing_junk_is_stripped(line, cleaned):
+    assert strip_trailing_junk(line) == cleaned
+    assert strip_trailing_junk(cleaned) == cleaned
+
+
+@pytest.mark.parametrize("line", [
+    "谢谢大家的收藏、推荐和追读哦~(=^_^=)",   # ASCII kaomoji in an author's note
+    "他的编号是ＩＤ：１２３４５６。",           # fullwidth letters and digits
+    "「……」",
+    "→",
+    "M4卡宾枪响了。",
+    "她哼着歌♪",                                 # a single symbol stays
+    "约翰·史密斯走了进来。",                     # a name's middle dot stays
+])
+def test_trailing_junk_keeps_real_text(line):
+    assert strip_trailing_junk(line) == line
+
+
+def test_marker_only_line_is_dropped():
+    assert strip_trailing_junk("  𝟨𝟫sɥnx˙ɔoɯ") is None
+
+
+def test_trailing_junk_is_off_by_default():
+    line = "让人目不暇接。♚♞  🐻💝"
+    assert strip([line]) == [line]
+    assert strip_with_junk(["前一行。", line, " 𝟨𝟫sɥnx˙ɔoɯ"]) == ["前一行。", "让人目不暇接。"]

@@ -208,25 +208,118 @@ def _excise_markers(line, regexes):
     return "".join(c for i, c in enumerate(line) if i not in remove)
 
 
-def _process_line(line, line_matchers, substr_regexes):
+# --------------------------------------------------------------------------- #
+# Trailing junk (opt-in per book)
+# --------------------------------------------------------------------------- #
+# twkan serves some books (book 187, 2026-12-01) with a decorated 69shux marker
+# glued after the last sentence of ~2 lines in 3: "…九月初十。ıllıllı ❻➈รⒽ𝓤x.¢𝔬𝔪
+# ıllıllı", "…说出来。♡👽 ➅➈𝐒Ħ𝔲Ⓧ.ᑕ𝓸ᗰ 🍬🍬", sometimes before a closing 」. The
+# glyphs (Thai ร, Hebrew א, ᑕ, ᗰ, 丂, 匚, 乂…) are outside the confusables table, so
+# no pattern can match them. What they share is position: nothing Chinese comes
+# after them. This strips such a tail, keeping the sentence's own end punctuation
+# and closing quotes. Off by default — a book whose prose ends lines in emoji or
+# kaomoji must not turn it on.
+
+def _is_ideograph(ch):
+    return "㐀" <= ch <= "鿿" or "豈" <= ch <= "﫿"
+
+
+_CJK_PUNCT = set("，。！？、：；「」『』“”‘’（）《》【】…—～·〈〉〔〕")
+_SENTENCE_END = set("。！？…—～~，、：；")
+_CLOSERS = set("」』”’）》】")
+
+
+def _is_real_cjk(line, i):
+    """An ideograph that sits in Chinese text. Lookalike glyphs inside a marker
+    (丂 for s, 匚 for c, 乂 for x) have no Chinese neighbour on either side."""
+    if not _is_ideograph(line[i]):
+        return False
+    for j in (i - 1, i + 1):
+        if 0 <= j < len(line) and (_is_ideograph(line[j]) or line[j] in _CJK_PUNCT):
+            return True
+    return False
+
+
+def _junk_count(s):
+    """Characters that are neither ASCII, whitespace, Chinese punctuation nor
+    fullwidth ASCII (ＩＤ：１２３ is real text)."""
+    return sum(1 for ch in s
+               if ord(ch) > 127 and not ch.isspace() and ch not in _CJK_PUNCT
+               and ch != "﻿" and not ("！" <= ch <= "～"))
+
+
+def _drop_inner_markers(line):
+    """Remove every non-Chinese run carrying 4+ junk glyphs, wherever it sits —
+    a marker can be spliced mid-paragraph (…慎学。▀▄▀▄ ➅９𝔰ʰยx.𝕔𝐎ϻ ▄▀▄▀若是…)."""
+    out, run = [], []
+
+    def flush():
+        if run and _junk_count("".join(run)) < 4:
+            out.extend(run)
+        run.clear()
+
+    for i, ch in enumerate(line):
+        # · doesn't end a run (decorations like (¯`·.¸¸.·´¯) are full of it), but
+        # _junk_count never counts it, so 约翰·史密斯 is never touched.
+        if _is_real_cjk(line, i) or (ch in _CJK_PUNCT and ch != "·"):
+            flush()
+            out.append(ch)
+        else:
+            run.append(ch)
+    flush()
+    return "".join(out)
+
+
+def strip_trailing_junk(line):
+    """Drop decorated markers from a line: any non-Chinese run of 4+ junk glyphs,
+    and a non-Chinese tail of 2+ junk glyphs after the last Chinese text.
+
+    Returns the cleaned line, the line unchanged, or ``None`` for a line that is
+    nothing but a marker (no Chinese at all and 4+ glyphs). Idempotent.
+    """
+    if not isinstance(line, str) or not line.strip():
+        return line
+    if not any(_is_real_cjk(line, i) for i in range(len(line))):
+        return None if _junk_count(line) >= 4 else line
+    line = _drop_inner_markers(line)
+    last = next((i for i in range(len(line) - 1, -1, -1) if _is_real_cjk(line, i)), None)
+    if last is None:
+        return None if _junk_count(line) >= 4 else line
+    head_end = last + 1
+    while head_end < len(line) and line[head_end] in _SENTENCE_END:
+        head_end += 1
+    rest = line[head_end:]
+    closer_start = len(rest)
+    while closer_start > 0 and (rest[closer_start - 1] in _CLOSERS or rest[closer_start - 1].isspace()):
+        closer_start -= 1
+    middle, closers = rest[:closer_start], rest[closer_start:]
+    if _junk_count(middle) < 2:
+        return line
+    return line[:head_end] + "".join(ch for ch in closers if not ch.isspace())
+
+
+def _process_line(line, line_matchers, substr_regexes, trailing=False):
     """Return the cleaned line, or ``None`` to drop it (whole-line ad)."""
     if not isinstance(line, str):
         return line
     if any(m(line) for m in line_matchers):
         return None
-    return _excise_markers(line, substr_regexes)
+    line = _excise_markers(line, substr_regexes)
+    if trailing:
+        line = strip_trailing_junk(line)
+    return line
 
 
-def _process_list(lines, line_matchers, substr_regexes):
+def _process_list(lines, line_matchers, substr_regexes, trailing=False):
     out = []
     for l in lines:
-        r = _process_line(l, line_matchers, substr_regexes)
+        r = _process_line(l, line_matchers, substr_regexes, trailing)
         if r is not None:
             out.append(r)
     return out
 
 
-def strip_ad_lines(content, line_matchers, substr_regexes):
+def strip_ad_lines(content, line_matchers, substr_regexes, trailing=False):
     """Apply both strategies to a content blob, preserving its shape.
 
     Accepts a list of lines, a JSON-serialized list string, or a newline-joined
@@ -234,7 +327,7 @@ def strip_ad_lines(content, line_matchers, substr_regexes):
     when nothing was rewritten (so callers can cheaply detect no-ops).
     """
     if isinstance(content, list):
-        new = _process_list(content, line_matchers, substr_regexes)
+        new = _process_list(content, line_matchers, substr_regexes, trailing)
         return new if new != content else content
 
     if isinstance(content, str):
@@ -243,10 +336,10 @@ def strip_ad_lines(content, line_matchers, substr_regexes):
         except (json.JSONDecodeError, TypeError):
             data = None
         if isinstance(data, list):
-            new = _process_list(data, line_matchers, substr_regexes)
+            new = _process_list(data, line_matchers, substr_regexes, trailing)
             return json.dumps(new, ensure_ascii=False) if new != data else content
         parts = content.split("\n")
-        new = _process_list(parts, line_matchers, substr_regexes)
+        new = _process_list(parts, line_matchers, substr_regexes, trailing)
         return "\n".join(new) if new != parts else content
 
     return content
@@ -282,10 +375,18 @@ class TwkanModule(TranslationModule):
                   "Clear to disable. Defaults: 69shux.com (with twkan's "
                   "trailing 閱讀), uukanshu's .\\nCOM remnant, ixdzs's "
                   "新笔趣阁.")},
+        {"key": "strip_trailing_junk", "type": "bool", "default": False,
+         "label": "Strip decorated markers after a line's last Chinese text",
+         "help": ("For books whose raws end lines with an emoji-wrapped site "
+                  "marker in glyphs no pattern can match (…。♡👽 ➅➈𝐒Ħ𝔲Ⓧ.ᑕ𝓸ᗰ 🍬🍬). "
+                  "Removes any non-Chinese tail of 2+ symbols after the last "
+                  "Chinese text, keeping the closing punctuation and quotes, and "
+                  "drops lines that are only such a marker. Leave off for books "
+                  "whose prose ends lines in emoji or kaomoji.")},
     ]
 
     def _matchers(self, ctx):
-        """(line_matchers, substr_regexes) resolved from this book's settings."""
+        """(line_matchers, substr_regexes, trailing) resolved from this book's settings."""
         settings = self.resolve_settings((ctx.get("module_settings") or {}).get(self.id))
         line_matchers = [_line_matcher(p)
                          for p in _parse_patterns(settings.get("line_delete_patterns"))]
@@ -293,10 +394,10 @@ class TwkanModule(TranslationModule):
                           (_substr_regex(p)
                            for p in _parse_patterns(settings.get("substring_patterns")))
                           if rx is not None]
-        return line_matchers, substr_regexes
+        return line_matchers, substr_regexes, bool(settings.get("strip_trailing_junk"))
 
     def transform_source_lines(self, content, ctx):
-        line_matchers, substr_regexes = self._matchers(ctx)
-        if not line_matchers and not substr_regexes:
+        line_matchers, substr_regexes, trailing = self._matchers(ctx)
+        if not line_matchers and not substr_regexes and not trailing:
             return content
-        return strip_ad_lines(content, line_matchers, substr_regexes)
+        return strip_ad_lines(content, line_matchers, substr_regexes, trailing)
