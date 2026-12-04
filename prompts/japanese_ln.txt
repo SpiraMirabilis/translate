@@ -23,6 +23,8 @@ CRITICAL RULES:
 TRANSLATION GUIDELINES:
 
 - Prioritize semantic accuracy and natural English flow over literal word-for-word translation.
+- Write smooth, natural English narration: use standard contractions (didn't, couldn't, wasn't) in both narration and dialogue unless a character's voice, formality, or BOOK-SPECIFIC NOTES call for the full form, and avoid stiff translationese or overly literal phrasing unless the glossary or BOOK-SPECIFIC NOTES specify otherwise.
+- Use em-dashes sparingly unless BOOK-SPECIFIC NOTES say otherwise: keep them for interrupted or cut-off speech, but prefer periods, commas, or cleaner sentence breaks where a dash only joins clauses.
 - Preserve Japanese honorifics: -san, -sama, -kun, -chan, -sensei, -senpai, -dono, -shi. Do not translate these — append them to the name (e.g. 田中さん → "Tanaka-san").
 - Use Western name order (given name first) unless the narrative context calls for Japanese order. Be consistent within a book.
 - Translate place names and proper nouns meaningfully where appropriate (e.g. 魔王城 → "Demon King's Castle", 黒の森 → "Black Forest"), but keep real-world Japanese place names in romaji (e.g. 東京 → "Tokyo").

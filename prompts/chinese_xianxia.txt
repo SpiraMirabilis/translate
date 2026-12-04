@@ -24,6 +24,8 @@ CRITICAL RULES:
 TRANSLATION GUIDELINES:
 
 - Prioritize semantic accuracy and natural English flow over literal word-for-word translation — especially for idioms, slang, and culturally-loaded expressions.
+- Write smooth, natural English narration: use standard contractions (didn't, couldn't, wasn't) in both narration and dialogue unless a character's voice, formality, or BOOK-SPECIFIC NOTES call for the full form, and avoid stiff filler literalisms like "One had to know" (要知道) unless the glossary or BOOK-SPECIFIC NOTES specify otherwise.
+- Use em-dashes sparingly unless BOOK-SPECIFIC NOTES say otherwise: keep them for interrupted or cut-off speech (——), but prefer periods, commas, or cleaner sentence breaks where a dash only joins clauses.
 - Translate place names and proper nouns meaningfully where appropriate (e.g., 天海国 -> "Heavenly Sea Kingdom", 黑风镇 -> "Black Wind Town").
 - Use double quotes for dialogue. Maintain correct English grammar, syntax, and tenses.
 - Do not capitalize words mid-sentence unless they are proper nouns.

@@ -177,9 +177,14 @@ class UserInterface(ABC):
             return 0
         try:
             from footnote_scan_core import persist_inline_candidates
+            translator_cfg = getattr(getattr(self, 'translator', None), 'config', None)
+            scan_model = (
+                getattr(translator_cfg, 'translation_model', None)
+                or self.entity_manager.config.translation_model
+            )
             kept = persist_inline_candidates(
                 self.entity_manager, self.book_id, chapter_number, chapter_title,
-                self.entity_manager.config.translation_model,
+                scan_model,
                 "\n".join(chapter_text or []), found)
         except Exception as e:  # noqa: BLE001
             self.logger.error(f"Failed to store footnote candidates for chapter "
