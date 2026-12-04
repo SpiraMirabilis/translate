@@ -165,8 +165,11 @@ class TestSpaCatchAll:
         for path in ("/library/about", "/library/book/1"):
             assert pub_client.get(path, follow_redirects=False).status_code != 301, path
 
-    def test_reader_route_serves_spa(self, pub_client, public_book):
-        resp = pub_client.get(f"/read/{public_book}/1")
+    def test_reader_route_redirects_to_canonical_and_serves_spa(self, pub_client, public_book):
+        redir = pub_client.get(f"/read/{public_book}/1", follow_redirects=False)
+        assert redir.status_code == 301
+        assert redir.headers["location"] == f"/library/read/{public_book}/1"
+        resp = pub_client.get(f"/read/{public_book}/1", follow_redirects=True)
         assert resp.status_code == 200
         assert "<html" in resp.text.lower()
 
@@ -482,12 +485,42 @@ def test_fictioneer_listing_urls_redirect_to_the_clean_library(pub_client):
 def test_feed_items_carry_the_nu_title_as_a_category(pub_client, public_book, db):
     xml = pub_client.get("/api/public/feed.rss").text
     assert xml.count("<category>") == 1                      # our title only
+    assert f"/library/read/{public_book}/1<" in xml
     db.set_book_nu_title(public_book, "Split Process Book (NU)")
     xml = pub_client.get(f"/api/public/books/{public_book}/feed.rss").text
     assert "<category>Split Proc Book</category>" in xml
     assert "<category>Split Process Book (NU)</category>" in xml
+    assert f"/library/book/{public_book}<" in xml
     db.set_book_nu_title(public_book, "split proc book")      # same name: no duplicate
     assert pub_client.get(f"/api/public/books/{public_book}/feed.rss").text.count("<category>") == 1
+
+
+@pytest.mark.skipif(not os.path.isdir(_dist), reason="frontend dist not built")
+def test_public_pages_stamp_data_reader_host_on_html_tag(pub_client, public_book):
+    # index.html mentions "data-reader-host" in its inline JS/comments, so a
+    # naive whole-document substring check silently fails to stamp <html>.
+    import re
+    for path in ("/", "/library/about", f"/library/book/{public_book}",
+                 f"/library/read/{public_book}/1"):
+        resp = pub_client.get(path)
+        assert resp.status_code == 200, path
+        m = re.search(r"<html\b[^>]*>", resp.text, re.IGNORECASE)
+        assert m and "data-reader-host" in m.group(0), (path, m.group(0) if m else None)
+
+
+@pytest.mark.skipif(not os.path.isdir(_dist), reason="frontend dist not built")
+def test_public_html_cache_headers_respect_content_cache_toggle(pub_client, public_book):
+    import settings_store
+    settings_store.update({"disable_content_cache": False})
+    try:
+        resp = pub_client.get(f"/library/read/{public_book}/1")
+        assert resp.status_code == 200
+        assert "max-age=60" in resp.headers.get("cache-control", "")
+        settings_store.update({"disable_content_cache": True})
+        resp2 = pub_client.get(f"/library/read/{public_book}/1")
+        assert "no-store" in resp2.headers.get("cache-control", "")
+    finally:
+        settings_store.update({"disable_content_cache": False})
 
 
 

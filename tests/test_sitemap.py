@@ -55,6 +55,7 @@ class TestCollectUrls:
     def test_library_book_and_published_chapters(self, db, seeded_book):
         locs = [e["loc"] for e in sm.collect_urls(db, BASE)]
         assert locs[0] == f"{BASE}/"          # the Library is the root
+        assert f"{BASE}/library/about" in locs
         assert f"{BASE}/library" not in locs   # ...and /library 301s there
         assert f"{BASE}/library/book/{seeded_book}" in locs
         for n in (1, 2, 3):
@@ -85,36 +86,74 @@ class TestCollectUrls:
 
 
 class TestBuild:
-    def test_single_file_under_limit(self, db, seeded_book):
-        result = sm.build(db, BASE)
-        assert result["index"] is False
-        assert [n for n, _ in result["files"]] == ["sitemap.xml"]
-        assert result["url_count"] == len(_locs(result["files"][0][1]))
-
-    def test_splits_into_index_over_limit(self, db, seeded_book, monkeypatch):
-        monkeypatch.setattr(sm, "MAX_URLS_PER_FILE", 2)
+    def test_always_builds_permanent_index_with_core_and_chapters(self, db, seeded_book):
         result = sm.build(db, BASE)
         assert result["index"] is True
         names = [n for n, _ in result["files"]]
-        assert names[0] == "sitemap.xml"
-        assert names[1:] == [f"sitemap-{i}.xml" for i in range(1, len(names))]
-        # The index names every part at the site root...
+        assert names == ["sitemap.xml", "sitemap-core.xml", "sitemap-chapters-1.xml"]
         index_locs = _locs(result["files"][0][1])
-        assert index_locs == [f"{BASE}/{n}" for n in names[1:]]
-        # ...and the parts together hold every URL, exactly once.
+        assert index_locs == [f"{BASE}/sitemap-core.xml", f"{BASE}/sitemap-chapters-1.xml"]
+        core_locs = _locs(result["files"][1][1])
+        assert core_locs[0] == f"{BASE}/"
+        assert f"{BASE}/library/about" in core_locs
+        assert f"{BASE}/library/book/{seeded_book}" in core_locs
+        assert all("/library/read/" not in loc for loc in core_locs)
+        chap_locs = _locs(result["files"][2][1])
+        assert chap_locs == [f"{BASE}/library/read/{seeded_book}/{n}" for n in (1, 2, 3)]
+        assert result["url_count"] == len(core_locs) + len(chap_locs)
+
+    def test_splits_chapter_parts_over_limit_and_keeps_books_in_id_order(
+            self, db, seeded_book, monkeypatch):
+        second = db.create_book("AAA Alphabetically Earlier Book", author="B")
+        for n in (1, 2):
+            db.save_chapter(book_id=second, chapter_number=n,
+                            untranslated_content=[f"原文 {n}"],
+                            translated_content=[f"Chapter {n}", f"Line {n}"],
+                            title=f"Title {n}")
+        # Core has 4 URLs (/, /library/about, 2 books); chapters have 3 + 2 = 5.
+        # At limit=4, core stays in sitemap-core.xml while chapters split cleanly
+        # on book boundaries ordered by book_id ASC (seeded_book before second,
+        # despite second sorting earlier alphabetically).
+        monkeypatch.setattr(sm, "MAX_URLS_PER_FILE", 4)
+        result = sm.build(db, BASE)
+        assert result["index"] is True
+        names = [n for n, _ in result["files"]]
+        assert names == ["sitemap.xml", "sitemap-core.xml",
+                         "sitemap-chapters-1.xml", "sitemap-chapters-2.xml"]
+        part1 = _locs(result["files"][2][1])
+        part2 = _locs(result["files"][3][1])
+        assert part1 == [f"{BASE}/library/read/{seeded_book}/{n}" for n in (1, 2, 3)]
+        assert part2 == [f"{BASE}/library/read/{second}/{n}" for n in (1, 2)]
         part_locs = [loc for _, data in result["files"][1:] for loc in _locs(data)]
         assert len(part_locs) == result["url_count"] == len(set(part_locs))
-        assert all(len(_locs(d)) <= 2 for _, d in result["files"][1:])
+
+    def test_index_lastmod_uses_real_child_lastmod_not_build_clock(self, db, seeded_book):
+        # Set a historical timestamp on the book's chapters and verify the index
+        # carries that real timestamp rather than datetime.now().
+        old_ts = "2024-01-15T10:20:30"
+        with db._conn() as conn:
+            conn.cursor().execute(
+                "UPDATE chapters SET translation_date = ?, published_at = ? WHERE book_id = ?",
+                (old_ts, old_ts, seeded_book),
+            )
+            conn.cursor().execute(
+                "UPDATE books SET created_date = ? WHERE id = ?",
+                (old_ts, seeded_book),
+            )
+        index_xml = sm.build(db, BASE)["files"][0][1].decode()
+        assert "2024-01-15T10:20:30" in index_xml
 
     def test_lastmod_is_w3c_and_present(self, db, seeded_book):
         from datetime import datetime
-        xml = sm.build(db, BASE)["files"][0][1].decode()
-        assert "<lastmod>" in xml
-        for line in xml.splitlines():
-            if "<lastmod>" in line:
-                value = line.strip()[len("<lastmod>"):-len("</lastmod>")]
-                dt = datetime.fromisoformat(value)   # raises if malformed
-                assert dt.tzinfo is not None, "lastmod must carry an offset"
+        files = sm.build(db, BASE)["files"]
+        for name, data in files:
+            xml = data.decode()
+            assert "<lastmod>" in xml, name
+            for line in xml.splitlines():
+                if "<lastmod>" in line:
+                    value = line.strip()[len("<lastmod>"):-len("</lastmod>")]
+                    dt = datetime.fromisoformat(value)   # raises if malformed
+                    assert dt.tzinfo is not None, "lastmod must carry an offset"
 
 
 class TestW3CDatetime:
@@ -150,15 +189,18 @@ class TestSitemapApi:
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["base_url"] == BASE
-        assert body["index"] is False
-        assert body["url_count"] >= 5     # library + book + 3 chapters
-        assert body["files"] == [{"name": "sitemap.xml", "bytes": body["total_bytes"]}]
+        assert body["index"] is True
+        assert body["url_count"] >= 6     # library + about + book + 3 chapters
+        assert [f["name"] for f in body["files"]] == [
+            "sitemap.xml", "sitemap-core.xml", "sitemap-chapters-1.xml"
+        ]
 
         resp = admin_client.get("/api/sitemap.xml")
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("application/xml")
         assert "sitemap.xml" in resp.headers["content-disposition"]
-        assert f"{BASE}/library/read/{seeded_book}/1" in _locs(resp.content)
+        assert f"{BASE}/sitemap-core.xml" in _locs(resp.content)
+        assert f"{BASE}/sitemap-chapters-1.xml" in _locs(resp.content)
 
     def test_base_query_override(self, admin_client, seeded_book):
         resp = admin_client.get("/api/sitemap.xml?base=https://other.example.com")
@@ -205,6 +247,9 @@ class TestWriteFiles:
         out = str(tmp_path / "sitemaps")
         sm.write_files([("sitemap.xml", b"<a/>")], out)
         assert not [n for n in os.listdir(out) if n.endswith(".partial")]
+        # Generated files are world-readable (0644), not mkstemp's 0600.
+        mode = os.stat(os.path.join(out, "sitemap.xml")).st_mode & 0o777
+        assert mode == 0o644
 
     def test_unrelated_files_untouched(self, tmp_path):
         out = tmp_path / "sitemaps"
@@ -241,8 +286,12 @@ class TestPublishApi:
         assert body["published"]["exists"] is True
         assert body["published"]["url"] == f"{BASE}/sitemap.xml"
         assert os.path.isfile(os.path.join(out, "sitemap.xml"))
-        assert f"{BASE}/library/read/{seeded_book}/1" in _locs(
+        assert os.path.isfile(os.path.join(out, "sitemap-core.xml"))
+        assert os.path.isfile(os.path.join(out, "sitemap-chapters-1.xml"))
+        assert f"{BASE}/sitemap-chapters-1.xml" in _locs(
             open(os.path.join(out, "sitemap.xml"), "rb").read())
+        assert f"{BASE}/library/read/{seeded_book}/1" in _locs(
+            open(os.path.join(out, "sitemap-chapters-1.xml"), "rb").read())
 
     def test_status_reports_missing_publication(self, admin_client, seeded_book,
                                                 monkeypatch, tmp_path):
@@ -272,17 +321,25 @@ class TestPublicSitemapFile:
         assert resp.headers["content-type"].startswith("application/xml")
 
     def test_serves_index_parts(self, sitemap_dir, public_client):
-        sm.write_files([("sitemap.xml", b"<sitemapindex/>"), ("sitemap-1.xml", b"<urlset/>")],
+        sm.write_files([("sitemap.xml", b"<sitemapindex/>"),
+                        ("sitemap-core.xml", b"<urlset/>"),
+                        ("sitemap-chapters-1.xml", b"<urlset/>"),
+                        ("sitemap-1.xml", b"<urlset/>")],
                        sitemap_dir)
+        assert public_client.get("/sitemap-core.xml").content == b"<urlset/>"
+        assert public_client.get("/sitemap-chapters-1.xml").content == b"<urlset/>"
         assert public_client.get("/sitemap-1.xml").content == b"<urlset/>"
+        assert public_client.get("/sitemap-chapters-9.xml").status_code == 404
         assert public_client.get("/sitemap-9.xml").status_code == 404
 
     def test_head_answers_like_get_without_a_body(self, sitemap_dir, public_client):
         # Sitemap validators and uptime monitors probe with HEAD; a 405 reads
         # to them as a broken sitemap.
-        sm.write_files([("sitemap.xml", b"<sitemapindex/>"), ("sitemap-1.xml", b"<urlset/>")],
+        sm.write_files([("sitemap.xml", b"<sitemapindex/>"),
+                        ("sitemap-core.xml", b"<urlset/>"),
+                        ("sitemap-chapters-1.xml", b"<urlset/>")],
                        sitemap_dir)
-        for path in ("/sitemap.xml", "/sitemap-1.xml"):
+        for path in ("/sitemap.xml", "/sitemap-core.xml", "/sitemap-chapters-1.xml"):
             resp = public_client.request("HEAD", path)
             assert resp.status_code == 200, path
             assert resp.content == b""
@@ -324,17 +381,36 @@ class TestCanonicalTags:
         html = public_client.get(f"/library/read/{seeded_book}/2").text
         assert self._canonical(html) == f"{BASE}/library/read/{seeded_book}/2"
 
-    def test_legacy_read_route_points_at_the_library_form(self, public_client, seeded_book):
-        html = public_client.get(f"/read/{seeded_book}/2").text
+    def test_legacy_read_route_redirects_permanently_to_library_form(self, public_client, seeded_book):
+        resp = public_client.get(f"/read/{seeded_book}/2", follow_redirects=False)
+        assert resp.status_code == 301
+        assert resp.headers["location"] == f"/library/read/{seeded_book}/2"
+        # Query string survives the redirect
+        qs = public_client.get(f"/read/{seeded_book}/2?modal=comments", follow_redirects=False)
+        assert qs.status_code == 301
+        assert qs.headers["location"] == f"/library/read/{seeded_book}/2?modal=comments"
+        html = public_client.get(f"/read/{seeded_book}/2", follow_redirects=True).text
         assert self._canonical(html) == f"{BASE}/library/read/{seeded_book}/2"
 
     def test_book_route(self, public_client, seeded_book):
         html = public_client.get(f"/library/book/{seeded_book}").text
         assert self._canonical(html) == f"{BASE}/library/book/{seeded_book}"
+        # Trailing slash 301s to the clean canonical path
+        ts = public_client.get(f"/library/book/{seeded_book}/", follow_redirects=False)
+        assert ts.status_code == 301 and ts.headers["location"] == f"/library/book/{seeded_book}"
 
-    def test_chapterless_reader_points_at_the_book(self, public_client, seeded_book):
-        html = public_client.get(f"/read/{seeded_book}").text
-        assert self._canonical(html) == f"{BASE}/library/book/{seeded_book}"
+    def test_chapterless_reader_redirects_to_the_book(self, public_client, seeded_book):
+        for path in (f"/read/{seeded_book}", f"/library/read/{seeded_book}"):
+            resp = public_client.get(path, follow_redirects=False)
+            assert resp.status_code == 301, path
+            assert resp.headers["location"] == f"/library/book/{seeded_book}", path
+
+    def test_about_route_has_canonical_and_ssr(self, public_client):
+        resp = public_client.get("/library/about")
+        assert resp.status_code == 200
+        assert self._canonical(resp.text) == f"{BASE}/library/about"
+        assert '<a href="/">' in resp.text
+        assert "<title>About Us — " in resp.text
 
     def test_library_route_redirects_to_the_root(self, public_client):
         resp = public_client.get("/library", follow_redirects=False)

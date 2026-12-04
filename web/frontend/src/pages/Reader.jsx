@@ -26,8 +26,11 @@ import { useSite } from '../App'
 import {
   ArrowLeft, List, Settings2, ChevronLeft, ChevronRight, Loader2, Maximize, Minimize, Search, MessageCircle, Languages, Flag, MoreVertical, BookOpen
 } from 'lucide-react'
-import { libraryHome } from '../lib/libraryHome'
+import { libraryHome, isPublicOnly } from '../lib/libraryHome'
+import { takeInlineJson } from '../lib/inlineData'
 import { getPublicTheme } from '../components/library/theme'
+
+const parseCh = (v) => (v != null && v !== '' && Number.isFinite(+v) ? +v : null)
 
 // How long a chapter must stay open (and visible) before it counts as read.
 // Short enough that skimming counts; long enough that tapping through to a
@@ -78,18 +81,18 @@ export default function Reader({ isPublic = false }) {
 
   // Use public or authenticated API depending on context
   const readerApi = isPublic ? publicApi : api
-  // Detect if we're under the /library prefix so links stay consistent
-  const libraryPrefix = location.pathname.startsWith('/library/')
-  // List path for error/not-found recovery; title-bar back goes to book detail
+  // List path for error/not-found recovery & footer breadcrumb; title-bar back goes to book detail
   const listPath = isPublic ? libraryHome() : '/books'
   const backPath = isPublic ? `/library/book/${bookId}` : `/books/${bookId}`
   // Where chapter URLs live. The admin reader has its own route behind the
   // login gate — the public one only serves public books and published
-  // chapters, so a private book or a draft 404s there.
-  const readBase = !isPublic ? `/books/${bookId}/read`
-    : libraryPrefix ? `/library/read/${bookId}` : `/read/${bookId}`
+  // chapters, so a private book or a draft 404s there. Public links always
+  // use the canonical /library/read/{bookId} form.
+  const readBase = !isPublic ? `/books/${bookId}/read` : `/library/read/${bookId}`
 
-  const [currentNum, setCurrentNum] = useState(null)
+  const [currentNum, setCurrentNum] = useState(
+    () => parseCh(chapterNumParam) ?? parseCh(searchParams.get('chapter'))
+  )
   // Drawer overlays — URL-driven so the browser back button closes them
   const tocModal = useUrlModal('toc')
   const settingsModal = useUrlModal('settings')
@@ -133,10 +136,22 @@ export default function Reader({ isPublic = false }) {
   // Cache scope: readerApi differs by isPublic, so keep the caches separate.
   const scope = isPublic ? 'public' : 'admin'
 
+  // Server-inlined initial payload for /library/read/{book}/{n} (see
+  // _index_for_book in web/app_factory.py) so first paint renders real prose
+  // and prev/next links without waiting on an API waterfall.
+  const inlineChapter = isPublic ? takeInlineJson('chapter-data') : null
+  const matchedInlineBook =
+    !!inlineChapter && String(inlineChapter.data?.bookId) === String(bookId)
+  const matchedInlineCh =
+    matchedInlineBook && inlineChapter.data?.chapter?.chapter === currentNum
+
   // Load book + chapter list
   const bookQuery = useQuery({
     queryKey: [scope, 'book', bookId],
     queryFn: () => readerApi.getBook(bookId),
+    ...(matchedInlineBook && inlineChapter.data?.book
+      ? { initialData: inlineChapter.data.book, initialDataUpdatedAt: inlineChapter.at }
+      : {}),
   })
   const chaptersQuery = useQuery({
     queryKey: [scope, 'chapters', bookId],
@@ -147,9 +162,11 @@ export default function Reader({ isPublic = false }) {
     () => (chaptersQuery.data?.chapters || []).slice().sort((a, b) => a.chapter - b.chapter),
     [chaptersQuery.data]
   )
-  const loading = bookQuery.isPending || chaptersQuery.isPending
+  // Do not block rendering of a known chapter on the full chapter list — the
+  // chapter itself can render immediately from #chapter-data or chapterQuery.
+  const loading = bookQuery.isPending || (currentNum == null && chaptersQuery.isPending)
   // book not found, public library off, or connection error
-  const bookError = bookQuery.error || chaptersQuery.error
+  const bookError = bookQuery.error || (currentNum == null ? chaptersQuery.error : null)
 
   // Determine the initial chapter once per book, after the chapter list loads.
   // Guarded by ref so background refetches of the list never reset position.
@@ -159,21 +176,20 @@ export default function Reader({ isPublic = false }) {
   // Reset per-book state when navigating directly from one book to another.
   useEffect(() => {
     if (initializedBookRef.current != null && initializedBookRef.current !== bookId) {
-      setCurrentNum(null)
+      setCurrentNum(parseCh(chapterNumParam) ?? parseCh(searchParams.get('chapter')))
       setActiveFootnote(null)
       setActiveTerm(null)
     }
-  }, [bookId])
+  }, [bookId]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (chaptersQuery.data == null || initializedBookRef.current === bookId) return
     initializedBookRef.current = bookId
-    const parseCh = (v) => (v != null && v !== '' && Number.isFinite(+v) ? +v : null)
     const fromRoute = parseCh(chapterNumParam)
     const fromQuery = parseCh(searchParams.get('chapter'))
     const stored = progress[bookId]
     const fromStorage = progressChapter(stored)
     const initial = fromRoute ?? fromQuery ?? fromStorage ?? chapters[0]?.chapter ?? 1
-    setCurrentNum(initial)
+    setCurrentNum(prev => (prev === initial ? prev : initial))
     // Restore the reading position only when landing back on the saved chapter.
     const ratio = progressScrollRatio(stored)
     if (ratio > 0 && initial === fromStorage) {
@@ -181,14 +197,16 @@ export default function Reader({ isPublic = false }) {
     }
   }, [bookId, chaptersQuery.data, chapters]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Check if user can edit entities (authenticated or auth disabled)
+  // Check if user can edit entities (authenticated or auth disabled).
+  // Skip on the public-only host where admin editing does not exist.
   useEffect(() => {
+    if (isPublic && isPublicOnly()) return
     api.authStatus()
       .then(({ auth_required, authenticated }) => {
         setCanEdit(!auth_required || authenticated)
       })
       .catch(() => setCanEdit(false))
-  }, [])
+  }, [isPublic])
 
   // Load entities when authenticated (decorative for reading — warn only)
   useEffect(() => {
@@ -241,16 +259,19 @@ export default function Reader({ isPublic = false }) {
       return isPublic ? data : stripHeadingLines(data)
     },
     enabled: currentNum != null,
+    ...(matchedInlineCh && inlineChapter.data?.chapter
+      ? { initialData: inlineChapter.data.chapter, initialDataUpdatedAt: inlineChapter.at }
+      : {}),
     retry: 1,
     retryDelay: 600,
   })
   const chapter = chapterQuery.data ?? null
   const chapterError = chapterQuery.error
-  const chapterLoading = currentNum == null || chapterQuery.isLoading
+  const chapterLoading = currentNum == null || chapterQuery.isPending
 
   // Prefetch the next two chapters into the query cache so that tap-next is
-  // instant. One batched request; failures are silently ignored — this is
-  // strictly an optimization.
+  // instant. Deferred briefly so short bounces and crawler renders don't
+  // trigger speculative batch fetches.
   useEffect(() => {
     if (currentNum == null || !chapterQuery.data) return
     const idx = chapters.findIndex(c => c.chapter === currentNum)
@@ -258,14 +279,17 @@ export default function Reader({ isPublic = false }) {
     const targets = chapters.slice(idx + 1, idx + 3).map(c => c.chapter)
     const missing = targets.filter(n => !queryClient.getQueryData([scope, 'chapter', bookId, n]))
     if (missing.length === 0) return
-    readerApi.getChaptersBatch(bookId, missing)
-      .then(data => {
-        for (const ch of data?.chapters || []) {
-          queryClient.setQueryData([scope, 'chapter', bookId, ch.chapter],
-                                   isPublic ? ch : stripHeadingLines(ch))
-        }
-      })
-      .catch(() => { /* ignore — prefetch is best-effort */ })
+    const timer = setTimeout(() => {
+      readerApi.getChaptersBatch(bookId, missing)
+        .then(data => {
+          for (const ch of data?.chapters || []) {
+            queryClient.setQueryData([scope, 'chapter', bookId, ch.chapter],
+                                     isPublic ? ch : stripHeadingLines(ch))
+          }
+        })
+        .catch(() => { /* ignore — prefetch is best-effort */ })
+    }, 1500)
+    return () => clearTimeout(timer)
   }, [bookId, currentNum, chapterQuery.data, chapters, readerApi, queryClient, scope, isPublic])
 
   // Count a view once the reader has actually settled on a visible chapter.
@@ -305,13 +329,19 @@ export default function Reader({ isPublic = false }) {
     }
   }, [isPublic, bookId, currentNum, chapterQuery.data])
 
-  // Page title
+  // Page title — match seo_html.chapter_page() on public pages and never
+  // overwrite the SSR <title> with a placeholder while loading.
   useEffect(() => {
+    if (!book && !chapter && currentNum == null) return
+    const n = chapter?.chapter ?? currentNum
+    const chLabel = n != null
+      ? (chapter?.title ? `Chapter ${n}: ${chapter.title}` : `Chapter ${n}`)
+      : (chapter?.title || '')
     const parts = []
-    if (chapter?.title) parts.push(chapter.title)
-    else if (currentNum != null) parts.push(`Chapter ${currentNum}`)
+    if (chLabel) parts.push(chLabel)
     if (book?.title) parts.push(book.title)
-    document.title = parts.length > 0 ? parts.join(' — ') : 'Reader'
+    if (isPublic && public_site_name) parts.push(public_site_name)
+    if (parts.length > 0) document.title = parts.join(' — ')
     return () => { document.title = isPublic ? public_site_name : site_name }
   }, [book, chapter, currentNum, isPublic, site_name, public_site_name])
 
@@ -345,9 +375,8 @@ export default function Reader({ isPublic = false }) {
   // set state first and the effect above writes the same param back, so this
   // no-ops for them.
   useEffect(() => {
-    if (initializedBookRef.current !== bookId) return // initial pick owns the first set
-    const fromRoute = chapterNumParam ? +chapterNumParam : null
-    if (fromRoute != null && !Number.isNaN(fromRoute)) {
+    const fromRoute = parseCh(chapterNumParam)
+    if (fromRoute != null) {
       setCurrentNum(prev => (prev === fromRoute ? prev : fromRoute))
     }
   }, [chapterNumParam, bookId])
@@ -538,8 +567,13 @@ export default function Reader({ isPublic = false }) {
   }, [flushScrollRatio, showProgressBar])
 
   const currentIdx = chapters.findIndex(c => c.chapter === currentNum)
-  const prevChapter = currentIdx > 0 ? chapters[currentIdx - 1] : null
-  const nextChapter = currentIdx < chapters.length - 1 ? chapters[currentIdx + 1] : null
+  const inlineAdj = matchedInlineCh ? inlineChapter.data : null
+  const prevChapter = currentIdx > 0
+    ? chapters[currentIdx - 1]
+    : (chapters.length === 0 ? (inlineAdj?.prev ?? null) : null)
+  const nextChapter = currentIdx >= 0 && currentIdx < chapters.length - 1
+    ? chapters[currentIdx + 1]
+    : (chapters.length === 0 ? (inlineAdj?.next ?? null) : null)
 
   const goChapter = useCallback((dir) => {
     const idx = chapters.findIndex(c => c.chapter === currentNum)
@@ -1005,7 +1039,7 @@ export default function Reader({ isPublic = false }) {
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
-        {chapters.length === 0 ? (
+        {!chapter && !chapterLoading && !chapterError && chaptersQuery.isSuccess && chapters.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-32 gap-2">
             <p className="text-lg">No chapters yet</p>
             <p className={`text-sm ${pt.subtleText}`}>
@@ -1103,42 +1137,64 @@ export default function Reader({ isPublic = false }) {
               </div>
             )}
 
-            {/* Bottom navigation */}
-            <nav aria-label="Chapter navigation" className="mt-8 mb-8 flex items-center justify-between gap-3">
-              {prevChapter ? (
-                <button
-                  type="button"
-                  onClick={() => setCurrentNum(prevChapter.chapter)}
-                  className={`flex items-center gap-2 px-3.5 py-2.5 rounded-lg border transition-colors text-sm min-w-0 max-w-[48%] ${navBtnClass}`}
-                >
-                  <ChevronLeft size={16} className="shrink-0" />
-                  <div className="text-left min-w-0">
-                    <div className="text-xs opacity-70">Previous</div>
-                    <div className="truncate">{prevChapter.title || `Ch. ${prevChapter.chapter}`}</div>
-                  </div>
-                </button>
-              ) : <div />}
-              {nextChapter ? (
-                <button
-                  type="button"
-                  onClick={() => setCurrentNum(nextChapter.chapter)}
-                  className={`flex items-center gap-2 px-3.5 py-2.5 rounded-lg border transition-colors text-sm min-w-0 max-w-[48%] ${navBtnClass}`}
-                >
-                  <div className="text-right min-w-0">
-                    <div className="text-xs opacity-70">Next</div>
-                    <div className="truncate">{nextChapter.title || `Ch. ${nextChapter.chapter}`}</div>
-                  </div>
-                  <ChevronRight size={16} className="shrink-0" />
-                </button>
-              ) : (
-                <Link
-                  to={backPath}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border transition-colors text-sm font-medium ${navBtnClass}`}
-                >
-                  <BookOpen size={15} />
-                  Back to Book
+            {/* Bottom navigation — real <Link> elements so crawlers and
+                middle-click/open-in-new-tab follow chapter and library links. */}
+            <nav aria-label="Chapter navigation" className="mt-8 mb-8 space-y-5">
+              <div className="flex items-center justify-between gap-3">
+                {prevChapter ? (
+                  <Link
+                    to={`${readBase}/${prevChapter.chapter}${location.search}`}
+                    rel="prev"
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        setCurrentNum(prevChapter.chapter)
+                      }
+                    }}
+                    className={`flex items-center gap-2 px-3.5 py-2.5 rounded-lg border transition-colors text-sm min-w-0 max-w-[48%] ${navBtnClass}`}
+                  >
+                    <ChevronLeft size={16} className="shrink-0" />
+                    <div className="text-left min-w-0">
+                      <div className="text-xs opacity-70">Previous</div>
+                      <div className="truncate">{prevChapter.title || `Ch. ${prevChapter.chapter}`}</div>
+                    </div>
+                  </Link>
+                ) : <div />}
+                {nextChapter ? (
+                  <Link
+                    to={`${readBase}/${nextChapter.chapter}${location.search}`}
+                    rel="next"
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        setCurrentNum(nextChapter.chapter)
+                      }
+                    }}
+                    className={`flex items-center gap-2 px-3.5 py-2.5 rounded-lg border transition-colors text-sm min-w-0 max-w-[48%] ${navBtnClass}`}
+                  >
+                    <div className="text-right min-w-0">
+                      <div className="text-xs opacity-70">Next</div>
+                      <div className="truncate">{nextChapter.title || `Ch. ${nextChapter.chapter}`}</div>
+                    </div>
+                    <ChevronRight size={16} className="shrink-0" />
+                  </Link>
+                ) : (
+                  <Link
+                    to={backPath}
+                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border transition-colors text-sm font-medium ${navBtnClass}`}
+                  >
+                    <BookOpen size={15} />
+                    Back to Book
+                  </Link>
+                )}
+              </div>
+              <div className={`flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs ${pt.subtleText}`}>
+                <Link to={listPath} className="hover:underline">
+                  {isPublic ? public_site_name : 'Books'}
                 </Link>
-              )}
+                <span aria-hidden="true">&rsaquo;</span>
+                <Link to={backPath} className="hover:underline truncate max-w-[18rem]">
+                  {book.title}
+                </Link>
+              </div>
             </nav>
           </article>
         )}

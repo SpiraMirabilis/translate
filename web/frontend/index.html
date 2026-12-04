@@ -56,11 +56,12 @@
     <div id="spa-fallback">
       <p>This reader needs a modern browser to display fully. If you are using one, there may be network issues.</p>
     </div>
-    <noscript><style>#spa-fallback { display: block !important; }</style></noscript>
+    <noscript><style>#spa-fallback { display: block !important; } #ssr ~ #spa-fallback { display: none !important; }</style></noscript>
 
     <!-- ES5 ONLY — this must run on primitive e-ink browsers that ignore the
          module bundle below. If, after a grace period, React has not populated
-         #root (and hasn't signalled a successful mount), show the fallback. -->
+         #root (and hasn't signalled a successful mount), show the fallback
+         (unless #ssr already carries readable page content). -->
     <script>
       (function () {
         function hasContent(el) {
@@ -71,6 +72,7 @@
         window.setTimeout(function () {
           if (window.__APP_RENDERED === true) return;
           if (hasContent(document.getElementById('root'))) return;
+          if (document.getElementById('ssr')) return;
           var fb = document.getElementById('spa-fallback');
           if (fb) { fb.style.display = 'block'; }
         }, 4000);

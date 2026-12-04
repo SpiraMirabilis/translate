@@ -1080,10 +1080,11 @@ function SitemapSection() {
               <span className="text-slate-500">Files:</span> {status.files.length}
             </div>
             {status.index && (
-              <div className="text-xs text-amber-400">
-                Past {status.max_urls_per_file.toLocaleString()} URLs per file — sitemap.xml is
-                now an index over {status.files.length - 1} part files, all served from the
-                same directory.
+              <div className="text-xs text-slate-400">
+                <code className="text-slate-300">sitemap.xml</code> is a sitemap index over{' '}
+                {status.files.length - 1} child file{status.files.length - 1 === 1 ? '' : 's'} (
+                {status.files.slice(1).map(f => f.name).join(', ')}) — submit only{' '}
+                <code className="text-slate-300">sitemap.xml</code> in Google Search Console.
               </div>
             )}
           </div>

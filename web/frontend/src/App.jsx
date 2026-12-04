@@ -3,7 +3,7 @@ import {
   Route, Navigate, Outlet, useLocation, useRouteError, Link,
 } from 'react-router-dom'
 import {
-  useState, useEffect, useRef, useCallback, createContext, useContext,
+  useState, useEffect, useLayoutEffect, useRef, useCallback, createContext, useContext,
   lazy, Suspense,
 } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -18,6 +18,7 @@ import { useReaderPrefs } from './hooks/useReaderPrefs'
 import Reader from './pages/Reader'
 import Library from './pages/Library'
 import BookDetail from './pages/BookDetail'
+import About from './pages/About'
 import Login from './pages/Login'
 import NotFound from './pages/NotFound'
 import { api } from './services/api'
@@ -33,7 +34,6 @@ const Entities        = lazy(() => import('./pages/Entities'))
 const Queue           = lazy(() => import('./pages/Queue'))
 const Settings        = lazy(() => import('./pages/Settings'))
 const Help            = lazy(() => import('./pages/Help'))
-const About           = lazy(() => import('./pages/About'))
 const Recommendations = lazy(() => import('./pages/Recommendations'))
 const ErrorReports = lazy(() => import('./pages/ErrorReports'))
 const Scraping = lazy(() => import('./pages/Scraping'))
@@ -247,7 +247,7 @@ const router = createBrowserRouter(createRoutesFromElements(
   <Route errorElement={<RouteErrorFallback />}>
     {/* Public routes — gated server-side via auth middleware when public library is off */}
     <Route path="/library" element={<Library />} />
-    <Route path="/library/about" element={lazyEl(<About />)} />
+    <Route path="/library/about" element={<About />} />
     <Route path="/library/book/:bookId" element={<BookDetail />} />
     <Route path="/library/read/:bookId/:chapterNum" element={<Reader isPublic />} />
     <Route path="/library/read/:bookId" element={<BookDetail />} />
@@ -291,6 +291,14 @@ const router = createBrowserRouter(createRoutesFromElements(
 
 export default function App() {
   const [authState, setAuthState] = useState(null)
+
+  // Drop the server-rendered #ssr block only after React has committed its
+  // initial render into #root (never before), so crawlers and users never see
+  // an empty page between JS boot and first commit.
+  useLayoutEffect(() => {
+    const ssr = document.getElementById('ssr')
+    if (ssr) ssr.remove()
+  }, [])
 
   useEffect(() => {
     api.authStatus()

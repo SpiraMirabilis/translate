@@ -45,6 +45,8 @@ class SlidingWindowLimiter:
         self._last_prune = 0.0
 
     def check(self, key: str) -> None:
+        if not self.limit or self.limit <= 0:
+            return
         now = time.monotonic()
         cutoff = now - self.window
         with self._lock:

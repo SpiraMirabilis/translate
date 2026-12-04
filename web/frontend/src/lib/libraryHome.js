@@ -6,9 +6,15 @@
 // host keeps /library, since its "/" is the dashboard. Book and chapter pages
 // stay under /library/… on both.
 //
-// App.jsx sets the flag from /api/auth/status before it renders any route,
-// so every caller sees the settled value.
-let publicOnly = typeof document !== 'undefined' && !!document.getElementById('library-data')
+// On the public reader process the server stamps <html data-reader-host> on
+// every HTML page (web/app_factory.py::_public_page), so this is known
+// synchronously on frame 0 for /, /library/book/*, /library/read/*, and
+// /library/about — before /api/auth/status resolves. App.jsx also refreshes
+// the flag from /api/auth/status when it settles.
+let publicOnly =
+  typeof document !== 'undefined' &&
+  (document.documentElement.hasAttribute('data-reader-host') ||
+    !!document.getElementById('library-data'))
 
 export function setPublicOnly(value) {
   publicOnly = !!value

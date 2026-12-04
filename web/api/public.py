@@ -188,11 +188,20 @@ def nu_tags(request: Request):
 # Rate limiting + Origin/Referer guard (shared, web/services/public_guard.py)
 # ------------------------------------------------------------------
 
-_public_limiter = public_guard.SlidingWindowLimiter(60, 60)
+# Rate limiting on public reader endpoints is disabled for now (limit=0) so
+# crawlers (e.g. Googlebot) never hit 429s during rendering; origin_check still
+# runs, and setting a positive limit re-enables the sliding window immediately.
+_public_limiter = public_guard.SlidingWindowLimiter(60, 0)
+_expensive_limiter = public_guard.SlidingWindowLimiter(60, 0)
 
 
 def _guard(request: Request):
     public_guard.guard(request, _public_limiter)
+
+
+def _guard_expensive(request: Request):
+    _guard(request)
+    _expensive_limiter.check(client_ip(request))
 
 
 # ------------------------------------------------------------------
@@ -326,16 +335,9 @@ def _get_public_book(book_id: int):
     return book
 
 
-@router.get("/books/{book_id}")
-def get_book(book_id: int, request: Request, response: Response):
-    _guard(request)
-    _cache(response, _CACHE_SHORT)
-    book = _get_public_book(book_id)
-    # Deliberate: book views count at fetch time (behind the 5-min cache, so
-    # they under-count) unlike chapter views' dwell beacon. A book "view" is a
-    # visit to its detail page, not sustained reading — reviewed 2026-07-10
-    # and accepted as-is.
-    _bump_book_view(book_id)
+def shape_public_book(book: dict) -> dict:
+    """Public book detail payload, shared by GET /api/public/books/{id} and
+    inlined shell data (#book-data / #chapter-data)."""
     cover_url, cover_medium_url, cover_thumb_url = _cover_urls(book)
     return {
         "id": book["id"],
@@ -357,6 +359,19 @@ def get_book(book_id: int, request: Request, response: Response):
     }
 
 
+@router.get("/books/{book_id}")
+def get_book(book_id: int, request: Request, response: Response):
+    _guard(request)
+    _cache(response, _CACHE_SHORT)
+    book = _get_public_book(book_id)
+    # Deliberate: book views count at fetch time (behind the 5-min cache, so
+    # they under-count) unlike chapter views' dwell beacon. A book "view" is a
+    # visit to its detail page, not sustained reading — reviewed 2026-07-10
+    # and accepted as-is.
+    _bump_book_view(book_id)
+    return shape_public_book(book)
+
+
 @router.get("/books/{book_id}/chapters")
 def list_chapters(book_id: int, request: Request, response: Response,
                         limit: Optional[int] = None, offset: int = 0):
@@ -373,7 +388,7 @@ def list_chapters(book_id: int, request: Request, response: Response,
     ]}
 
 
-def _shape_public_chapter(ch: dict, book_id: int = None) -> dict:
+def shape_public_chapter(ch: dict, book_id: int = None) -> dict:
     content = ch.get("content", [])
     if content and re.match(r'^Chapter\s+\d+', content[0], re.IGNORECASE):
         content = content[1:]
@@ -397,6 +412,9 @@ def _shape_public_chapter(ch: dict, book_id: int = None) -> dict:
         if imap:
             result["illustrations"] = imap
     return result
+
+
+_shape_public_chapter = shape_public_chapter
 
 
 _BATCH_MAX = 10
@@ -709,7 +727,7 @@ def download_epub(book_id: int, request: Request):
     the newest stale copy (prewarm_ebooks.py replaces it once the book settles,
     or within its staleness ceiling while it keeps changing). Generated on
     demand only when no copy exists at all."""
-    _guard(request)
+    _guard_expensive(request)
     book = _get_public_book(book_id)
 
     ip = client_ip(request)
@@ -732,7 +750,7 @@ def download_azw3(book_id: int, request: Request):
     A conversion takes minutes on a big book (longer than Cloudflare holds the
     request), so building here is the last resort for a book that has never
     had one; prewarm owns keeping it current."""
-    _guard(request)
+    _guard_expensive(request)
     book = _get_public_book(book_id)
 
     if not azw3.is_available():
@@ -773,7 +791,7 @@ class PublicSearchRequest(BaseModel):
 
 @router.post("/books/{book_id}/search")
 def search_book(book_id: int, req: PublicSearchRequest, request: Request):
-    _guard(request)
+    _guard_expensive(request)
     _get_public_book(book_id)
     if not req.query or len(req.query) < 2:
         return {"results": [], "total_matches": 0}
@@ -825,7 +843,7 @@ def _reader_base_url(request: Request) -> str:
 
 
 def _chapter_link(base: str, book_id: int, chapter_number: int) -> str:
-    return f"{base}/read/{book_id}/{chapter_number}"
+    return f"{base}/library/read/{book_id}/{chapter_number}"
 
 
 def _rfc822(iso_str: Optional[str]) -> str:
@@ -957,7 +975,7 @@ def book_feed(book_id: int, request: Request, limit: int = _FEED_DEFAULT_LIMIT,
     self_href = f"{base}{request.url.path}" + (f"?{'&'.join(q)}" if q else "")
     xml = _build_rss(
         channel_title=f"{site} — {book['title']}",
-        channel_link=f"{base}/read/{book_id}/1",
+        channel_link=f"{base}/library/book/{book_id}",
         channel_desc=f"Latest translated chapters of {book['title']}.",
         self_href=self_href,
         items=rows,

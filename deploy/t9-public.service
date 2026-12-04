@@ -35,7 +35,7 @@ WorkingDirectory=%h/t9
 # Build frontend if dist/ is missing (shared with t9.service)
 ExecStartPre=/bin/bash -c 'if [ ! -f web/frontend/dist/index.html ]; then echo "Building frontend..."; cd web/frontend && npm run build; fi'
 
-ExecStart=/usr/bin/python3 -m uvicorn web.public_app:app --host 127.0.0.1 --port 8001 --proxy-headers --forwarded-allow-ips='127.0.0.1'
+ExecStart=/usr/bin/python3 -m uvicorn web.public_app:app --host 127.0.0.1 --port 8001 --workers 2 --proxy-headers --forwarded-allow-ips='127.0.0.1'
 Restart=on-failure
 RestartSec=5
 

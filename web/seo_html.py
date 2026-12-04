@@ -156,25 +156,49 @@ def _book_ld(book: dict, url: str = None) -> dict:
     return data
 
 
-def chapter_page(book: dict, ch: dict, chapters: list, site_name: str,
-                 illustrations: dict | None = None) -> dict:
+def _abs_url(path: str, base_url: str | None = None) -> str:
+    base = (base_url or "").strip().rstrip("/")
+    return f"{base}{path}" if base else path
+
+
+def _breadcrumb_ld(items: list[tuple[str, str]], base_url: str | None = None) -> dict:
+    return {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {
+                "@type": "ListItem",
+                "position": idx,
+                "name": name,
+                "item": _abs_url(path, base_url),
+            }
+            for idx, (name, path) in enumerate(items, 1)
+        ],
+    }
+
+
+def chapter_page(book: dict, ch: dict, chapters: list | None, site_name: str,
+                 illustrations: dict | None = None, *,
+                 prev_n: int | None = None, next_n: int | None = None,
+                 base_url: str | None = None) -> dict:
     """{title, description, html} for /library/read/{book}/{n}."""
     book_id = book["id"]
-    nums = [c["chapter"] for c in chapters]
     n = ch["chapter"]
-    try:
-        i = nums.index(n)
-        prev_n = nums[i - 1] if i > 0 else None
-        next_n = nums[i + 1] if i + 1 < len(nums) else None
-    except ValueError:
-        prev_n = next_n = None
+    if chapters is not None and prev_n is None and next_n is None:
+        nums = [c["chapter"] for c in chapters]
+        try:
+            i = nums.index(n)
+            prev_n = nums[i - 1] if i > 0 else None
+            next_n = nums[i + 1] if i + 1 < len(nums) else None
+        except ValueError:
+            prev_n = next_n = None
 
     prose = render_prose(ch.get("content") or [], illustrations)
     label = _chapter_label(ch)
     title = f"{label} — {book['title']} — {site_name}"
     description = _truncate(_plain(prose)) or _truncate(book.get("description") or "")
 
-    links = []
+    links = [f'<a href="/">{_text(site_name)}</a>']
     if prev_n is not None:
         links.append(f'<a rel="prev" href="/library/read/{book_id}/{prev_n}">← Chapter {prev_n}</a>')
     links.append(f'<a href="/library/book/{book_id}">{_text(book["title"])}</a>')
@@ -190,12 +214,24 @@ def chapter_page(book: dict, ch: dict, chapters: list, site_name: str,
         f"{nav}{prose}{nav}"
         f"</article></div>"
     )
-    ld = {"@context": "https://schema.org", "@type": "Chapter", "name": label,
-          "position": n, "isPartOf": _book_ld(book, f"/library/book/{book_id}")}
-    return {"title": title, "description": description, "html": html, "head": _json_ld(ld)}
+    book_url = _abs_url(f"/library/book/{book_id}", base_url)
+    chapter_url = _abs_url(f"/library/read/{book_id}/{n}", base_url)
+    ld = {
+        "@context": "https://schema.org",
+        "@type": "Chapter",
+        "name": label,
+        "position": n,
+        "url": chapter_url,
+        "isPartOf": _book_ld(book, book_url),
+    }
+    crumbs = _breadcrumb_ld(
+        [(site_name, "/"), (book["title"], f"/library/book/{book_id}"), (label, f"/library/read/{book_id}/{n}")],
+        base_url,
+    )
+    return {"title": title, "description": description, "html": html, "head": _json_ld(ld) + _json_ld(crumbs)}
 
 
-def book_page(book: dict, chapters: list, site_name: str) -> dict:
+def book_page(book: dict, chapters: list, site_name: str, *, base_url: str | None = None) -> dict:
     """{title, description, html} for /library/book/{book}."""
     book_id = book["id"]
     title = f"{book['title']} — {site_name}"
@@ -213,16 +249,18 @@ def book_page(book: dict, chapters: list, site_name: str) -> dict:
         f"<h1>{_text(book['title'])}</h1>"
         f'<h2>{"by " + _text(book["author"]) if book.get("author") else ""}'
         f'{" · " if book.get("author") else ""}{len(chapters)} chapters</h2>'
-        f'<nav><a href="/">← Library</a></nav>'
+        f'<nav><a href="/">← {_text(site_name)} Library</a></nav>'
         f"{aka_html}{desc_html}"
         f'<ol class="chapters">{items}</ol>'
         f"</article></div>"
     )
-    ld = dict(_book_ld(book), **{"@context": "https://schema.org"})
-    return {"title": title, "description": description, "html": html, "head": _json_ld(ld)}
+    book_url = _abs_url(f"/library/book/{book_id}", base_url)
+    ld = dict(_book_ld(book, book_url), **{"@context": "https://schema.org"})
+    crumbs = _breadcrumb_ld([(site_name, "/"), (book["title"], f"/library/book/{book_id}")], base_url)
+    return {"title": title, "description": description, "html": html, "head": _json_ld(ld) + _json_ld(crumbs)}
 
 
-def library_page(books: list, site_name: str) -> dict:
+def library_page(books: list, site_name: str, *, base_url: str | None = None) -> dict:
     """{title, description, html} for /library and /."""
     items = "".join(
         f'<li><a href="/library/book/{b["id"]}">{_text(b["title"])}</a>'
@@ -232,12 +270,41 @@ def library_page(books: list, site_name: str) -> dict:
     html = (
         f'{_OPEN}'
         f"<h1>{_text(site_name)}</h1>"
+        f'<nav><a href="/library/about">About Us</a></nav>'
         f'<ul class="books">{items}</ul>'
         f"</div>"
     )
     description = _truncate(
         f"{site_name}: {len(books)} translated web novels, free to read online.")
-    return {"title": site_name, "description": description, "html": html}
+    ld = {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": site_name,
+        "url": _abs_url("/", base_url),
+    }
+    return {"title": site_name, "description": description, "html": html, "head": _json_ld(ld)}
+
+
+def about_page(site_name: str, nu_forum_username: str = "", *, base_url: str | None = None) -> dict:
+    """{title, description, html} for /library/about."""
+    title = f"About Us — {site_name}"
+    description = _truncate(
+        f"About {site_name}: translated web novels produced with language models, "
+        f"a custom glossary pipeline, and human editing.")
+    nuf_html = f"<p>NUF username: {_text(nu_forum_username)}</p>" if nu_forum_username else ""
+    html = (
+        f'{_OPEN}<article>'
+        f'<nav><a href="/">← {_text(site_name)} Library</a></nav>'
+        f"<h1>About {_text(site_name)}</h1>"
+        f"<p>{_text(site_name)} is run by a small team of readers translating web novels "
+        f"into English using language models, a custom glossary pipeline, and human editing.</p>"
+        f'<p>Contact: <a href="mailto:editor@boondollars.com">editor@boondollars.com</a> · '
+        f'<a href="mailto:abuse@boondollars.com">abuse@boondollars.com</a></p>'
+        f"{nuf_html}"
+        f"</article></div>"
+    )
+    crumbs = _breadcrumb_ld([(site_name, "/"), ("About Us", "/library/about")], base_url)
+    return {"title": title, "description": description, "html": html, "head": _json_ld(crumbs)}
 
 
 def splice(shell: str, page: dict) -> str:

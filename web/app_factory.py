@@ -226,9 +226,23 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 # Other static files — cache for 1 day
                 response.headers["Cache-Control"] = "public, max-age=86400" if ok else "no-store"
             elif path == "/" or (not path.startswith("/api/") and not path.startswith("/ws") and "." not in path.split("/")[-1]):
-                # SPA HTML pages — always revalidate on 200; preserve explicit no-store on errors/404s
+                # SPA HTML pages — short public caching on the reader host to
+                # absorb crawler/traffic bursts (Vite keeps old hashed chunks
+                # for 30 days, and disable_content_cache turns it off live);
+                # admin host always revalidates; errors stay no-store.
                 if ok:
-                    response.headers.setdefault("Cache-Control", "no-cache")
+                    if public_only:
+                        import settings_store
+                        if settings_store.get("disable_content_cache", False):
+                            response.headers.setdefault("Cache-Control", "no-store, max-age=0")
+                        else:
+                            response.headers.setdefault(
+                                "Cache-Control", "public, max-age=60, stale-while-revalidate=300"
+                            )
+                    else:
+                        response.headers.setdefault("Cache-Control", "no-cache")
+                elif response.status_code == 301:
+                    response.headers.setdefault("Cache-Control", "public, max-age=3600")
                 else:
                     response.headers.setdefault("Cache-Control", "no-store")
             return response
@@ -463,7 +477,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     # index.html, and before /simple for the same reason.
     # ------------------------------------------------------------------
     _sitemap_dir = sitemap_builder.resolve_output_dir(config)
-    _sitemap_name_re = re.compile(r"^sitemap(?:-\d{1,4})?\.xml$")
+    _sitemap_name_re = re.compile(r"^sitemap(?:-(?:core(?:-\d{1,4})?|chapters-\d{1,4}|\d{1,4}))?\.xml$")
 
     @app.get("/sitemap.xml", include_in_schema=False)
     @app.get("/sitemap-{part}.xml", include_in_schema=False)
@@ -492,18 +506,22 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     # static route; the EPUB links carry a same-host Referer, which passes
     # the public origin check.
     # ------------------------------------------------------------------
+    _html_open_re = re.compile(r"<html\b[^>]*>", re.IGNORECASE)
+
     def _public_page(html: str) -> str:
         """Add the Google Tag Manager snippet in the public process only —
         the admin host serves the same pages and stays out of analytics.
 
-        Also marks <html data-reader-host>: index.html's pre-paint script
-        applies the reader's light/sepia theme only on reader pages, and on
-        this host every page is one — including "/", which on the admin host
-        is the (always dark) dashboard."""
+        Also marks <html data-reader-host>: index.html's pre-paint script and
+        libraryHome.js read that attribute synchronously on frame 0 (before
+        /api/auth/status resolves). Check ONLY the <html> opening tag itself —
+        index.html mentions "data-reader-host" in comments and JS, so a whole-
+        document substring check silently skipped stamping the attribute."""
         if not public_only:
             return html
-        if "data-reader-host" not in html:
-            html = html.replace("<html", "<html data-reader-host", 1)
+        m = _html_open_re.search(html)
+        if m and "data-reader-host" not in m.group(0):
+            html = html[:m.start()] + "<html data-reader-host" + m.group(0)[5:] + html[m.end():]
         return analytics.with_gtm(html)
 
     def _public_catalog_allowed() -> bool:
@@ -607,6 +625,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         _book_path_re = re.compile(
             r"^(?P<kind>library/book|library/read|read)/(?P<book>\d+)(?:/(?P<chapter>\d+))?/?$")
         _library_path_re = re.compile(r"^library/?$")
+        _about_path_re = re.compile(r"^library/about/?$")
         # The global-feed autodiscovery tag baked into index.html. On book
         # and chapter pages it is REPLACED by the book's own feed tag, so
         # single-feed autodiscovery tools (e.g. Novel Updates) can't pick
@@ -663,38 +682,73 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             import settings_store
             return settings_store.get("public_site_name", "Boonnovels") or "Boonnovels"
 
-        def _index_for_book(kind: str, book_id: int, chapter: int | None):
+        def _redirect_with_query(target: str, request: Request | None) -> RedirectResponse:
+            qs = request.url.query if request else ""
+            if qs:
+                target = f"{target}?{qs}"
+            return RedirectResponse(target, status_code=301)
+
+        def _index_for_book(kind: str, book_id: int, chapter: int | None,
+                            request: Request | None = None):
             """index.html for a book or chapter route, with the page's real content.
 
-            Splices in (web/seo_html.py) a <title>, a meta description and a
-            static #ssr block — the chapter prose with prev/next/book links, or
-            the book page with its chapter list — plus this book's RSS
-            autodiscovery tag and the canonical. None of it is visible to a
-            non-JS client otherwise: feed readers and crawlers fetch the URL
-            server-side and never run the React that would produce it.
+            Splices in (web/seo_html.py) a <title>, a meta description, JSON-LD,
+            a static #ssr block — the chapter prose with prev/next/book/library
+            links, or the book page with its chapter list — plus this book's RSS
+            autodiscovery tag, the canonical URL, and the exact API payload
+            inline (#book-data / #chapter-data) so React paints immediately
+            without a client-side API waterfall.
 
-            A book that isn't public, or a chapter that isn't published, is a
-            real 404 here, as it is on the API: the shell used to come back
-            200 and React then showed "Couldn't load this book" — a soft 404.
+            On the public host, legacy /read/{id}/{n}, chapterless /read/{id}
+            and /library/read/{id}, and trailing-slash variants 301-redirect to
+            the canonical URL once visibility is verified (private books and
+            unpublished chapters still 404 directly without leaking existence).
             """
             if not _public_catalog_allowed():
                 return _not_found()
             book = entity_manager.get_book(book_id=book_id)
             if not book or not book.get("is_public", True):
                 return _not_found()
-            chapters = entity_manager.list_chapters(book_id, published_only=True)
             site_name = _site_name()
+            base = sitemap_builder.resolve_base_url(config) or None
+            trailing_slash = bool(request and request.url.path.endswith("/"))
             if chapter is not None:
                 ch = entity_manager.get_chapter(book_id=book_id, chapter_number=chapter,
                                                 published_only=True)
                 if not ch:
                     return _not_found()
+                if public_only and (kind == "read" or trailing_slash):
+                    return _redirect_with_query(f"/library/read/{book_id}/{chapter}", request)
+                prev_ch, next_ch = entity_manager.get_adjacent_chapters(
+                    book_id, chapter, published_only=True
+                )
                 illustrations = media_urls.illustration_map(entity_manager, book_id,
                                                             ch.get("content"),
                                                             fallback_local=True)
-                page = seo_html.chapter_page(book, ch, chapters, site_name, illustrations)
+                page = seo_html.chapter_page(
+                    book, ch, None, site_name, illustrations,
+                    prev_n=prev_ch["chapter"] if prev_ch else None,
+                    next_n=next_ch["chapter"] if next_ch else None,
+                    base_url=base,
+                )
+                inline_tag = _inline_json("chapter-data", {
+                    "bookId": book_id,
+                    "book": public.shape_public_book(book),
+                    "chapter": public.shape_public_chapter(ch, book_id),
+                    "prev": prev_ch,
+                    "next": next_ch,
+                })
             else:
-                page = seo_html.book_page(book, chapters, site_name)
+                if public_only and (kind in ("read", "library/read") or trailing_slash):
+                    return _redirect_with_query(f"/library/book/{book_id}", request)
+                chapters = entity_manager.list_chapters(book_id, published_only=True)
+                page = seo_html.book_page(book, chapters, site_name, base_url=base)
+                inline_tag = _inline_json("book-data", {
+                    "bookId": book_id,
+                    "book": public.shape_public_book(book),
+                    "chapters": [{"chapter": c["chapter"], "title": c.get("title")}
+                                 for c in chapters],
+                })
             title = escape(f"{book.get('title', 'Book')} — New Chapters", quote=True)
             # Chapter pages advertise a chapter-windowed feed (?around=N,
             # chapters N-50..N+100) so a feed reader that discovers the feed
@@ -708,6 +762,25 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             if n == 0:  # index.html lost its global tag — just add ours
                 html = _with_head_tags(_index_html_text, [tag])
             html = _with_head_tags(html, [_canonical_tag(_canonical_url(kind, book_id, chapter))])
+            html = seo_html.splice(html, page)
+            html = html.replace("</body>", inline_tag + "</body>", 1)
+            return HTMLResponse(_public_page(html))
+
+        def _index_for_about(request: Request | None = None):
+            """index.html for /library/about with static SSR content and canonical."""
+            if public_only and request and request.url.path.endswith("/"):
+                return _redirect_with_query("/library/about", request)
+            import settings_store
+            base = sitemap_builder.resolve_base_url(config) or None
+            page = seo_html.about_page(
+                _site_name(),
+                settings_store.get("nu_forum_username", "") or "",
+                base_url=base,
+            )
+            html = _with_head_tags(
+                _index_html_text,
+                [_canonical_tag(f"{base}/library/about")] if base else [],
+            )
             return HTMLResponse(_public_page(seo_html.splice(html, page)))
 
         # The Library's default sort (useLocalStorage('library.sort', …) in
@@ -734,47 +807,41 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 return HTMLResponse(_public_page(_index_html_text))
             payload = public.public_book_list(_LIBRARY_DEFAULT_SORT)
             payload["sort"] = _LIBRARY_DEFAULT_SORT
-            page = seo_html.library_page(payload["books"], _site_name())
-            base = sitemap_builder.resolve_base_url(config)
+            base = sitemap_builder.resolve_base_url(config) or None
+            page = seo_html.library_page(payload["books"], _site_name(), base_url=base)
             html = _with_head_tags(_index_html_text,
                                    [_canonical_tag(f"{base}/")] if base else [])
             html = seo_html.splice(html, page)
             html = html.replace("</body>", _inline_json("library-data", payload) + "</body>", 1)
             return HTMLResponse(_public_page(html))
 
-        # The public process only serves the reader SPA routes; everything
-        # else gets the themed 404 page. The admin process serves index.html
-        # for any unknown path (classic SPA catch-all).
-        _PUBLIC_SPA_PREFIXES = ("library", "read")
-
-        def _is_public_spa_path(full_path: str) -> bool:
-            head = full_path.split("/", 1)[0]
-            return head in _PUBLIC_SPA_PREFIXES
-
         static_root = os.path.realpath(static_dir)
 
         # SPA catch-all: any non-API path serves index.html for client-side routing
         @app.get("/{full_path:path}")
-        def serve_spa(full_path: str):
+        def serve_spa(full_path: str, request: Request):
             # Serve real files (e.g. favicon.ico) strictly within static_dir.
             # Reject leading slashes ("//etc/passwd") and ".." traversal.
             if full_path and not os.path.isabs(full_path) and "\x00" not in full_path:
                 candidate = os.path.realpath(os.path.join(static_root, full_path))
                 if candidate.startswith(static_root + os.sep) and os.path.isfile(candidate):
                     return FileResponse(candidate)
+            if _about_path_re.match(full_path):
+                return _index_for_about(request)
             m = _book_path_re.match(full_path)
             if m:
                 chapter = int(m.group("chapter")) if m.group("chapter") else None
-                return _index_for_book(m.group("kind"), int(m.group("book")), chapter)
+                return _index_for_book(m.group("kind"), int(m.group("book")), chapter, request)
             if _library_path_re.match(full_path) or (public_only and not full_path):
                 # The public root IS the library, served in place, and is its
                 # canonical URL; on the public host /library never gets here
                 # (FeedRedirectMiddleware 301s it to "/").
                 return _index_for_library()
-            if public_only and full_path and not _is_public_spa_path(full_path):
-                return _not_found()
+            # On the public host every valid route is matched explicitly above;
+            # anything else — including unknown /library/* or /read/* paths —
+            # gets a real 404 instead of a 200 empty shell (soft 404).
             if public_only:
-                return HTMLResponse(_public_page(_index_html_text))
+                return _not_found()
             return FileResponse(index_html)
 
     # Outermost layer (added last): every middleware inside sees a GET.

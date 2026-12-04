@@ -61,6 +61,11 @@ class TestSlidingWindowLimiter:
         assert len(lim._hits) == 3
         assert set(lim._hits) == {"ip-2", "ip-3", "ip-4"}
 
+    def test_zero_limit_disables_rate_limiting(self):
+        lim = SlidingWindowLimiter(60, 0)
+        for _ in range(10):
+            lim.check("1.2.3.4")
+
     def test_reset(self):
         lim = SlidingWindowLimiter(60, 1)
         lim.check("a")

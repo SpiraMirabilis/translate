@@ -38,7 +38,36 @@ def test_chapter_page_has_title_description_prose_and_nav():
     assert 'rel="prev" href="/library/read/7/1"' in html
     assert 'rel="next" href="/library/read/7/3"' in html
     assert 'href="/library/book/7"' in html
+    assert 'href="/"' in html
     assert "Mirror &amp; Sword" in html and "Zhang &lt;San&gt;" in html
+
+
+def test_chapter_and_book_json_ld_use_absolute_urls_and_breadcrumbs():
+    import json, re
+    ch = {"chapter": 2, "title": "Middle", "content": ["Some text."]}
+    page = seo_html.chapter_page(
+        BOOK, ch, None, "Boonnovels", prev_n=1, next_n=3,
+        base_url="https://reader.boondollars.com",
+    )
+    blocks = [json.loads(m) for m in re.findall(
+        r'<script type="application/ld\+json">(.*?)</script>', page["head"], re.S)]
+    assert len(blocks) == 2
+    assert blocks[0]["@type"] == "Chapter"
+    assert blocks[0]["url"] == "https://reader.boondollars.com/library/read/7/2"
+    assert blocks[0]["isPartOf"]["url"] == "https://reader.boondollars.com/library/book/7"
+    assert blocks[1]["@type"] == "BreadcrumbList"
+    assert [e["item"] for e in blocks[1]["itemListElement"]] == [
+        "https://reader.boondollars.com/",
+        "https://reader.boondollars.com/library/book/7",
+        "https://reader.boondollars.com/library/read/7/2",
+    ]
+
+
+def test_about_page_links_back_to_root():
+    page = seo_html.about_page("Boonnovels", "SomeUser", base_url="https://reader.boondollars.com")
+    assert page["title"] == "About Us — Boonnovels"
+    assert 'href="/"' in page["html"]
+    assert "SomeUser" in page["html"]
 
 
 def test_chapter_page_edges_have_no_dangling_nav_links():
@@ -113,23 +142,50 @@ def seo_book(db):
 
 @needs_dist
 class TestServedHtml:
-    def test_chapter_route_carries_prose(self, pub_client, seo_book):
-        for path in (f"/library/read/{seo_book}/2", f"/read/{seo_book}/2"):
-            resp = pub_client.get(path)
-            assert resp.status_code == 200, path
-            assert "<title>Chapter 2: Title 2 — Seo Book — " in resp.text
-            assert "Line of chapter 2." in resp.text
-            assert f'rel="prev" href="/library/read/{seo_book}/1"' in resp.text
-            assert 'rel="next"' not in resp.text  # ch3 is a draft
-            assert '<meta name="description"' in resp.text
+    @staticmethod
+    def _inline_json(html, element_id):
+        import json, re
+        m = re.search(
+            rf'<script type="application/json" id="{re.escape(element_id)}">(.*?)</script>',
+            html, re.S,
+        )
+        return json.loads(m.group(1)) if m else None
 
-    def test_book_route_lists_published_chapters_only(self, pub_client, seo_book):
+    def test_chapter_route_carries_prose_root_link_and_inline_data(self, pub_client, seo_book):
+        resp = pub_client.get(f"/library/read/{seo_book}/2")
+        assert resp.status_code == 200
+        assert "<title>Chapter 2: Title 2 — Seo Book — " in resp.text
+        assert "Line of chapter 2." in resp.text
+        assert 'href="/"' in resp.text
+        assert f'rel="prev" href="/library/read/{seo_book}/1"' in resp.text
+        assert 'rel="next"' not in resp.text  # ch3 is a draft
+        assert '<meta name="description"' in resp.text
+        inlined = self._inline_json(resp.text, "chapter-data")
+        assert inlined is not None
+        assert inlined["bookId"] == seo_book
+        assert inlined["book"]["title"] == "Seo Book"
+        assert inlined["chapter"]["chapter"] == 2
+        assert inlined["chapter"]["content"] == ["Line of chapter 2."]
+        assert inlined["prev"] == {"chapter": 1, "title": "Title 1"}
+        assert inlined["next"] is None  # ch3 is a draft
+
+        # Legacy /read/{id}/{n} 301s permanently to /library/read/{id}/{n}
+        legacy = pub_client.get(f"/read/{seo_book}/2", follow_redirects=False)
+        assert legacy.status_code == 301
+        assert legacy.headers["location"] == f"/library/read/{seo_book}/2"
+
+    def test_book_route_lists_published_chapters_and_inlines_data(self, pub_client, seo_book):
         resp = pub_client.get(f"/library/book/{seo_book}")
         assert resp.status_code == 200
         assert "<title>Seo Book — " in resp.text
+        assert 'href="/"' in resp.text
         assert f'href="/library/read/{seo_book}/2"' in resp.text
         assert f'href="/library/read/{seo_book}/3"' not in resp.text
         assert "Draft line." not in resp.text
+        inlined = self._inline_json(resp.text, "book-data")
+        assert inlined is not None
+        assert inlined["bookId"] == seo_book
+        assert [c["chapter"] for c in inlined["chapters"]] == [1, 2]
 
     def test_library_route_links_the_book(self, pub_client, seo_book):
         for path in ("/", "/library"):  # /library 301s to "/"
@@ -137,14 +193,31 @@ class TestServedHtml:
             assert resp.status_code == 200
             assert f'href="/library/book/{seo_book}"' in resp.text
 
-    def test_missing_book_and_chapter_are_real_404s(self, pub_client, seo_book):
+    def test_missing_book_chapter_and_unknown_library_paths_are_real_404s(self, pub_client, seo_book):
         assert pub_client.get("/library/book/999999").status_code == 404
         assert pub_client.get("/library/read/999999/1").status_code == 404
         assert pub_client.get(f"/library/read/{seo_book}/999").status_code == 404
-        # an unpublished chapter is not acknowledged either
+        # an unpublished chapter is not acknowledged either (on either path shape)
         assert pub_client.get(f"/library/read/{seo_book}/3").status_code == 404
+        assert pub_client.get(f"/read/{seo_book}/3").status_code == 404
+        # unknown paths under /library/ or /read/ must 404 instead of serving a 200 shell
+        for bogus in ("/library/whatever", "/library/book/notanumber", "/read/bogus"):
+            assert pub_client.get(bogus).status_code == 404, bogus
 
     def test_private_book_is_404(self, pub_client, db, seo_book):
         db.update_book(seo_book, is_public=False)
         assert pub_client.get(f"/library/book/{seo_book}").status_code == 404
         assert pub_client.get(f"/library/read/{seo_book}/1").status_code == 404
+        assert pub_client.get(f"/read/{seo_book}/1").status_code == 404
+
+
+def test_get_adjacent_chapters_respects_published_only(db, seo_book):
+    assert db.get_adjacent_chapters(seo_book, 1, published_only=True) == (
+        None, {"chapter": 2, "title": "Title 2"}
+    )
+    assert db.get_adjacent_chapters(seo_book, 2, published_only=True) == (
+        {"chapter": 1, "title": "Title 1"}, None
+    )
+    assert db.get_adjacent_chapters(seo_book, 2, published_only=False) == (
+        {"chapter": 1, "title": "Title 1"}, {"chapter": 3, "title": "Draft"}
+    )

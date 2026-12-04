@@ -1,27 +1,30 @@
 """
 Google-compliant XML sitemap generation for the public reader.
 
-The public surface is a React SPA with exactly three crawlable shapes
-(see web/app_factory.py::_PUBLIC_SPA_PREFIXES and App.jsx):
+The public surface has four crawlable shapes (see web/app_factory.py):
 
-    /library                        the catalog
+    /                               the Library catalog
+    /library/about                  the About page
     /library/book/{book_id}         a book's detail page
     /library/read/{book_id}/{n}     a chapter
 
-`/read/{id}/{n}` is a second, older path to the same reader (the RSS feeds
-link to it). It is deliberately NOT emitted here: a sitemap should name one
-canonical URL per page, and the site's own links all use the /library form.
+`/read/{id}/{n}` 301-redirects to `/library/read/{id}/{n}` on the public host
+and is never emitted here: a sitemap should name only canonical URLs.
 
-Output follows the sitemaps.org 0.9 schema. Two hard limits apply: 50,000
-URLs and 50MB uncompressed per file. Past MAX_URLS_PER_FILE the URLs are
-split across sitemap-1.xml, sitemap-2.xml, … and sitemap.xml becomes a
-sitemap index pointing at them — the split is invisible to the caller,
-which always submits sitemap.xml.
+Output follows the sitemaps.org 0.9 schema. `sitemap.xml` is ALWAYS a
+`<sitemapindex>` referencing semantically separated child sitemaps:
 
-Generation is deliberately not exposed publicly: at ~38k chapters a build
-walks every book's chapter list, which is far too much work to let a
-crawler trigger on a whim. The admin API (web/api/sitemap.py) hands the
-finished files to a human, who hosts them as static files.
+    sitemap-core.xml                /, /library/about, and all book pages
+    sitemap-chapters-1.xml, …       published chapters ordered by book_id ASC
+
+Always emitting a `<sitemapindex>` prevents Google Search Console from seeing
+`sitemap.xml` mutate in-place from a `<urlset>` into a `<sitemapindex>` when
+the catalog crosses MAX_URLS_PER_FILE (which causes GSC to stall on the old
+type). Separating core hub pages into `sitemap-core.xml` isolates high-value
+pages from 75k+ chapter URLs, and ordering chapter parts by `book_id ASC`
+keeps earlier chapter sitemaps stable as new books and chapters are added.
+Each child `<sitemap>` carries the real newest `<lastmod>` among its own URLs
+rather than the build clock.
 
 The files are served publicly as plain static files from SITEMAP_DIR (see
 web/app_factory.py) — Google will only accept a sitemap it can fetch from
@@ -48,9 +51,10 @@ MAX_URLS_PER_FILE = 45000
 _URLSET_NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
 
 # changefreq/priority are hints most engines ignore, but they cost ~40 bytes
-# on the handful of hub pages and nothing on the 38k chapter URLs, which
+# on the handful of hub pages and nothing on the 75k+ chapter URLs, which
 # carry loc+lastmod only.
 _LIBRARY_HINTS = {"changefreq": "daily", "priority": "1.0"}
+_ABOUT_HINTS = {"changefreq": "monthly", "priority": "0.5"}
 _BOOK_HINTS = {"changefreq": "daily", "priority": "0.8"}
 
 
@@ -94,31 +98,43 @@ def _newest(*values) -> str | None:
     return max(out) if out else None
 
 
+def _part_lastmod(entries: list[dict]) -> str | None:
+    """Newest real <lastmod> across a urlset's entries, or None if none have one."""
+    mods = [e["lastmod"] for e in entries if e.get("lastmod")]
+    return max(mods) if mods else None
+
+
 # ----------------------------------------------------------------------
 # URL collection
 # ----------------------------------------------------------------------
 
-def collect_urls(db, base_url: str, include_chapters: bool = True) -> list[dict]:
-    """Build the full URL list for the public reader.
+def collect_grouped_urls(db, base_url: str, include_chapters: bool = True) -> dict:
+    """Collect core hub URLs and per-book chapter URLs separately.
 
     Mirrors the public API's visibility rules exactly: `is_public` books
     only (web/api/public.py::_get_public_book) and `published_only=True`
     chapters, so a draft or a not-yet-due scheduled chapter is never
     advertised to a crawler before the reader can open it.
+
+    Books are sorted by ``id ASC`` so chapter sitemaps stay partitioned
+    stably across rebuilds — adding a new book or new chapters to recent
+    books does not reshuffle earlier chapter files.
     """
     base = base_url.rstrip("/")
-    books = [b for b in db.list_books() if b.get("is_public", True)]
+    books = sorted(
+        (b for b in db.list_books() if b.get("is_public", True)),
+        key=lambda b: b["id"],
+    )
 
-    entries: list[dict] = []
-    # Placeholder for /library — its lastmod is the newest chapter on the
-    # site, which we only know after the book loop below.
+    book_entries: list[dict] = []
+    chapter_groups: list[list[dict]] = []
     library_lastmod = None
 
     for b in books:
         book_id = b["id"]
         # Use last_published_date + created_date (not draft-driven modified_date).
         book_lastmod = _newest(b.get("last_published_date"), b.get("created_date"))
-        entries.append({
+        book_entries.append({
             "loc": f"{base}/library/book/{book_id}",
             "lastmod": book_lastmod,
             **_BOOK_HINTS,
@@ -130,13 +146,30 @@ def collect_urls(db, base_url: str, include_chapters: bool = True) -> list[dict]
 
         if not include_chapters:
             continue
-        for ch in db.list_chapters(book_id, published_only=True):
-            entries.append({
+        ch_entries = [
+            {
                 "loc": f"{base}/library/read/{book_id}/{ch['chapter']}",
                 "lastmod": _newest(ch.get("translation_date"), ch.get("published_at")),
-            })
+            }
+            for ch in db.list_chapters(book_id, published_only=True)
+        ]
+        if ch_entries:
+            chapter_groups.append(ch_entries)
 
-    return [{"loc": f"{base}/", "lastmod": library_lastmod, **_LIBRARY_HINTS}] + entries
+    core = [
+        {"loc": f"{base}/", "lastmod": library_lastmod, **_LIBRARY_HINTS},
+        {"loc": f"{base}/library/about", **_ABOUT_HINTS},
+    ] + book_entries
+    return {"core": core, "chapter_groups": chapter_groups}
+
+
+def collect_urls(db, base_url: str, include_chapters: bool = True) -> list[dict]:
+    """Build the flat full URL list for the public reader."""
+    grouped = collect_grouped_urls(db, base_url, include_chapters=include_chapters)
+    out = list(grouped["core"])
+    for group in grouped["chapter_groups"]:
+        out.extend(group)
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -145,7 +178,7 @@ def collect_urls(db, base_url: str, include_chapters: bool = True) -> list[dict]
 
 def render_urlset(entries) -> bytes:
     """Render a <urlset>. Built as a string rather than through ElementTree:
-    a 38k-element tree costs tens of MB in the admin process, and every value
+    a 75k-element tree costs tens of MB in the admin process, and every value
     here is either a URL or a timestamp."""
     out = ['<?xml version="1.0" encoding="UTF-8"?>\n',
            f'<urlset xmlns="{_URLSET_NS}">\n']
@@ -166,41 +199,86 @@ def render_urlset(entries) -> bytes:
 def render_index(parts, base_url: str, lastmod: str | None = None) -> bytes:
     """Render a <sitemapindex> naming each part file at the site root.
 
+    ``parts`` may be an iterable of ``(filename, part_lastmod)`` tuples (each
+    child sitemap carries its own real newest lastmod, omitted when None) or
+    plain filenames (which fall back to ``lastmod`` if supplied).
+
     The parts must be served from the same directory as the index (or above
     it) — a sitemap may only list URLs at or below its own path.
     """
     base = base_url.rstrip("/")
-    lastmod = lastmod or w3c_datetime(datetime.now())
     out = ['<?xml version="1.0" encoding="UTF-8"?>\n',
            f'<sitemapindex xmlns="{_URLSET_NS}">\n']
-    for name in parts:
+    for item in parts:
+        if isinstance(item, tuple):
+            name, part_mod = item
+        else:
+            name, part_mod = item, lastmod
         out.append("  <sitemap>\n")
         out.append(f"    <loc>{escape(f'{base}/{name}')}</loc>\n")
-        out.append(f"    <lastmod>{lastmod}</lastmod>\n")
+        if part_mod:
+            out.append(f"    <lastmod>{part_mod}</lastmod>\n")
         out.append("  </sitemap>\n")
     out.append("</sitemapindex>\n")
     return "".join(out).encode("utf-8")
 
 
+def _pack_chapter_chunks(chapter_groups: list[list[dict]], limit: int) -> list[list[dict]]:
+    """Pack per-book chapter lists into chunks of at most ``limit`` URLs.
+
+    Whole books stay together in one file whenever a book fits within ``limit``,
+    keeping boundaries stable on book edges instead of slicing mid-book. If a
+    single book exceeds ``limit`` (or tests lower MAX_URLS_PER_FILE), it is
+    sliced cleanly so no file ever exceeds ``limit``.
+    """
+    chunks: list[list[dict]] = []
+    current: list[dict] = []
+    for group in chapter_groups:
+        if len(group) > limit:
+            if current:
+                chunks.append(current)
+                current = []
+            for i in range(0, len(group), limit):
+                chunks.append(group[i:i + limit])
+            continue
+        if current and len(current) + len(group) > limit:
+            chunks.append(current)
+            current = []
+        current.extend(group)
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def build(db, base_url: str, include_chapters: bool = True) -> dict:
-    """Generate the whole sitemap.
+    """Generate the whole sitemap as a permanent <sitemapindex>.
 
     Returns {"files": [(filename, bytes), …], "url_count": int,
-             "index": bool} — files[0] is always sitemap.xml, the file to
-    submit, whether it is a urlset or an index over the rest.
+             "index": True} — files[0] is always sitemap.xml (the index),
+    followed by sitemap-core.xml and sitemap-chapters-1.xml, ….
     """
-    entries = collect_urls(db, base_url, include_chapters=include_chapters)
+    grouped = collect_grouped_urls(db, base_url, include_chapters=include_chapters)
+    core_entries = grouped["core"]
+    chapter_chunks = _pack_chapter_chunks(grouped["chapter_groups"], MAX_URLS_PER_FILE)
 
-    if len(entries) <= MAX_URLS_PER_FILE:
-        return {"files": [("sitemap.xml", render_urlset(entries))],
-                "url_count": len(entries), "index": False}
+    parts: list[tuple[str, bytes, str | None]] = []
+    if len(core_entries) <= MAX_URLS_PER_FILE:
+        parts.append(("sitemap-core.xml", render_urlset(core_entries), _part_lastmod(core_entries)))
+    else:
+        # Unlikely (45k+ books), but respect the schema limit regardless.
+        for i in range(0, len(core_entries), MAX_URLS_PER_FILE):
+            sub = core_entries[i:i + MAX_URLS_PER_FILE]
+            idx = (i // MAX_URLS_PER_FILE) + 1
+            name = "sitemap-core.xml" if idx == 1 else f"sitemap-core-{idx}.xml"
+            parts.append((name, render_urlset(sub), _part_lastmod(sub)))
 
-    chunks = [entries[i:i + MAX_URLS_PER_FILE]
-              for i in range(0, len(entries), MAX_URLS_PER_FILE)]
-    files = [(f"sitemap-{i}.xml", render_urlset(c)) for i, c in enumerate(chunks, 1)]
-    index = render_index([name for name, _ in files], base_url)
-    return {"files": [("sitemap.xml", index)] + files,
-            "url_count": len(entries), "index": True}
+    for i, chunk in enumerate(chapter_chunks, 1):
+        parts.append((f"sitemap-chapters-{i}.xml", render_urlset(chunk), _part_lastmod(chunk)))
+
+    index = render_index([(name, mod) for name, _, mod in parts], base_url)
+    url_count = len(core_entries) + sum(len(c) for c in chapter_chunks)
+    files = [("sitemap.xml", index)] + [(name, data) for name, data, _ in parts]
+    return {"files": files, "url_count": url_count, "index": True}
 
 
 def resolve_output_dir(config=None) -> str:
@@ -223,12 +301,12 @@ def write_files(files, out_dir: str) -> list[str]:
     """Write the generated files into out_dir, atomically, and drop stale ones.
 
     Two properties matter, because a crawler may fetch mid-rebuild:
-      - part files (sitemap-N.xml) land BEFORE sitemap.xml so an index never
-        references a part that isn't on disk yet, and each file uses a unique
-        temp file + os.replace so concurrent rebuilds never clobber each other;
-      - sitemap*.xml files this build did not produce are deleted, so a
-        catalog that shrinks back under MAX_URLS_PER_FILE doesn't leave
-        orphaned sitemap-2.xml parts being served (and crawled) forever.
+      - part files land BEFORE sitemap.xml so an index never references a part
+        that isn't on disk yet, and each file uses a unique temp file +
+        os.replace so concurrent rebuilds never clobber each other;
+      - sitemap*.xml files this build did not produce are deleted, so retired
+        names (e.g. old flat sitemap-1.xml / sitemap-2.xml parts) aren't left
+        being served forever.
     """
     import tempfile
     os.makedirs(out_dir, exist_ok=True)
@@ -243,6 +321,7 @@ def write_files(files, out_dir: str) -> list[str]:
         try:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(data)
+            os.chmod(tmp, 0o644)
             os.replace(tmp, path)
         except BaseException:
             try:

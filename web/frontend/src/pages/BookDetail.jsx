@@ -18,6 +18,7 @@ import { loadIdentity } from '../components/CommentForm'
 import TagChips from '../components/TagChips'
 import ProtagonistBadge from '../components/ProtagonistBadge'
 import { libraryHome } from '../lib/libraryHome'
+import { takeInlineJson } from '../lib/inlineData'
 
 // Sentinel chapter_number for book-level discussions. Translated novels
 // don't have a real "chapter 0" (prologues are conventionally Chapter 1
@@ -60,13 +61,21 @@ export default function BookDetail() {
   const refreshCommentCount = () =>
     queryClient.invalidateQueries({ queryKey: ['public', 'comment-count', bookId, BOOK_DISCUSSION_CH] })
 
+  const inlineBook = takeInlineJson('book-data')
+  const matchedInline = inlineBook && String(inlineBook.data?.bookId) === String(bookId)
   const bookQuery = useQuery({
     queryKey: ['public', 'books', 'detail', bookId],
     queryFn: () => publicApi.getBook(bookId),
+    ...(matchedInline && inlineBook.data?.book
+      ? { initialData: inlineBook.data.book, initialDataUpdatedAt: inlineBook.at }
+      : {}),
   })
   const chaptersQuery = useQuery({
     queryKey: ['public', 'books', 'detail', bookId, 'chapters'],
     queryFn: () => publicApi.listChapters(bookId),
+    ...(matchedInline && Array.isArray(inlineBook.data?.chapters)
+      ? { initialData: { chapters: inlineBook.data.chapters }, initialDataUpdatedAt: inlineBook.at }
+      : {}),
   })
   const book = bookQuery.data ?? null
   const chapters = useMemo(() => chaptersQuery.data?.chapters || [], [chaptersQuery.data])
@@ -176,9 +185,14 @@ export default function BookDetail() {
     )
   }, [chapters, chapterDesc, chapterQuery])
 
-  const displayedChapters = (showAll || chapterQuery.trim())
+  const isFilteringChapters = !!chapterQuery.trim()
+  const allChaptersVisible = showAll || isFilteringChapters
+  const primaryChapters = isFilteringChapters
     ? orderedChapters
     : orderedChapters.slice(0, INITIAL_CHAPTERS)
+  const overflowChapters = isFilteringChapters
+    ? []
+    : orderedChapters.slice(INITIAL_CHAPTERS)
 
   const jumpToCurrentChapter = () => {
     setShowAll(true)
@@ -498,33 +512,69 @@ export default function BookDetail() {
               </div>
             </div>
             <div className={`border-t ${t.divider} pt-2 grid grid-cols-1 md:grid-cols-2 gap-x-6`}>
-              {displayedChapters.length === 0 ? (
+              {orderedChapters.length === 0 ? (
                 <p className={`col-span-full py-8 text-center text-sm ${t.meta}`}>
                   No chapters match &ldquo;{chapterQuery.trim()}&rdquo;.
                 </p>
-              ) : displayedChapters.map(ch => {
-                const isCurrent = currentChapter === ch.chapter
-                return (
-                  <Link
-                    id={`chapter-row-${ch.chapter}`}
-                    key={ch.chapter}
-                    to={`/library/read/${bookId}/${ch.chapter}`}
-                    className={`cv-auto flex items-center py-2.5 px-3 rounded-lg transition-colors ${isCurrent ? t.progressHighlight : t.chapterRow} group`}
-                  >
-                    <span className={`min-w-[4.75rem] flex-shrink-0 text-sm font-mono tabular-nums ${t.chapterNum}`}>
-                      Ch {ch.chapter}
-                    </span>
-                    <span className={`flex-1 min-w-0 text-sm ${isCurrent ? t.title : t.chapterTitle} font-medium truncate`}>
-                      {ch.title || `Chapter ${ch.chapter}`}
-                    </span>
-                    <ChevronRight size={16} className={`${t.chapterNum} opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0`} />
-                  </Link>
-                )
-              })}
+              ) : (
+                <>
+                  {primaryChapters.map(ch => {
+                    const isCurrent = currentChapter === ch.chapter
+                    return (
+                      <Link
+                        id={`chapter-row-${ch.chapter}`}
+                        key={ch.chapter}
+                        to={`/library/read/${bookId}/${ch.chapter}`}
+                        className={`cv-auto flex items-center py-2.5 px-3 rounded-lg transition-colors ${isCurrent ? t.progressHighlight : t.chapterRow} group`}
+                      >
+                        <span className={`min-w-[4.75rem] flex-shrink-0 text-sm font-mono tabular-nums ${t.chapterNum}`}>
+                          Ch {ch.chapter}
+                        </span>
+                        <span className={`flex-1 min-w-0 text-sm ${isCurrent ? t.title : t.chapterTitle} font-medium truncate`}>
+                          {ch.title || `Chapter ${ch.chapter}`}
+                        </span>
+                        <ChevronRight size={16} className={`${t.chapterNum} opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0`} />
+                      </Link>
+                    )
+                  })}
+                  {overflowChapters.length > 0 && (
+                    // Keep remaining chapter links in the DOM behind the
+                    // collapsible toggle so crawlers keep the full book→chapter
+                    // link graph after React hydrates.
+                    <div
+                      id="book-more-chapters"
+                      hidden={!allChaptersVisible}
+                      className={allChaptersVisible ? 'contents' : undefined}
+                    >
+                      {overflowChapters.map(ch => {
+                        const isCurrent = currentChapter === ch.chapter
+                        return (
+                          <Link
+                            id={`chapter-row-${ch.chapter}`}
+                            key={ch.chapter}
+                            to={`/library/read/${bookId}/${ch.chapter}`}
+                            className={`cv-auto flex items-center py-2.5 px-3 rounded-lg transition-colors ${isCurrent ? t.progressHighlight : t.chapterRow} group`}
+                          >
+                            <span className={`min-w-[4.75rem] flex-shrink-0 text-sm font-mono tabular-nums ${t.chapterNum}`}>
+                              Ch {ch.chapter}
+                            </span>
+                            <span className={`flex-1 min-w-0 text-sm ${isCurrent ? t.title : t.chapterTitle} font-medium truncate`}>
+                              {ch.title || `Chapter ${ch.chapter}`}
+                            </span>
+                            <ChevronRight size={16} className={`${t.chapterNum} opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0`} />
+                          </Link>
+                        )
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
-            {orderedChapters.length > INITIAL_CHAPTERS && !showAll && !chapterQuery.trim() && (
+            {overflowChapters.length > 0 && !allChaptersVisible && (
               <button
                 type="button"
+                aria-expanded={showAll}
+                aria-controls="book-more-chapters"
                 onClick={() => setShowAll(true)}
                 className={`mt-4 text-sm ${t.link} font-medium transition-colors`}
               >

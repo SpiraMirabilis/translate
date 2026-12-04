@@ -417,6 +417,48 @@ class ChaptersRepo:
             self.logger.error(f"Error listing chapters: {e}")
             return []
 
+    def get_adjacent_chapters(self, book_id, chapter_number, published_only=False):
+        """Return (prev_ch, next_ch) metadata dicts around ``chapter_number``.
+
+        Each side is ``{"chapter": int, "title": str | None}`` or ``None`` at
+        the book's boundary. Uses two single-row indexed lookups instead of
+        scanning every chapter of a multi-thousand-chapter book.
+        """
+        try:
+            pub_clause, pub_param = self._published_filter()
+            extra = f" AND {pub_clause}" if published_only else ""
+            params = [book_id, chapter_number] + ([pub_param] if published_only else [])
+            with self._conn() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f'''
+                    SELECT chapter_number, title
+                    FROM chapters
+                    WHERE book_id = ? AND chapter_number < ?{extra}
+                    ORDER BY chapter_number DESC
+                    LIMIT 1
+                    ''',
+                    params,
+                )
+                prev_row = cursor.fetchone()
+                cursor.execute(
+                    f'''
+                    SELECT chapter_number, title
+                    FROM chapters
+                    WHERE book_id = ? AND chapter_number > ?{extra}
+                    ORDER BY chapter_number ASC
+                    LIMIT 1
+                    ''',
+                    params,
+                )
+                next_row = cursor.fetchone()
+            prev_ch = {"chapter": prev_row[0], "title": prev_row[1]} if prev_row else None
+            next_ch = {"chapter": next_row[0], "title": next_row[1]} if next_row else None
+            return prev_ch, next_ch
+        except Exception as e:
+            self.logger.error(f"Error fetching adjacent chapters: {e}")
+            return None, None
+
     def get_recent_chapter_summaries(self, book_id, before_chapter, limit=3):
         """Return up to ``limit`` most recent non-empty chapter summaries strictly
         before ``before_chapter``, ordered chronologically ascending.
