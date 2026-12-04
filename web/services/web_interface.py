@@ -560,6 +560,17 @@ class WebInterface(UserInterface):
         def _normalise(lines):
             return [str(line).strip() for line in lines if str(line).strip()]
 
+        def _same_source(a, b):
+            # The stored source may have had its heading moved to
+            # chapters.source_heading while the incoming copy still carries it
+            # (source_heading.py), so leading headings are ignored, as long as
+            # there is text left on both sides to compare.
+            if _normalise(a) == _normalise(b):
+                return True
+            from source_heading import drop_leading_headings
+            a, b = _normalise(drop_leading_headings(list(a))), _normalise(drop_leading_headings(list(b)))
+            return bool(a) and a == b
+
         error_message = None
 
         while True:
@@ -582,7 +593,7 @@ class WebInterface(UserInterface):
             if isinstance(new_untranslated, str):
                 new_untranslated = new_untranslated.splitlines()
 
-            if _normalise(existing_untranslated) == _normalise(new_untranslated):
+            if _same_source(existing_untranslated, new_untranslated):
                 # Same source — legitimate retranslation, proceed silently.
                 return True
 
@@ -718,9 +729,16 @@ class WebInterface(UserInterface):
                 existing_norm = _normalise(existing_untranslated)
                 remainder = None
                 matched = 0
+                # A stored source may have had its heading moved off the text
+                # (source_heading.py) while the incoming copy still opens with
+                # it; that heading is not a divergence.
+                from source_heading import is_source_heading
+                skip_heading = bool(existing_norm) and not is_source_heading(existing_norm[0])
                 for i, line in enumerate(new_untranslated):
                     s = str(line).strip()
                     if not s:
+                        continue
+                    if not matched and skip_heading and is_source_heading(s):
                         continue
                     if matched < len(existing_norm) and s == existing_norm[matched]:
                         matched += 1

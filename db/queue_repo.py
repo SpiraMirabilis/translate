@@ -159,6 +159,39 @@ class QueueRepo:
         return content.split("\n") if isinstance(content, str) else content
 
     # Queue management section
+    def _reattach_source_heading(self, book_id, chapter_number, content):
+        """Put a chapter's stored heading back in front of its source when that
+        source is queued again (retranslation, batch requeue, scrape append).
+
+        save_chapter moves the heading off the stored source into
+        chapters.source_heading (source_heading.py), so without this a requeued
+        chapter would reach the model with no title. It applies only when
+        `content` starts the way the stored source does, i.e. it *is* that
+        source, and doesn't already open with a heading."""
+        if not isinstance(content, list) or not isinstance(chapter_number, int):
+            return content
+        from source_heading import is_source_heading
+        first = next((l.strip() for l in content if isinstance(l, str) and l.strip()), "")
+        if not first or is_source_heading(first):
+            return content
+        try:
+            with self._conn() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT source_heading, SUBSTR(untranslated_content, 1, 2000) FROM chapters "
+                    "WHERE book_id = ? AND chapter_number = ? AND source_heading IS NOT NULL",
+                    (book_id, chapter_number))
+                row = cursor.fetchone()
+        except Exception as e:
+            self.logger.error(f"Source heading lookup failed for book {book_id} ch{chapter_number}: {e}")
+            return content
+        if not row or not row[0]:
+            return content
+        from db.scrape_repo import _first_source_line
+        if _first_source_line(row[1] or "") != first:
+            return content
+        return [row[0], ""] + list(content)
+
     def add_to_queue(self, book_id, content, title=None, chapter_number=None, source=None, metadata=None, priority=False, retranslation_reason=None):
         """
         Add an item to the translation queue.
@@ -196,6 +229,7 @@ class QueueRepo:
             # Per-book module source transforms (trad→simp, novel543 boilerplate strip, …)
             content = apply_source_ingest(book, content, self.config, self.logger, db=self,
                                           chapter_number=chapter_number)
+            content = self._reattach_source_heading(book_id, chapter_number, content)
             # The title is source text too. Only trad→simp applies to it — the
             # other source transforms (ad stripping, chatgroup tables, …) are
             # for chapter bodies. Without this a traditional raw queued fine-

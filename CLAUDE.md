@@ -1108,6 +1108,27 @@ the other languages' patterns.
   logs); the Settings editor validates with `parse_units` before saving.
 - Covered by `tests/test_unit_converter_languages.py`.
 
+### Source chapter headings (`source_heading.py`, added 2026-12-04)
+Raws open with their own heading (`# 第284章 化雨决`, often printed two or three times),
+which most translations don't reproduce, so the stored source ran 2+ lines ahead of
+the translation. **`save_chapter` now moves that heading into `chapters.source_heading`**
+(migration 39) when the translation has none of its own, and drops it from
+`untranslated_content` together with any repeat copies and import metadata lines
+(`# Book ID: 1`). The 2026-12-04 sweep (`strip_source_headings.py`, undo log in
+`logs/source_headings/`) did the same for 41,413 stored chapters.
+- **The heading test is strict on purpose** (`is_source_heading`): a whole line of
+  ≤60 chars that is either a Markdown heading or starts with the chapter word. No
+  `卷`, `节` needs a separator, and a heading fused with text (`第N章 …【…】`) is
+  never deleted. It is stricter than `footnotes.is_heading_line`, which only places markers.
+- **Kept when the translation mirrors it**: a first translated line mentioning
+  "Chapter", a `#` line, or the chapter title. Source and translation then stay line-for-line.
+- ⚠️ **Three places depend on the column**: `add_to_queue` puts the heading back in
+  front of a chapter's own stored source when it is queued again (batch requeue,
+  entity auto-retranslate, scrape append), so the model still sees the title;
+  `source_titles_at` (the scraper's backfill dedup) reads it; and the chapter-conflict
+  check ignores leading headings both for "same source" and when locating an append's new tail.
+- Tests: `tests/test_source_heading.py`.
+
 ### Traditional → Simplified Chinese preprocessing
 Optional pre-translation step that converts traditional Chinese characters to simplified using OpenCC (`t2s` config, in `trad_simp.py`). Useful when a mirror serves a mainland novel in traditional glyphs (張羽 instead of 张羽), which breaks entity matching and prompt consistency.
 

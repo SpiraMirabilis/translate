@@ -51,6 +51,24 @@ class ChaptersRepo:
                                                        self.config, self.logger, db=self,
                                                        chapter_number=chapter_number)
 
+            # Take the chapter heading off the top of the source when the
+            # translation has none, so the two line up; it is kept in
+            # chapters.source_heading (see source_heading.py).
+            source_heading = None
+            if isinstance(untranslated_content, list):
+                from source_heading import split_source_heading
+                tr_lines = (translated_content if isinstance(translated_content, list)
+                            else str(translated_content or "").split("\n"))
+                with self._conn() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT source_heading FROM chapters "
+                                   "WHERE book_id = ? AND chapter_number = ?",
+                                   (book_id, chapter_number))
+                    row = cursor.fetchone()
+                untranslated_content, source_heading = split_source_heading(
+                    untranslated_content, tr_lines, title,
+                    known_heading=row[0] if row else None)
+
             # Serialize content if it's a list
             if isinstance(untranslated_content, list):
                 untranslated_text = json.dumps(untranslated_content, ensure_ascii=False)
@@ -90,10 +108,11 @@ class ChaptersRepo:
                     cursor.execute('''
                     UPDATE chapters
                     SET title = ?, untranslated_content = ?, translated_content = ?,
-                        summary = ?, translation_date = ?, translation_model = ?
+                        summary = ?, translation_date = ?, translation_model = ?,
+                        source_heading = COALESCE(?, source_heading)
                     WHERE id = ?
                     ''', (title, untranslated_text, translated_text, summary, timestamp,
-                        translation_model, chapter_id))
+                        translation_model, source_heading, chapter_id))
 
                     # Update book modified date
                     cursor.execute('''
@@ -112,10 +131,10 @@ class ChaptersRepo:
                     cursor.execute('''
                     INSERT INTO chapters
                     (book_id, chapter_number, title, untranslated_content, translated_content,
-                    summary, translation_date, translation_model, published_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    summary, translation_date, translation_model, published_at, source_heading)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ''', (book_id, chapter_number, title, untranslated_text, translated_text,
-                        summary, timestamp, translation_model, published_at))
+                        summary, timestamp, translation_model, published_at, source_heading))
 
                     chapter_id = cursor.lastrowid
 

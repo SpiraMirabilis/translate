@@ -1238,6 +1238,17 @@ def _m038_hot_path_indexes(conn, cursor, backend, logger):
             raise
 
 
+def _m039_chapters_source_heading(conn, cursor, backend, logger):
+    """`source_heading`: the chapter heading taken off the top of the stored
+    source (`# 第12章 …`) when the translation has no heading of its own, so
+    the two line up by index. Kept for the scraper's backfill dedup
+    (`source_titles_at`) and re-attached when the source is queued again.
+    NULL = nothing was taken off. See source_heading.py."""
+    if add_column_if_missing(conn, cursor, backend, "chapters", "source_heading",
+                             "ALTER TABLE chapters ADD COLUMN source_heading TEXT"):
+        logger.info("Added source_heading column to chapters table")
+
+
 MIGRATIONS = [
     Migration(1, "baseline_schema", _m001_baseline),
     Migration(2, "entities_origin_chapter", _m002_entities_origin_chapter),
@@ -1277,6 +1288,7 @@ MIGRATIONS = [
     Migration(36, "error_reports_autofix", _m036_error_reports_autofix),
     Migration(37, "queue_chapter_instructions", _m037_queue_chapter_instructions),
     Migration(38, "hot_path_indexes", _m038_hot_path_indexes),
+    Migration(39, "chapters_source_heading", _m039_chapters_source_heading),
 ]
 
 

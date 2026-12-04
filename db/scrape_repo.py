@@ -194,18 +194,20 @@ class ScrapeRepo:
 
     def source_titles_at(self, book_id: int, number: int) -> list:
         """Every source title we hold at one chapter number: queue rows' titles
-        and the first line of a saved chapter's source ("# 第1章 …"). Only the
-        head of the content is read — a big chapter's source is tens of KB."""
+        and a saved chapter's source heading ("# 第1章 …"), which is either in
+        chapters.source_heading (taken off the text, see source_heading.py) or
+        still the first line of the source. Only the head of the content is
+        read — a big chapter's source is tens of KB."""
         out = []
         with self._conn() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT title FROM queue WHERE book_id = ? AND chapter_number = ?",
                            (book_id, number))
             out.extend(t for (t,) in cursor.fetchall() if t and t != "Untitled")
-            cursor.execute("SELECT SUBSTR(untranslated_content, 1, 400) FROM chapters "
+            cursor.execute("SELECT source_heading, SUBSTR(untranslated_content, 1, 400) FROM chapters "
                            "WHERE book_id = ? AND chapter_number = ?", (book_id, number))
-            for (head,) in cursor.fetchall():
-                first = _first_source_line(head or "")
+            for (heading, head) in cursor.fetchall():
+                first = (heading or "").strip() or _first_source_line(head or "")
                 if first:
                     out.append(first)
         return out

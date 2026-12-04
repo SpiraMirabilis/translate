@@ -69,8 +69,14 @@ class TestImport:
         assert chapter["title"] == "The Sword Rain"
         assert chapter["content"] == PAYLOAD["content"]
         # Source comes from the queue row (blank-line separated by the ingest).
+        # The translation has no heading, so the source's heading is moved off
+        # the text into chapters.source_heading (source_heading.py).
         assert [l for l in chapter["untranslated"] if l.strip()] == [
-            "第一章 剑雨", "张羽抬头看天。", "青云城下起了雨。"]
+            "张羽抬头看天。", "青云城下起了雨。"]
+        with db._conn(dict_rows=True) as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT source_heading FROM chapters WHERE id = ?", (chapter["id"],))
+            assert cur.fetchone()["source_heading"] == "第一章 剑雨"
         assert chapter["summary"] == PAYLOAD["summary"]
         assert db.get_queue_count(book_id=book_id) == 0
 
