@@ -110,8 +110,11 @@ elif mode == "diverge":
 elif mode == "cached":
     for part in ['{"content":', '["Translation"]}']:
         delta(part)
+    # agy emits uncached input_tokens (PromptTokenCount - CachedContentTokenCount)
+    # and total_tokens = input_tokens + output_tokens.
     result('{"content":["Translation"]}',
-           usage={"input_tokens": 5000, "cache_read_tokens": 3500, "output_tokens": 200})
+           usage={"input_tokens": 1500, "cache_read_tokens": 3500,
+                  "output_tokens": 200, "total_tokens": 1700})
 elif mode == "bad_usage":
     for part in ['{"content":', '["Translation"]}']:
         delta(part)
@@ -345,7 +348,9 @@ def test_streaming_yields_deltas_then_done(fake_agy):
     }
 
 
-def test_streaming_and_non_streaming_populate_cache_read_tokens(fake_agy, monkeypatch):
+def test_streaming_and_non_streaming_populate_cache_read_tokens(fake_agy, monkeypatch, caplog):
+    import logging
+
     bin_path, _, _ = fake_agy
     monkeypatch.setenv("FAKE_AGY_MODE", "cached")
     p = AgyProvider(bin_path=bin_path)
@@ -355,13 +360,46 @@ def test_streaming_and_non_streaming_populate_cache_read_tokens(fake_agy, monkey
         "total_tokens": 5200,
         "cached_tokens": 3500,
     }
-    stream = p.chat_completion(MESSAGES, model="m", stream=True)
-    chunks = list(stream)
+    with caplog.at_level(logging.INFO, logger="providers.agy_provider"):
+        stream = p.chat_completion(MESSAGES, model="m", stream=True)
+        chunks = list(stream)
     assert p.is_stream_complete(chunks[-1])
     assert stream.usage == expected
+    assert "agy CLI usage: input=5000 cached=3500 (70%) output=200" in caplog.text
 
     resp = p.chat_completion(MESSAGES, model="m", stream=False)
     assert resp["usage"] == expected
+
+
+def test_usage_dict_handles_full_cache_hit_and_cache_write():
+    assert AgyProvider._usage_dict({
+        "input_tokens": 0,
+        "cache_read_tokens": 4000,
+        "output_tokens": 100,
+        "total_tokens": 100,
+    }) == {
+        "prompt_tokens": 4000,
+        "completion_tokens": 100,
+        "total_tokens": 4100,
+        "cached_tokens": 4000,
+    }
+    assert AgyProvider._usage_dict({
+        "input_tokens": 100,
+        "cache_read_tokens": 300,
+        "cache_write_tokens": 600,
+        "output_tokens": 50,
+        "total_tokens": 150,
+    }) == {
+        "prompt_tokens": 1000,
+        "completion_tokens": 50,
+        "total_tokens": 1050,
+        "cached_tokens": 300,
+    }
+    assert AgyProvider._usage_dict({"input_tokens": -5, "output_tokens": -1}) == {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+    }
 
 
 @pytest.mark.parametrize("mode", ["bad_usage", "empty_usage"])

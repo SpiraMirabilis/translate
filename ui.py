@@ -499,12 +499,19 @@ class UserInterface(ABC):
                 # per-run cleaning model, and the optional AI filters aren't invoked on every
                 # manual chapter edit. Enablement is per book (modules), so the model is
                 # passed for model-based auto-rules (e.g. partial_repair auto-on for DeepSeek).
-                _config = self.entity_manager.config
+                _config = (
+                    getattr(getattr(self, 'translator', None), 'config', None)
+                    or self.entity_manager.config
+                )
+                _run_model = (
+                    getattr(_config, 'translation_model', None)
+                    or self.entity_manager.config.translation_model
+                )
                 _book = self.entity_manager.get_book(self.book_id) if getattr(self, 'book_id', None) else None
                 end_object['content'] = apply_translated_ingest(
                     _book, end_object['content'], _config, self.logger,
                     cleaning_model=getattr(self, 'cleaning_model', None),
-                    model=_config.translation_model,
+                    model=_run_model,
                     chapter_number=getattr(self, 'chapter_number', None))
 
                 # Strip "Chapter N" prefix from translated titles (raw sources usually

@@ -889,18 +889,24 @@ class AgyProvider(ModelProvider):
     @staticmethod
     def _safe_int(value: Any) -> int:
         try:
-            return int(value or 0)
+            return max(0, int(value or 0))
         except (TypeError, ValueError):
             return 0
 
     @classmethod
     def _usage_dict(cls, usage: Any) -> Dict[str, int]:
+        """OpenAI-shaped usage. Like Anthropic, agy's `input_tokens` counts only
+        the uncached remainder (`PromptTokenCount - CachedContentTokenCount`)
+        and its `total_tokens` is `input_tokens + output_tokens`, so add cache
+        tokens back in to keep `prompt_tokens` the full prompt size."""
         if not isinstance(usage, dict):
             return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-        prompt = cls._safe_int(usage.get("input_tokens"))
-        completion = cls._safe_int(usage.get("output_tokens"))
+        uncached = cls._safe_int(usage.get("input_tokens"))
         cached = cls._safe_int(usage.get("cache_read_tokens"))
-        total = cls._safe_int(usage.get("total_tokens")) or (prompt + completion)
+        cache_write = cls._safe_int(usage.get("cache_write_tokens"))
+        prompt = uncached + cached + cache_write
+        completion = cls._safe_int(usage.get("output_tokens"))
+        total = max(cls._safe_int(usage.get("total_tokens")), prompt + completion)
         out = {
             "prompt_tokens": prompt,
             "completion_tokens": completion,
