@@ -92,6 +92,13 @@ PROTECTED_TERMS = {
     "李乾風": "李乾风",
     "李乾风": "李乾风",
     "徐乾": "徐乾",
+    # Book 187: the 乾学 region (乾學州界, "乾学's foremost great sect") and the
+    # formation positions named by trigram ("the 乾 and 坤 positions").
+    "乾學": "乾学",
+    "乾学": "乾学",
+    "乾和坤": "乾和坤",
+    "乾與坤": "乾与坤",
+    "乾与坤": "乾与坤",
     # 徵 is zhǐ, the fourth note of the pentatonic scale, not 征 "levy". OpenCC
     # knows 宫商角徵羽 and 變徵 but not the scale written with 、, nor book 106's
     # 徵音/徵神音 or the names 八徵日轮 and 血徵.
@@ -140,7 +147,7 @@ _ZHU_BEFORE_BRACKET = re.compile("著(?=》)")
 _PARTICLE_VERBS = (
     "划写论编笑说讲念想拿带看跟随靠沿顺朝举指喊叫哭忙等望盯坐站躺趴走跑"
     "抱握提挂穿戴摸摆摇睁闭张闻听数捧扛背拖拉推顶托捏抓踩踏骑抬瞧搂拽"
-    "理挥奔"
+    "理挥奔配佩"
 )
 # The verb list can never be complete, so the other side of the boundary is
 # checked too: 着 + 名单/名额/名字 and 着 + 作用/作业/作战 are common word

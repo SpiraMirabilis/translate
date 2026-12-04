@@ -134,6 +134,9 @@ def test_zhe_vs_zhu(src, expected):
     # 彰显/凸显/突显 + 着, not 显著 (book 182 ch18).
     ("身軀彰顯著霸道的力量之美", "身躯彰显着霸道的力量之美"),
     ("凸顯著她的身份", "凸显着她的身份"),
+    # 配/佩 + 着 before 名贵 (book 187 ch1), not 著名; a real 著名贵族 survives.
+    ("腰間配著名貴的玉佩", "腰间配着名贵的玉佩"),
+    ("他是一位著名貴族", "他是一位著名贵族"),
     ("突顯著他的野心", "突显着他的野心"),
     # …while the genuine zhù readings still survive.
     ("这是一家著名单位", "这是一家著名单位"),
@@ -196,6 +199,9 @@ def test_no_sentinel_leakage():
     ("吃了塊餅乾，乾巫宇宙國", "吃了块饼干，乾巫宇宙国"),
     # Book 184's names; 乾兒 "godson" and 乾糧 still fold.
     ("李乾風看了看徐乾，拿出乾糧給乾兒", "李乾风看了看徐乾，拿出干粮给干儿"),
+    # Book 187: the 乾学 region and the 乾/坤 formation positions.
+    ("乾學州界第一大宗", "乾学州界第一大宗"),
+    ("餘下乾和坤兩個位置", "余下乾和坤两个位置"),
     ("乾皇震怒", "乾皇震怒"),
     # ...and 乾 "dry" in the same line still folds.
     ("乾轉界很乾淨", "乾转界很干净"),
