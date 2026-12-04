@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 import json
-from html import escape
+from html import escape, unescape
 
 from output_formatter import render_lines_html
 
@@ -83,7 +83,7 @@ def _text(s) -> str:
 
 
 def _plain(html: str) -> str:
-    return _WS_RE.sub(" ", _TAG_RE.sub(" ", html)).strip()
+    return _WS_RE.sub(" ", unescape(_TAG_RE.sub(" ", html))).strip()
 
 
 def _truncate(text: str, limit: int = DESCRIPTION_MAX) -> str:
@@ -145,7 +145,7 @@ def _json_ld(data: dict) -> str:
     return f'<script type="application/ld+json">{blob}</script>'
 
 
-def _book_ld(book: dict, url: str = None) -> dict:
+def _book_ld(book: dict, url: str = None, image_url: str = None) -> dict:
     data = {"@type": "Book", "name": book.get("title")}
     if alternate_names(book):
         data["alternateName"] = alternate_names(book)
@@ -153,12 +153,31 @@ def _book_ld(book: dict, url: str = None) -> dict:
         data["author"] = {"@type": "Person", "name": book["author"]}
     if url:
         data["url"] = url
+    if image_url:
+        data["image"] = image_url
     return data
 
 
 def _abs_url(path: str, base_url: str | None = None) -> str:
+    if path.startswith(("http://", "https://")):
+        return path
     base = (base_url or "").strip().rstrip("/")
     return f"{base}{path}" if base else path
+
+
+def _resolve_cover_url(book: dict, cover_url: str | None = None,
+                       base_url: str | None = None) -> str | None:
+    if cover_url:
+        return _abs_url(cover_url, base_url)
+    if book.get("cover_image"):
+        return _abs_url(f"/api/public/books/{book['id']}/cover/medium", base_url)
+    return None
+
+
+def _og_image_tag(image_url: str | None) -> str:
+    if not image_url:
+        return ""
+    return f'<meta property="og:image" content="{_text(image_url)}" />'
 
 
 def _breadcrumb_ld(items: list[tuple[str, str]], base_url: str | None = None) -> dict:
@@ -180,7 +199,8 @@ def _breadcrumb_ld(items: list[tuple[str, str]], base_url: str | None = None) ->
 def chapter_page(book: dict, ch: dict, chapters: list | None, site_name: str,
                  illustrations: dict | None = None, *,
                  prev_n: int | None = None, next_n: int | None = None,
-                 base_url: str | None = None) -> dict:
+                 base_url: str | None = None,
+                 cover_url: str | None = None) -> dict:
     """{title, description, html} for /library/read/{book}/{n}."""
     book_id = book["id"]
     n = ch["chapter"]
@@ -196,7 +216,11 @@ def chapter_page(book: dict, ch: dict, chapters: list | None, site_name: str,
     prose = render_prose(ch.get("content") or [], illustrations)
     label = _chapter_label(ch)
     title = f"{label} — {book['title']} — {site_name}"
-    description = _truncate(_plain(prose)) or _truncate(book.get("description") or "")
+    description = (
+        _truncate(_plain(prose))
+        or _truncate(book.get("description") or "")
+        or _truncate(f"{label} of {book['title']}, read online at {site_name}.")
+    )
 
     links = [f'<a href="/">{_text(site_name)}</a>']
     if prev_n is not None:
@@ -216,22 +240,26 @@ def chapter_page(book: dict, ch: dict, chapters: list | None, site_name: str,
     )
     book_url = _abs_url(f"/library/book/{book_id}", base_url)
     chapter_url = _abs_url(f"/library/read/{book_id}/{n}", base_url)
+    image_url = _resolve_cover_url(book, cover_url, base_url)
     ld = {
         "@context": "https://schema.org",
         "@type": "Chapter",
         "name": label,
         "position": n,
         "url": chapter_url,
-        "isPartOf": _book_ld(book, book_url),
+        "isPartOf": _book_ld(book, book_url, image_url),
     }
     crumbs = _breadcrumb_ld(
         [(site_name, "/"), (book["title"], f"/library/book/{book_id}"), (label, f"/library/read/{book_id}/{n}")],
         base_url,
     )
-    return {"title": title, "description": description, "html": html, "head": _json_ld(ld) + _json_ld(crumbs)}
+    head = _og_image_tag(image_url) + _json_ld(ld) + _json_ld(crumbs)
+    return {"title": title, "description": description, "html": html, "head": head}
 
 
-def book_page(book: dict, chapters: list, site_name: str, *, base_url: str | None = None) -> dict:
+def book_page(book: dict, chapters: list, site_name: str, *,
+              base_url: str | None = None,
+              cover_url: str | None = None) -> dict:
     """{title, description, html} for /library/book/{book}."""
     book_id = book["id"]
     title = f"{book['title']} — {site_name}"
@@ -244,20 +272,26 @@ def book_page(book: dict, chapters: list, site_name: str, *, base_url: str | Non
     desc_html = "".join(f"<p>{_text(p)}</p>" for p in re.split(r"\n\s*\n", desc_src) if p.strip())
     aka = alternate_names(book)
     aka_html = f'<p class="aka">Also known as: {" · ".join(_text(n) for n in aka)}</p>' if aka else ""
+    image_url = _resolve_cover_url(book, cover_url, base_url)
+    cover_html = (
+        f'<p class="cover"><img src="{_text(image_url)}" alt="{_text(book["title"])}" /></p>'
+        if image_url else ""
+    )
     html = (
         f'{_OPEN}<article>'
         f"<h1>{_text(book['title'])}</h1>"
         f'<h2>{"by " + _text(book["author"]) if book.get("author") else ""}'
         f'{" · " if book.get("author") else ""}{len(chapters)} chapters</h2>'
         f'<nav><a href="/">← {_text(site_name)} Library</a></nav>'
-        f"{aka_html}{desc_html}"
+        f"{cover_html}{aka_html}{desc_html}"
         f'<ol class="chapters">{items}</ol>'
         f"</article></div>"
     )
     book_url = _abs_url(f"/library/book/{book_id}", base_url)
-    ld = dict(_book_ld(book, book_url), **{"@context": "https://schema.org"})
+    ld = dict(_book_ld(book, book_url, image_url), **{"@context": "https://schema.org"})
     crumbs = _breadcrumb_ld([(site_name, "/"), (book["title"], f"/library/book/{book_id}")], base_url)
-    return {"title": title, "description": description, "html": html, "head": _json_ld(ld) + _json_ld(crumbs)}
+    head = _og_image_tag(image_url) + _json_ld(ld) + _json_ld(crumbs)
+    return {"title": title, "description": description, "html": html, "head": head}
 
 
 def library_page(books: list, site_name: str, *, base_url: str | None = None) -> dict:

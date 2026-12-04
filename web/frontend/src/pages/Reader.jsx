@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useParams, useSearchParams, useLocation, useNavigate, Link } from 'react-router-dom'
+import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom'
 import { api, publicApi } from '../services/api'
 import { bustUrl } from '../services/cacheBust'
 import { useLocalStorage } from '../hooks/useLocalStorage'
@@ -31,6 +31,11 @@ import { takeInlineJson } from '../lib/inlineData'
 import { getPublicTheme } from '../components/library/theme'
 
 const parseCh = (v) => (v != null && v !== '' && Number.isFinite(+v) ? +v : null)
+
+const BOT_UA_RE = /bot|crawl|spider|slurp|inspectiontool|googleother|mediapartners|apis-google|adsbot|bingpreview|applebot|facebookexternalhit|discordbot|twitterbot|whatsapp|telegrambot|headlesschrome|lighthouse/i
+const isCrawlerClient = () =>
+  typeof navigator !== 'undefined' &&
+  (navigator.webdriver === true || BOT_UA_RE.test(navigator.userAgent || ''))
 
 // How long a chapter must stay open (and visible) before it counts as read.
 // Short enough that skimming counts; long enough that tapping through to a
@@ -73,7 +78,6 @@ function stripHeadingLines(ch) {
 export default function Reader({ isPublic = false }) {
   const { bookId, chapterNum: chapterNumParam } = useParams()
   const [searchParams] = useSearchParams()
-  const location = useLocation()
   const navigate = useNavigate()
   const { prefs, setPrefs, theme, contentStyle, marginClass } = useReaderPrefs()
   const [progress, setProgress] = useLocalStorage('reader-progress', {})
@@ -141,9 +145,37 @@ export default function Reader({ isPublic = false }) {
   // and prev/next links without waiting on an API waterfall.
   const inlineChapter = isPublic ? takeInlineJson('chapter-data') : null
   const matchedInlineBook =
-    !!inlineChapter && String(inlineChapter.data?.bookId) === String(bookId)
+    !!inlineChapter && Number(inlineChapter.data?.bookId) === Number(bookId)
   const matchedInlineCh =
     matchedInlineBook && inlineChapter.data?.chapter?.chapter === currentNum
+
+  // Defer loading the full (potentially multi-thousand-row) chapter list on
+  // public chapter landings that already carry #chapter-data (book, prose, and
+  // prev/next) until the reader actually interacts, opens TOC/Report, or
+  // navigates to another chapter — keeping bounces and crawler WRS renders lean.
+  const [hasInteracted, setHasInteracted] = useState(false)
+  useEffect(() => {
+    if (hasInteracted) return
+    const mark = () => setHasInteracted(true)
+    window.addEventListener('pointerdown', mark, { once: true, passive: true })
+    window.addEventListener('touchstart', mark, { once: true, passive: true })
+    window.addEventListener('keydown', mark, { once: true, passive: true })
+    window.addEventListener('wheel', mark, { once: true, passive: true })
+    return () => {
+      window.removeEventListener('pointerdown', mark)
+      window.removeEventListener('touchstart', mark)
+      window.removeEventListener('keydown', mark)
+      window.removeEventListener('wheel', mark)
+    }
+  }, [hasInteracted])
+
+  const needChapterList =
+    !isPublic ||
+    !matchedInlineCh ||
+    currentNum == null ||
+    tocOpen ||
+    reportOpen ||
+    (hasInteracted && !isCrawlerClient())
 
   // Load book + chapter list
   const bookQuery = useQuery({
@@ -156,6 +188,7 @@ export default function Reader({ isPublic = false }) {
   const chaptersQuery = useQuery({
     queryKey: [scope, 'chapters', bookId],
     queryFn: () => readerApi.listChapters(bookId),
+    enabled: !!bookId && needChapterList,
   })
   const book = bookQuery.data ?? null
   const chapters = useMemo(
@@ -182,13 +215,15 @@ export default function Reader({ isPublic = false }) {
     }
   }, [bookId]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (chaptersQuery.data == null || initializedBookRef.current === bookId) return
-    initializedBookRef.current = bookId
+    if (initializedBookRef.current === bookId) return
     const fromRoute = parseCh(chapterNumParam)
     const fromQuery = parseCh(searchParams.get('chapter'))
+    const explicit = fromRoute ?? fromQuery
+    if (explicit == null && chaptersQuery.data == null) return
+    initializedBookRef.current = bookId
     const stored = progress[bookId]
     const fromStorage = progressChapter(stored)
-    const initial = fromRoute ?? fromQuery ?? fromStorage ?? chapters[0]?.chapter ?? 1
+    const initial = explicit ?? fromStorage ?? chapters[0]?.chapter ?? 1
     setCurrentNum(prev => (prev === initial ? prev : initial))
     // Restore the reading position only when landing back on the saved chapter.
     const ratio = progressScrollRatio(stored)
@@ -273,7 +308,7 @@ export default function Reader({ isPublic = false }) {
   // instant. Deferred briefly so short bounces and crawler renders don't
   // trigger speculative batch fetches.
   useEffect(() => {
-    if (currentNum == null || !chapterQuery.data) return
+    if (currentNum == null || !chapterQuery.data || isCrawlerClient()) return
     const idx = chapters.findIndex(c => c.chapter === currentNum)
     if (idx < 0) return
     const targets = chapters.slice(idx + 1, idx + 3).map(c => c.chapter)
@@ -300,7 +335,7 @@ export default function Reader({ isPublic = false }) {
   // only the public reader beacons.
   const beaconedRef = useRef(new Set())
   useEffect(() => {
-    if (!isPublic || currentNum == null || !chapterQuery.data) return
+    if (!isPublic || currentNum == null || !chapterQuery.data || isCrawlerClient()) return
     const key = `${bookId}:${currentNum}`
     if (beaconedRef.current.has(key)) return
     // The dwell timer only counts while the tab is visible; a chapter opened
@@ -543,6 +578,7 @@ export default function Reader({ isPublic = false }) {
     const el = contentRef.current
     if (!el) return
     const y = el.scrollTop
+    if (y > 0) setHasInteracted(true)
     if (showProgressBar) {
       const max = el.scrollHeight - el.clientHeight
       setScrollPct(max > 0 ? Math.min(100, Math.max(0, (y / max) * 100)) : 0)
@@ -576,10 +612,9 @@ export default function Reader({ isPublic = false }) {
     : (chapters.length === 0 ? (inlineAdj?.next ?? null) : null)
 
   const goChapter = useCallback((dir) => {
-    const idx = chapters.findIndex(c => c.chapter === currentNum)
-    const target = chapters[idx + dir]
+    const target = dir < 0 ? prevChapter : nextChapter
     if (target) setCurrentNum(target.chapter)
-  }, [chapters, currentNum])
+  }, [prevChapter, nextChapter])
 
   // Swipe gesture navigation
   const touchStart = useRef(null)
@@ -652,9 +687,9 @@ export default function Reader({ isPublic = false }) {
   // removed from the display instead of linkified.
   const hideAnnotations = !!prefs.disableAnnotations
   // ── Glossary term highlights ─────────────────────────────────────────
-  // Off by default; when on, terms that carry a note get a dotted underline
-  // and show it on hover (tap pins it open on touch). The query is shared with
-  // the Terms modal by queryKey, so opening one does not refetch the other.
+  // Enabled by default (useReaderPrefs); when on, terms that carry a note get a
+  // dotted underline and show it on hover (tap pins it open on touch). The query
+  // is shared with the Terms modal by queryKey, so opening one does not refetch.
   const highlightTerms = !!prefs.highlightTerms
   const charactersOnly = prefs.highlightCharactersOnly !== false
   const termsQuery = useQuery({
@@ -740,7 +775,21 @@ export default function Reader({ isPublic = false }) {
   }, [footnotes, cancelTermClose])
 
   const contentMode = prefs.contentMode || 'translated'
-  const hasSource = !!(chapter?.untranslated?.length)
+  const hasSource = !!(chapter?.has_source || chapter?.untranslated?.length)
+
+  // #chapter-data omits raw untranslated lines to keep HTML payloads lean; if a
+  // reader switches to Source or Both mode, pull the full chapter on demand.
+  useEffect(() => {
+    if (
+      isPublic &&
+      contentMode !== 'translated' &&
+      chapter?.has_source &&
+      !chapter?.untranslated?.length &&
+      !chapterQuery.isFetching
+    ) {
+      chapterQuery.refetch()
+    }
+  }, [isPublic, contentMode, chapter, chapterQuery])
 
   // Illustration URL: prefer the CDN URL baked into the payload, else fall back
   // to the API route (which itself redirects to CDN or serves local).
@@ -1143,7 +1192,7 @@ export default function Reader({ isPublic = false }) {
               <div className="flex items-center justify-between gap-3">
                 {prevChapter ? (
                   <Link
-                    to={`${readBase}/${prevChapter.chapter}${location.search}`}
+                    to={`${readBase}/${prevChapter.chapter}`}
                     rel="prev"
                     onClick={(e) => {
                       if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
@@ -1161,7 +1210,7 @@ export default function Reader({ isPublic = false }) {
                 ) : <div />}
                 {nextChapter ? (
                   <Link
-                    to={`${readBase}/${nextChapter.chapter}${location.search}`}
+                    to={`${readBase}/${nextChapter.chapter}`}
                     rel="next"
                     onClick={(e) => {
                       if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {

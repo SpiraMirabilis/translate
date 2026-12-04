@@ -161,6 +161,7 @@ class TestSpaCatchAll:
             resp = pub_client.get(src, follow_redirects=False)
             assert resp.status_code == 301, src
             assert resp.headers["location"] == dest, src
+            assert "max-age=3600" in resp.headers.get("cache-control", ""), src
         # Book, chapter and about pages stay under /library/.
         for path in ("/library/about", "/library/book/1"):
             assert pub_client.get(path, follow_redirects=False).status_code != 301, path
@@ -223,11 +224,14 @@ class TestSpaCatchAll:
 
         settings_store.update({"public_library": False})
         try:
-            html = pub_client.get("/").text
+            resp = pub_client.get("/")
+            about = pub_client.get("/library/about")
         finally:
             settings_store.update({"public_library": True})
-        assert self._inline_library_data(html) is None
-        assert "Split Proc Book" not in html
+        assert resp.status_code == 404
+        assert about.status_code == 404
+        assert self._inline_library_data(resp.text) is None
+        assert "Split Proc Book" not in resp.text
 
 
 def test_trending_memo_refreshes_in_the_background(monkeypatch):
@@ -556,3 +560,31 @@ def test_head_is_not_run_on_the_api(pub_client, public_book, monkeypatch):
     assert pub_client.request("HEAD", f"/api/public/books/{public_book}/epub").status_code == 405
     assert pub_client.request("HEAD", "/api/public/books").status_code == 405
     assert logged == []
+
+
+def test_feeds_and_media_allow_external_referer(pub_client, public_book):
+    ext = {"Referer": "https://www.novelupdates.com/series/split-proc/", "Origin": ""}
+    assert pub_client.get("/api/public/feed.rss", headers=ext).status_code == 200
+    assert pub_client.get(f"/api/public/books/{public_book}/feed.rss", headers=ext).status_code == 200
+    # Book has no cover image, so 404 proves origin_check did not reject with 403.
+    assert pub_client.get(f"/api/public/books/{public_book}/cover", headers=ext).status_code == 404
+    assert pub_client.get(f"/api/public/books/{public_book}/cover/medium", headers=ext).status_code == 404
+
+
+def test_crawler_user_agents_do_not_increment_reader_views(pub_client, public_book, monkeypatch):
+    from web.api import public as public_api
+
+    logged = []
+    bumped = []
+    monkeypatch.setattr(public_api, "_log_view", lambda *a: logged.append(a))
+    monkeypatch.setattr(public_api, "_bump_book_view", lambda bid: bumped.append(bid))
+
+    bot_headers = {"User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"}
+    assert pub_client.get(f"/api/public/books/{public_book}", headers=bot_headers).status_code == 200
+    assert pub_client.post(f"/api/public/books/{public_book}/chapters/1/view", headers=bot_headers).status_code == 204
+    assert logged == [] and bumped == []
+
+    human_headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0"}
+    assert pub_client.get(f"/api/public/books/{public_book}", headers=human_headers).status_code == 200
+    assert pub_client.post(f"/api/public/books/{public_book}/chapters/1/view", headers=human_headers).status_code == 204
+    assert bumped == [public_book] and len(logged) == 1

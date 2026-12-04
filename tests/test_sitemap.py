@@ -71,6 +71,17 @@ class TestCollectUrls:
         assert all(f"/book/{seeded_book}" not in loc for loc in locs)
         assert all(f"/read/{seeded_book}/" not in loc for loc in locs)
 
+    def test_empty_draft_only_book_excluded(self, db, seeded_book):
+        empty_book = db.create_book("Empty Stub Book", author="B")
+        db.save_chapter(book_id=empty_book, chapter_number=1,
+                        untranslated_content=["原文"],
+                        translated_content=["Chapter 1", "Draft only."],
+                        title="Draft", publish=False)
+        locs = [e["loc"] for e in sm.collect_urls(db, BASE)]
+        assert f"{BASE}/library/book/{empty_book}" not in locs
+        locs_no_ch = [e["loc"] for e in sm.collect_urls(db, BASE, include_chapters=False)]
+        assert f"{BASE}/library/book/{empty_book}" not in locs_no_ch
+
     def test_trailing_slash_on_base_is_normalised(self, db, seeded_book):
         locs = [e["loc"] for e in sm.collect_urls(db, BASE + "/")]
         assert f"{BASE}/" in locs and f"{BASE}//" not in locs
@@ -143,6 +154,24 @@ class TestBuild:
         index_xml = sm.build(db, BASE)["files"][0][1].decode()
         assert "2024-01-15T10:20:30" in index_xml
 
+    def test_scheduled_chapter_published_at_updates_core_and_book_lastmod(self, db, seeded_book):
+        # Chapter translated in Jan, released via schedule in June: core sitemap,
+        # root "/", and book entry must all carry the June release timestamp.
+        with db._conn() as conn:
+            conn.cursor().execute(
+                "UPDATE chapters SET translation_date = ?, published_at = ? WHERE book_id = ?",
+                ("2026-01-01T10:00:00", "2026-06-01T10:00:00", seeded_book),
+            )
+            conn.cursor().execute(
+                "UPDATE books SET created_date = ? WHERE id = ?",
+                ("2026-01-01T00:00:00", seeded_book),
+            )
+        result = sm.build(db, BASE)
+        index_xml = result["files"][0][1].decode()
+        core_xml = result["files"][1][1].decode()
+        assert index_xml.count("2026-06-01T10:00:00") == 2
+        assert core_xml.count("2026-06-01T10:00:00") == 2  # "/" and "/library/book/{id}"
+
     def test_lastmod_is_w3c_and_present(self, db, seeded_book):
         from datetime import datetime
         files = sm.build(db, BASE)["files"]
@@ -164,6 +193,10 @@ class TestW3CDatetime:
 
     def test_aware_preserved(self):
         assert sm.w3c_datetime("2026-04-21T15:25:23+02:00") == "2026-04-21T15:25:23+02:00"
+
+    def test_newest_compares_mixed_offsets_by_utc_instant(self):
+        # 12:00-05:00 is 17:00Z, which is later than 15:00+00:00 despite sorting earlier lexicographically.
+        assert sm._newest("2026-06-01T12:00:00-05:00", "2026-06-01T15:00:00+00:00") == "2026-06-01T12:00:00-05:00"
 
     def test_unparseable_is_none(self):
         assert sm.w3c_datetime("not a date") is None

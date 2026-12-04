@@ -152,17 +152,36 @@ def _cdn_redirect_or_file(rel_path, local_filepath, headers=None):
                                            headers=headers or {})
 
 
-@router.get("/site_info")
-def site_info(response: Response):
+def _public_site_name() -> str:
     import settings_store
-    _cache(response, _CACHE_SHORT)
+    default = _config.public_site_name if _config else "Boonnovels"
+    return settings_store.get("public_site_name", default) or default
+
+
+def _admin_site_name() -> str:
+    import settings_store
+    default = _config.site_name if _config else "T9"
+    return settings_store.get("site_name", default) or default
+
+
+def public_site_info() -> dict:
+    """Branding + public feature flags shared by GET /api/public/site_info and
+    inlined #site-data on SSR pages so first paint needs no extra XHR."""
+    import settings_store
     return {
-        "site_name": _config.site_name if _config else "T9",
-        "public_site_name": _config.public_site_name if _config else "Boonnovels",
+        "site_name": _admin_site_name(),
+        "public_site_name": _public_site_name(),
         "azw3_available": azw3.is_available(),
         # Read live: a Settings change reaches the public process without a restart.
         "nu_forum_username": settings_store.get("nu_forum_username", "") or "",
+        "error_reports_enabled": bool(settings_store.get("error_reports_enabled", True)),
     }
+
+
+@router.get("/site_info")
+def site_info(response: Response):
+    _cache(response, _CACHE_SHORT)
+    return public_site_info()
 
 
 @router.get("/nu-tags.json")
@@ -195,8 +214,27 @@ _public_limiter = public_guard.SlidingWindowLimiter(60, 0)
 _expensive_limiter = public_guard.SlidingWindowLimiter(60, 0)
 
 
+_BOT_UA_RE = re.compile(
+    r"bot|crawl|spider|slurp|inspectiontool|googleother|mediapartners|"
+    r"apis-google|adsbot|bingpreview|applebot|facebookexternalhit|"
+    r"discordbot|twitterbot|whatsapp|telegrambot|headlesschrome|lighthouse",
+    re.IGNORECASE,
+)
+
+
+def _is_crawler(request: Request) -> bool:
+    ua = request.headers.get("user-agent") or ""
+    return bool(_BOT_UA_RE.search(ua))
+
+
 def _guard(request: Request):
     public_guard.guard(request, _public_limiter)
+
+
+def _guard_open(request: Request):
+    """Rate-limit hook without Origin/Referer rejection: for feeds and public
+    images that external readers, search engines, and cross-site links fetch."""
+    _public_limiter.check(client_ip(request))
 
 
 def _guard_expensive(request: Request):
@@ -367,8 +405,9 @@ def get_book(book_id: int, request: Request, response: Response):
     # Deliberate: book views count at fetch time (behind the 5-min cache, so
     # they under-count) unlike chapter views' dwell beacon. A book "view" is a
     # visit to its detail page, not sustained reading — reviewed 2026-07-10
-    # and accepted as-is.
-    _bump_book_view(book_id)
+    # and accepted as-is. Skip known crawlers so bot sweeps don't skew stats.
+    if not _is_crawler(request):
+        _bump_book_view(book_id)
     return shape_public_book(book)
 
 
@@ -388,7 +427,8 @@ def list_chapters(book_id: int, request: Request, response: Response,
     ]}
 
 
-def shape_public_chapter(ch: dict, book_id: int = None) -> dict:
+def shape_public_chapter(ch: dict, book_id: int = None,
+                         include_untranslated: bool = True) -> dict:
     content = ch.get("content", [])
     if content and re.match(r'^Chapter\s+\d+', content[0], re.IGNORECASE):
         content = content[1:]
@@ -397,6 +437,7 @@ def shape_public_chapter(ch: dict, book_id: int = None) -> dict:
         "title": ch.get("title"),
         "content": content,
     }
+    src_lines = None
     if ch.get("untranslated"):
         # Strip only a LEADING heading line, mirroring the translated side —
         # filtering every '#' line shifted the 1:1 line pairing that the
@@ -405,10 +446,13 @@ def shape_public_chapter(ch: dict, book_id: int = None) -> dict:
         if lines and (lines[0].startswith('#') or re.match(r'第\d', lines[0])):
             lines = lines[1:]
         if lines:
-            result["untranslated"] = lines
+            src_lines = lines
+            result["has_source"] = True
+            if include_untranslated:
+                result["untranslated"] = lines
     # CDN URLs for any in-chapter illustrations (omitted when Spaces disabled).
     if book_id is not None:
-        imap = _illustration_map(book_id, content, result.get("untranslated"))
+        imap = _illustration_map(book_id, content, src_lines)
         if imap:
             result["illustrations"] = imap
     return result
@@ -500,12 +544,13 @@ def record_chapter_view(book_id: int, chapter_number: int, request: Request):
     if not _db.get_chapter(book_id=book_id, chapter_number=chapter_number,
                            published_only=True):
         raise HTTPException(status_code=404, detail="Chapter not found")
-    _log_view(book_id, chapter_number, client_ip(request))
+    if not _is_crawler(request):
+        _log_view(book_id, chapter_number, client_ip(request))
 
 
 @router.get("/books/{book_id}/cover")
 def get_cover(book_id: int, request: Request):
-    _guard(request)
+    _guard_open(request)
     book = _get_public_book(book_id)
     if not book.get("cover_image"):
         raise HTTPException(status_code=404, detail="No cover image")
@@ -531,20 +576,20 @@ def _serve_cover_derivative(book_id, kind):
 
 @router.get("/books/{book_id}/cover/thumb")
 def get_cover_thumb(book_id: int, request: Request):
-    _guard(request)
+    _guard_open(request)
     return _serve_cover_derivative(book_id, "thumb")
 
 
 @router.get("/books/{book_id}/cover/medium")
 def get_cover_medium(book_id: int, request: Request):
-    _guard(request)
+    _guard_open(request)
     return _serve_cover_derivative(book_id, "medium")
 
 
 @router.get("/books/{book_id}/illustration/{marker_id}")
 def get_illustration(book_id: int, marker_id: str, request: Request):
     """Serve an in-chapter illustration referenced by ⟦IMG:<marker_id>⟧."""
-    _guard(request)
+    _guard_open(request)
     if not re.fullmatch(r"[0-9a-f]{4,}", marker_id or ""):
         raise HTTPException(status_code=400, detail="Invalid illustration id")
     _get_public_book(book_id)  # 404s if book missing / not public
@@ -927,13 +972,13 @@ def _clamp_limit(limit: int) -> int:
 
 @router.get("/feed.rss")
 def global_feed(request: Request, limit: int = _FEED_DEFAULT_LIMIT):
-    _guard(request)
+    _guard_open(request)
     limit = _clamp_limit(limit)
     rows = _db.list_recent_translated_chapters(limit=limit)
     base = _reader_base_url(request)
     for r in rows:
         r["link"] = _chapter_link(base, r["book_id"], r["chapter"])
-    site = _config.public_site_name if _config else "Boonnovels"
+    site = _public_site_name()
     self_href = f"{base}{request.url.path}"
     if limit != _FEED_DEFAULT_LIMIT:
         self_href += f"?limit={limit}"
@@ -950,7 +995,7 @@ def global_feed(request: Request, limit: int = _FEED_DEFAULT_LIMIT):
 @router.get("/books/{book_id}/feed.rss")
 def book_feed(book_id: int, request: Request, limit: int = _FEED_DEFAULT_LIMIT,
               around: Optional[int] = None):
-    _guard(request)
+    _guard_open(request)
     book = _get_public_book(book_id)
     limit = _clamp_limit(limit)
     chapter_min = chapter_max = None
@@ -966,7 +1011,7 @@ def book_feed(book_id: int, request: Request, limit: int = _FEED_DEFAULT_LIMIT,
     base = _reader_base_url(request)
     for r in rows:
         r["link"] = _chapter_link(base, r["book_id"], r["chapter"])
-    site = _config.public_site_name if _config else "Boonnovels"
+    site = _public_site_name()
     q = []
     if around is not None:
         q.append(f"around={around}")

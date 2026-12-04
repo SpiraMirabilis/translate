@@ -62,7 +62,7 @@ export default function BookDetail() {
     queryClient.invalidateQueries({ queryKey: ['public', 'comment-count', bookId, BOOK_DISCUSSION_CH] })
 
   const inlineBook = takeInlineJson('book-data')
-  const matchedInline = inlineBook && String(inlineBook.data?.bookId) === String(bookId)
+  const matchedInline = inlineBook && Number(inlineBook.data?.bookId) === Number(bookId)
   const bookQuery = useQuery({
     queryKey: ['public', 'books', 'detail', bookId],
     queryFn: () => publicApi.getBook(bookId),

@@ -21,23 +21,28 @@ export default function RecommendModal({ onClose, theme }) {
     notes: '',
   })
   const [siteKey, setSiteKey] = useState('')
+  const [interacted, setInteracted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState(false)
   const closeTimerRef = useRef(null)
 
   const { ref: turnstileRef, token: turnstileToken, reset: resetTurnstile } = useTurnstile(
-    siteKey,
+    interacted ? siteKey : '',
     t?.turnstileTheme || 'light',
   )
 
-  // Fetch the Turnstile site key
+  // Defer the Turnstile site-key fetch and widget injection until the reader
+  // starts interacting with the form (matches ReportErrorModal).
   useEffect(() => {
+    if (!interacted) return
     fetch('/api/public/turnstile-site-key', { credentials: 'same-origin' })
       .then(r => r.json())
       .then(data => setSiteKey(data.site_key || ''))
       .catch(() => {})
-  }, [])
+  }, [interacted])
+
+  const markInteracted = () => { if (!interacted) setInteracted(true) }
 
   // Escape key close, body scroll lock, and cleanup for auto-close timer.
   useEffect(() => {
@@ -134,7 +139,7 @@ export default function RecommendModal({ onClose, theme }) {
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="px-6 py-4 space-y-4">
+        <form onSubmit={handleSubmit} onChange={markInteracted} onFocus={markInteracted} className="px-6 py-4 space-y-4">
           {/* Novel Title */}
           <div>
             <label className={`block text-sm font-medium ${labelText} mb-1`}>

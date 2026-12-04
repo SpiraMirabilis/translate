@@ -1174,10 +1174,10 @@ public book (~38k URLs, ~20s, 5 MB), so no crawler may trigger a build.
   bytes, never half a document) and deletes `sitemap*.xml` files the build did not
   produce, so a catalog shrinking back under `MAX_URLS_PER_FILE` leaves no orphaned
   parts being served.
-- **Public route**: `/sitemap.xml` (+ `/sitemap-N.xml`) in `web/app_factory.py`
-  reads the directory and nothing else; it 404s when the public library is off.
-  `robots.txt` gains a `Sitemap:` line only when the file actually exists — a
-  Sitemap line pointing at a 404 is a standing Search Console error.
+- **Public route**: `/sitemap.xml` (+ `/sitemap-core.xml`, `/sitemap-chapters-N.xml`)
+  in `web/app_factory.py` reads the directory and nothing else; it 404s when the
+  public library is off. `robots.txt` gains a `Sitemap:` line only when the file
+  actually exists — a Sitemap line pointing at a 404 is a standing Search Console error.
 - **Admin API** (`web/api/sitemap.py`, session auth, admin process only —
   registered under `if not public_only`): `GET /api/sitemap/status` (counts +
   what's on disk), `POST /api/sitemap/publish` (rebuild now, always uncached),
@@ -1186,20 +1186,22 @@ public book (~38k URLs, ~20s, 5 MB), so no crawler may trigger a build.
   on the *admin* host, and a request-derived base would stamp every URL with
   t9.boondollars.com. With no base configured the endpoints 400 and no canonical
   tags are emitted.
-- **Visibility mirrors the public API exactly**: `is_public` books,
-  `published_only=True` chapters. A draft or a not-yet-due scheduled chapter is
-  never advertised before a reader can open it.
-- **Above `MAX_URLS_PER_FILE` (45,000)** `sitemap.xml` becomes a `<sitemapindex>`
-  over `sitemap-1.xml`… — all in the same directory, since a sitemap may only
-  list URLs at or below its own path. The caller always submits `sitemap.xml`.
-- ⚠️ **The reader answers to two path shapes for one page** — `/read/{id}/{n}`
-  (what the RSS feeds link to) and `/library/read/{id}/{n}` (what the site links
-  to and what the sitemap lists). `app_factory` splices an absolute
-  `<link rel="canonical">` into the served index.html for both, pointing at the
-  `/library` form, alongside the per-book RSS autodiscovery tag — React-injected
-  tags are invisible to crawlers, which never run the JS. A chapterless
-  `/read/{id}` canonicalises to the book page. The Library itself is listed and
-  canonicalised as the root `/` (see "Public Library page").
+- **Visibility mirrors the public API**: `is_public` books with at least one
+  published chapter, `published_only=True` chapters. Drafts, future-scheduled
+  chapters, and empty 0-chapter stub books are omitted; `<lastmod>` tracks the
+  newer of `translation_date` and `published_at` across both chapter and core files.
+- **Permanent `<sitemapindex>`**: `sitemap.xml` is always a `<sitemapindex>` over
+  `sitemap-core.xml` (`/`, `/library/about`, book pages) and `book_id`-ordered
+  `sitemap-chapters-1.xml`… parts (≤ `MAX_URLS_PER_FILE` = 45,000 per file, whole
+  books kept together when under the limit, each child carrying its real newest
+  `<lastmod>`). Submit only `sitemap.xml` in Search Console.
+- ⚠️ **Canonical reader URLs**: `/library/read/{id}/{n}` (chapters), `/library/book/{id}`
+  (books), `/library/about`, and `/` (the Library). Legacy `/read/{id}/{n}`,
+  chapterless `/read/{id}` & `/library/read/{id}`, leading-zero IDs, trailing
+  slashes, and `/index.html` all 301-redirect to the canonical URL on the public
+  host; RSS feeds emit canonical `/library/*` links directly. `app_factory` splices
+  an absolute `<link rel="canonical">`, JSON-LD, `#ssr` content, `#site-data`, and
+  route data (`#library-data` / `#book-data` / `#chapter-data`) into served HTML.
 
 ### API-call log retention (`prune_api_calls.py`, 60 days)
 `api_calls` holds the full prompt and response of every model call — the largest

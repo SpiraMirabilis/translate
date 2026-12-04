@@ -207,48 +207,6 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             allow_headers=["*"],
         )
 
-    # Static asset cache headers
-    class CacheHeaderMiddleware(BaseHTTPMiddleware):
-        async def dispatch(self, request: Request, call_next):
-            response = await call_next(request)
-            path = request.url.path
-            ok = response.status_code == 200
-            if path.startswith("/assets/") and ok:
-                # Vite-built assets have content hashes — cache for 1 year
-                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-            elif path.startswith("/assets/"):
-                # Never let a failed asset fetch inherit the immutable header.
-                # A deploy that serves index.html before its hashed chunks land
-                # would otherwise pin the 404 in Cloudflare and mod_cache_disk
-                # for a year, and no purge of either could be trusted to stick.
-                response.headers["Cache-Control"] = "no-store"
-            elif not path.startswith("/api/") and path.endswith((".ico", ".png", ".jpg", ".svg", ".webp", ".woff2", ".woff")):
-                # Other static files — cache for 1 day
-                response.headers["Cache-Control"] = "public, max-age=86400" if ok else "no-store"
-            elif path == "/" or (not path.startswith("/api/") and not path.startswith("/ws") and "." not in path.split("/")[-1]):
-                # SPA HTML pages — short public caching on the reader host to
-                # absorb crawler/traffic bursts (Vite keeps old hashed chunks
-                # for 30 days, and disable_content_cache turns it off live);
-                # admin host always revalidates; errors stay no-store.
-                if ok:
-                    if public_only:
-                        import settings_store
-                        if settings_store.get("disable_content_cache", False):
-                            response.headers.setdefault("Cache-Control", "no-store, max-age=0")
-                        else:
-                            response.headers.setdefault(
-                                "Cache-Control", "public, max-age=60, stale-while-revalidate=300"
-                            )
-                    else:
-                        response.headers.setdefault("Cache-Control", "no-cache")
-                elif response.status_code == 301:
-                    response.headers.setdefault("Cache-Control", "public, max-age=3600")
-                else:
-                    response.headers.setdefault("Cache-Control", "no-store")
-            return response
-
-    app.add_middleware(CacheHeaderMiddleware)
-
     # WordPress-style feed URL fallback: some RSS readers probe /?feed=rss2
     # at the site root before trying link-rel autodiscovery. Catch anywhere
     # outside /api/ and redirect to our canonical feed. The path form
@@ -296,6 +254,49 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             return await call_next(request)
 
     app.add_middleware(FeedRedirectMiddleware)
+
+    # Static asset & page cache headers — added AFTER FeedRedirectMiddleware
+    # so it wraps around it and stamps Cache-Control on /library and /feed 301s.
+    class CacheHeaderMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):
+            response = await call_next(request)
+            path = request.url.path
+            ok = response.status_code == 200
+            if path.startswith("/assets/") and ok:
+                # Vite-built assets have content hashes — cache for 1 year
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            elif path.startswith("/assets/"):
+                # Never let a failed asset fetch inherit the immutable header.
+                # A deploy that serves index.html before its hashed chunks land
+                # would otherwise pin the 404 in Cloudflare and mod_cache_disk
+                # for a year, and no purge of either could be trusted to stick.
+                response.headers["Cache-Control"] = "no-store"
+            elif response.status_code == 301 and not path.startswith(("/api/", "/ws")):
+                response.headers.setdefault("Cache-Control", "public, max-age=3600")
+            elif not path.startswith("/api/") and path.endswith((".ico", ".png", ".jpg", ".svg", ".webp", ".woff2", ".woff")):
+                # Other static files — cache for 1 day
+                response.headers["Cache-Control"] = "public, max-age=86400" if ok else "no-store"
+            elif path == "/" or (not path.startswith("/api/") and not path.startswith("/ws") and "." not in path.split("/")[-1]):
+                # SPA HTML pages — short public caching on the reader host to
+                # absorb crawler/traffic bursts (Vite keeps old hashed chunks
+                # for 30 days, and disable_content_cache turns it off live);
+                # admin host always revalidates; errors stay no-store.
+                if ok:
+                    if public_only:
+                        import settings_store
+                        if settings_store.get("disable_content_cache", False):
+                            response.headers.setdefault("Cache-Control", "no-store, max-age=0")
+                        else:
+                            response.headers.setdefault(
+                                "Cache-Control", "public, max-age=60, stale-while-revalidate=300"
+                            )
+                    else:
+                        response.headers.setdefault("Cache-Control", "no-cache")
+                else:
+                    response.headers.setdefault("Cache-Control", "no-store")
+            return response
+
+    app.add_middleware(CacheHeaderMiddleware)
 
     if not os.getenv("CF_TURNSTILE_SECRET_KEY", "").strip():
         logger.warning(
@@ -358,7 +359,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         @app.get("/api/auth/status")
         async def auth_status_stub():
             import settings_store
-            return {
+            return JSONResponse({
                 "authenticated": False,
                 "auth_required": True,
                 "public_library": bool(settings_store.get("public_library", True)),
@@ -366,7 +367,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 # "/" renders the Library in place instead of the admin
                 # login form (the root must not redirect).
                 "public_only": True,
-            }
+            }, headers={"Cache-Control": "no-store"})
     else:
         # Auth — must be added after CORS so CORS headers are still set on 401s
         from web.auth import configure_auth, AuthMiddleware, router as auth_router
@@ -450,12 +451,12 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     @app.get("/robots.txt", response_class=PlainTextResponse)
     async def robots_txt():
         if not public_only:
-            return PlainTextResponse(_ROBOTS_ADMIN)
+            return PlainTextResponse(_ROBOTS_ADMIN, headers={"Cache-Control": "no-store"})
         import settings_store
         if not settings_store.get("public_library", True):
             # Library switched off — the whole public surface 404s, so don't
             # invite crawling of it.
-            return PlainTextResponse(_ROBOTS_ADMIN)
+            return PlainTextResponse(_ROBOTS_ADMIN, headers={"Cache-Control": "no-store"})
         body = _ROBOTS_PUBLIC
         # Advertise the sitemap only once one exists on disk: a Sitemap: line
         # pointing at a 404 is a standing error in Search Console. The cron
@@ -463,7 +464,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         base = sitemap_builder.resolve_base_url(config)
         if base and os.path.isfile(os.path.join(_sitemap_dir, "sitemap.xml")):
             body += f"\nSitemap: {base}/sitemap.xml\n"
-        return PlainTextResponse(body)
+        return PlainTextResponse(body, headers={"Cache-Control": "public, max-age=300"})
 
     # ------------------------------------------------------------------
     # Generated sitemap files.
@@ -544,7 +545,9 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             )
 
         import azw3
-        site = getattr(config, "public_site_name", None) or "Library"
+        import settings_store
+        default_site = getattr(config, "public_site_name", None) or "Library"
+        site = settings_store.get("public_site_name", default_site) or default_site
         azw3_on = azw3.is_available()  # only show the AZW3 column when we can build them
 
         rows = []
@@ -623,7 +626,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         # <link rel="alternate"> into the served index.html so non-JS crawlers
         # discover the book's feed.
         _book_path_re = re.compile(
-            r"^(?P<kind>library/book|library/read|read)/(?P<book>\d+)(?:/(?P<chapter>\d+))?/?$")
+            r"^(?P<kind>library/book|library/read|read)/(?P<book>\d{1,9})(?:/(?P<chapter>\d{1,9}))?/?$")
         _library_path_re = re.compile(r"^library/?$")
         _about_path_re = re.compile(r"^library/about/?$")
         # The global-feed autodiscovery tag baked into index.html. On book
@@ -696,13 +699,14 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             a static #ssr block — the chapter prose with prev/next/book/library
             links, or the book page with its chapter list — plus this book's RSS
             autodiscovery tag, the canonical URL, and the exact API payload
-            inline (#book-data / #chapter-data) so React paints immediately
-            without a client-side API waterfall.
+            inline (#book-data / #chapter-data + #site-data) so React paints
+            immediately without a client-side API waterfall.
 
-            On the public host, legacy /read/{id}/{n}, chapterless /read/{id}
-            and /library/read/{id}, and trailing-slash variants 301-redirect to
-            the canonical URL once visibility is verified (private books and
-            unpublished chapters still 404 directly without leaking existence).
+            On the public host, any non-canonical spelling (legacy /read/{id}/{n},
+            chapterless /read/{id} and /library/read/{id}, leading zeros, or
+            trailing-slash variants) 301-redirects to the canonical URL once
+            visibility is verified (private books and unpublished chapters still
+            404 directly without leaking existence).
             """
             if not _public_catalog_allowed():
                 return _not_found()
@@ -711,14 +715,16 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 return _not_found()
             site_name = _site_name()
             base = sitemap_builder.resolve_base_url(config) or None
-            trailing_slash = bool(request and request.url.path.endswith("/"))
+            shaped_book = public.shape_public_book(book)
+            cover_url = shaped_book.get("cover_medium_url") or shaped_book.get("cover_url")
             if chapter is not None:
                 ch = entity_manager.get_chapter(book_id=book_id, chapter_number=chapter,
                                                 published_only=True)
                 if not ch:
                     return _not_found()
-                if public_only and (kind == "read" or trailing_slash):
-                    return _redirect_with_query(f"/library/read/{book_id}/{chapter}", request)
+                canonical_path = f"/library/read/{book_id}/{chapter}"
+                if public_only and (kind == "read" or (request and request.url.path != canonical_path)):
+                    return _redirect_with_query(canonical_path, request)
                 prev_ch, next_ch = entity_manager.get_adjacent_chapters(
                     book_id, chapter, published_only=True
                 )
@@ -730,25 +736,38 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                     prev_n=prev_ch["chapter"] if prev_ch else None,
                     next_n=next_ch["chapter"] if next_ch else None,
                     base_url=base,
+                    cover_url=cover_url,
                 )
+                # Omit raw source-language lines from inline HTML to avoid
+                # shipping a third copy of the chapter on every crawl/load;
+                # has_source stays True so ReaderSettings refetches on demand.
                 inline_tag = _inline_json("chapter-data", {
                     "bookId": book_id,
-                    "book": public.shape_public_book(book),
-                    "chapter": public.shape_public_chapter(ch, book_id),
+                    "book": shaped_book,
+                    "chapter": public.shape_public_chapter(
+                        ch, book_id, include_untranslated=False
+                    ),
                     "prev": prev_ch,
                     "next": next_ch,
                 })
             else:
-                if public_only and (kind in ("read", "library/read") or trailing_slash):
-                    return _redirect_with_query(f"/library/book/{book_id}", request)
+                canonical_path = f"/library/book/{book_id}"
+                if public_only and (
+                    kind in ("read", "library/read")
+                    or (request and request.url.path != canonical_path)
+                ):
+                    return _redirect_with_query(canonical_path, request)
                 chapters = entity_manager.list_chapters(book_id, published_only=True)
-                page = seo_html.book_page(book, chapters, site_name, base_url=base)
+                page = seo_html.book_page(
+                    book, chapters, site_name, base_url=base, cover_url=cover_url
+                )
                 inline_tag = _inline_json("book-data", {
                     "bookId": book_id,
-                    "book": public.shape_public_book(book),
+                    "book": shaped_book,
                     "chapters": [{"chapter": c["chapter"], "title": c.get("title")}
                                  for c in chapters],
                 })
+            site_tag = _inline_json("site-data", public.public_site_info())
             title = escape(f"{book.get('title', 'Book')} — New Chapters", quote=True)
             # Chapter pages advertise a chapter-windowed feed (?around=N,
             # chapters N-50..N+100) so a feed reader that discovers the feed
@@ -763,25 +782,31 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 html = _with_head_tags(_index_html_text, [tag])
             html = _with_head_tags(html, [_canonical_tag(_canonical_url(kind, book_id, chapter))])
             html = seo_html.splice(html, page)
-            html = html.replace("</body>", inline_tag + "</body>", 1)
+            html = html.replace("</body>", site_tag + inline_tag + "</body>", 1)
             return HTMLResponse(_public_page(html))
 
         def _index_for_about(request: Request | None = None):
             """index.html for /library/about with static SSR content and canonical."""
-            if public_only and request and request.url.path.endswith("/"):
+            if not _public_catalog_allowed():
+                if public_only:
+                    return _not_found()
+                return HTMLResponse(_public_page(_index_html_text))
+            if public_only and request and request.url.path != "/library/about":
                 return _redirect_with_query("/library/about", request)
-            import settings_store
+            site_info = public.public_site_info()
             base = sitemap_builder.resolve_base_url(config) or None
             page = seo_html.about_page(
                 _site_name(),
-                settings_store.get("nu_forum_username", "") or "",
+                site_info.get("nu_forum_username", ""),
                 base_url=base,
             )
             html = _with_head_tags(
                 _index_html_text,
                 [_canonical_tag(f"{base}/library/about")] if base else [],
             )
-            return HTMLResponse(_public_page(seo_html.splice(html, page)))
+            html = seo_html.splice(html, page)
+            html = html.replace("</body>", _inline_json("site-data", site_info) + "</body>", 1)
+            return HTMLResponse(_public_page(html))
 
         # The Library's default sort (useLocalStorage('library.sort', …) in
         # Library.jsx). Only a reader on this sort gets the inlined payload.
@@ -801,9 +826,12 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             payload inline as #library-data, so the SPA paints the Library
             without waiting on a second request after its JS loads.
 
-            With the public library switched off the API 404s, so the shell
-            must not carry the catalog either: plain shell, no list."""
+            With the public library switched off the API 404s: on the public
+            host the root 404s too (avoiding a 200 soft-404); on the admin host
+            the plain shell lets AuthMiddleware / the login screen take over."""
             if not _public_catalog_allowed():
+                if public_only:
+                    return _not_found()
                 return HTMLResponse(_public_page(_index_html_text))
             payload = public.public_book_list(_LIBRARY_DEFAULT_SORT)
             payload["sort"] = _LIBRARY_DEFAULT_SORT
@@ -812,7 +840,11 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             html = _with_head_tags(_index_html_text,
                                    [_canonical_tag(f"{base}/")] if base else [])
             html = seo_html.splice(html, page)
-            html = html.replace("</body>", _inline_json("library-data", payload) + "</body>", 1)
+            inlines = (
+                _inline_json("site-data", public.public_site_info())
+                + _inline_json("library-data", payload)
+            )
+            html = html.replace("</body>", inlines + "</body>", 1)
             return HTMLResponse(_public_page(html))
 
         static_root = os.path.realpath(static_dir)
@@ -820,7 +852,14 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         # SPA catch-all: any non-API path serves index.html for client-side routing
         @app.get("/{full_path:path}")
         def serve_spa(full_path: str, request: Request):
-            # Serve real files (e.g. favicon.ico) strictly within static_dir.
+            if public_only:
+                if full_path.lower() == "index.html":
+                    return _redirect_with_query("/", request)
+                if full_path.lower() in ("404.html", "502.html", "503.html"):
+                    return _not_found()
+            if full_path.lower() == "favicon.ico" and os.path.isfile(os.path.join(static_root, "favicon.png")):
+                return RedirectResponse("/favicon.png", status_code=301)
+            # Serve real files (e.g. favicon.png) strictly within static_dir.
             # Reject leading slashes ("//etc/passwd") and ".." traversal.
             if full_path and not os.path.isabs(full_path) and "\x00" not in full_path:
                 candidate = os.path.realpath(os.path.join(static_root, full_path))

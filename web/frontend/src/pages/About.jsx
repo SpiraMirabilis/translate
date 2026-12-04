@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { ArrowLeft, BookOpen, Github, Mail, Sun, Moon, Sunset } from 'lucide-react'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useSite } from '../App'
@@ -15,6 +15,7 @@ const THEME_TOGGLE = [
 ]
 
 export default function About() {
+  const navigate = useNavigate()
   const { prefs, setPrefs, theme } = useReaderPrefs()
   const { site_name, public_site_name, nu_forum_username } = useSite()
   const t = getPublicTheme(prefs.theme)
@@ -104,7 +105,13 @@ export default function About() {
         <h2 className={h2}>Suggest a novel</h2>
         <p className={p}>
           Know a novel we should pick up? Use{' '}
-          <Link to={libraryHome('?modal=recommend')} className="text-indigo-500 hover:underline">Recommend a Novel</Link>.
+          <button
+            type="button"
+            onClick={() => navigate(libraryHome('?modal=recommend'))}
+            className="text-indigo-500 hover:underline"
+          >
+            Recommend a Novel
+          </button>.
           We read every suggestion, though we can only take on a few.
         </p>
 

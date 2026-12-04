@@ -580,7 +580,7 @@ class BooksRepo:
                 (SELECT MAX(translation_date) FROM chapters WHERE book_id = books.id) as last_chapter_date,
                 is_original,
                 (SELECT COUNT(*) FROM chapters WHERE book_id = books.id AND {pub}) as published_chapter_count,
-                (SELECT MAX(translation_date) FROM chapters WHERE book_id = books.id AND {pub}) as last_published_date,
+                (SELECT MAX(CASE WHEN published_at > COALESCE(translation_date, '') THEN published_at ELSE COALESCE(translation_date, published_at) END) FROM chapters WHERE book_id = books.id AND {pub}) as last_published_date,
                 source_language, source_title, nu_title
             FROM books
             ORDER BY {clause}

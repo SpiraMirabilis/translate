@@ -85,6 +85,46 @@ def test_description_truncates_on_a_word_boundary():
     assert page["description"].endswith("word…")
 
 
+def test_chapter_description_unescapes_html_entities_once_and_has_empty_fallback():
+    ch = {"chapter": 1, "title": "Opening",
+          "content": ['"Hello," said Zhang & Li\'s <System>.']}
+    page = seo_html.chapter_page(BOOK, ch, CHAPTERS, "Boonnovels")
+    assert page["description"] == '"Hello," said Zhang & Li\'s <System>.'
+    shell = '<html><head><title>T</title></head><body><div id="root"></div></body></html>'
+    spliced = seo_html.splice(shell, page)
+    assert "&amp;amp;" not in spliced and "&amp;lt;" not in spliced
+    assert 'content="&quot;Hello,&quot; said Zhang &amp; Li&#x27;s &lt;System&gt;."' in spliced
+
+    # Image-only chapter on a book without a synopsis still gets a fallback description
+    bare_book = {"id": 9, "title": "Silent Scroll", "author": "Anon", "description": ""}
+    img_only = {"chapter": 4, "title": "Plate", "content": ["⟦IMG:abcd1234⟧"]}
+    fallback_page = seo_html.chapter_page(bare_book, img_only, None, "Boonnovels")
+    assert "Chapter 4: Plate" in fallback_page["description"]
+
+
+def test_book_and_chapter_pages_include_cover_image_metadata():
+    import json, re
+    book_with_cover = BOOK | {"cover_image": "covers/7.jpg"}
+    bpage = seo_html.book_page(
+        book_with_cover, CHAPTERS, "Boonnovels",
+        base_url="https://reader.boondollars.com",
+    )
+    expected_cover = "https://reader.boondollars.com/api/public/books/7/cover/medium"
+    assert f'property="og:image" content="{expected_cover}"' in bpage["head"]
+    assert f'<img src="{expected_cover}"' in bpage["html"]
+    bld = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', bpage["head"], re.S).group(1))
+    assert bld["image"] == expected_cover
+
+    cpage = seo_html.chapter_page(
+        book_with_cover, {"chapter": 1, "title": "Start", "content": ["x"]}, None,
+        "Boonnovels", base_url="https://reader.boondollars.com",
+        cover_url="https://cdn.example.com/covers/7_medium.webp",
+    )
+    assert 'property="og:image" content="https://cdn.example.com/covers/7_medium.webp"' in cpage["head"]
+    cld = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', cpage["head"], re.S).group(1))
+    assert cld["isPartOf"]["image"] == "https://cdn.example.com/covers/7_medium.webp"
+
+
 def test_illustration_markers_resolve_or_vanish():
     ch = {"chapter": 1, "content": ["⟦IMG:abcd1234⟧", "⟦IMG:ffff0000⟧", "Text."]}
     page = seo_html.chapter_page(BOOK, ch, CHAPTERS, "S", {"abcd1234": "https://cdn/x.jpg"})
@@ -166,13 +206,19 @@ class TestServedHtml:
         assert inlined["book"]["title"] == "Seo Book"
         assert inlined["chapter"]["chapter"] == 2
         assert inlined["chapter"]["content"] == ["Line of chapter 2."]
+        assert inlined["chapter"]["has_source"] is True
+        assert "untranslated" not in inlined["chapter"]
+        assert "原文" not in resp.text
         assert inlined["prev"] == {"chapter": 1, "title": "Title 1"}
         assert inlined["next"] is None  # ch3 is a draft
+        assert self._inline_json(resp.text, "site-data") is not None
 
-        # Legacy /read/{id}/{n} 301s permanently to /library/read/{id}/{n}
-        legacy = pub_client.get(f"/read/{seo_book}/2", follow_redirects=False)
-        assert legacy.status_code == 301
-        assert legacy.headers["location"] == f"/library/read/{seo_book}/2"
+        # Legacy /read/{id}/{n} and leading-zero IDs 301 permanently to canonical
+        for non_canon in (f"/read/{seo_book}/2", f"/library/read/{seo_book}/02",
+                          f"/library/read/0{seo_book}/2"):
+            legacy = pub_client.get(non_canon, follow_redirects=False)
+            assert legacy.status_code == 301, non_canon
+            assert legacy.headers["location"] == f"/library/read/{seo_book}/2"
 
     def test_book_route_lists_published_chapters_and_inlines_data(self, pub_client, seo_book):
         resp = pub_client.get(f"/library/book/{seo_book}")
@@ -201,8 +247,13 @@ class TestServedHtml:
         assert pub_client.get(f"/library/read/{seo_book}/3").status_code == 404
         assert pub_client.get(f"/read/{seo_book}/3").status_code == 404
         # unknown paths under /library/ or /read/ must 404 instead of serving a 200 shell
-        for bogus in ("/library/whatever", "/library/book/notanumber", "/read/bogus"):
+        for bogus in ("/library/whatever", "/library/book/notanumber", "/read/bogus",
+                      "/404.html", "/503.html", "/502.html"):
             assert pub_client.get(bogus).status_code == 404, bogus
+        idx = pub_client.get("/index.html", follow_redirects=False)
+        assert idx.status_code == 301 and idx.headers["location"] == "/"
+        fav = pub_client.get("/favicon.ico", follow_redirects=False)
+        assert fav.status_code == 301 and fav.headers["location"] == "/favicon.png"
 
     def test_private_book_is_404(self, pub_client, db, seo_book):
         db.update_book(seo_book, is_public=False)

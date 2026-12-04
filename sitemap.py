@@ -62,16 +62,7 @@ _BOOK_HINTS = {"changefreq": "daily", "priority": "0.8"}
 # Timestamps
 # ----------------------------------------------------------------------
 
-def w3c_datetime(value) -> str | None:
-    """Format a stored timestamp as a W3C datetime for <lastmod>.
-
-    Chapter/book dates are naive server-local ISO strings (the same
-    convention as chapters.published_at — see PublishMenu.localIso). A naive
-    datetime's .astimezone() interprets it as local time and attaches the
-    offset that was in force on THAT date, so historical rows keep the right
-    UTC instant across a DST boundary. Unparseable input yields None and the
-    entry is emitted without a lastmod, which is valid.
-    """
+def _parsed_dt(value) -> datetime | None:
     if not value:
         return None
     if isinstance(value, datetime):
@@ -83,25 +74,38 @@ def w3c_datetime(value) -> str | None:
             return None
     if dt.tzinfo is None:
         dt = dt.astimezone()
-    return dt.isoformat(timespec="seconds")
+    return dt
+
+
+def w3c_datetime(value) -> str | None:
+    """Format a stored timestamp as a W3C datetime for <lastmod>.
+
+    Chapter/book dates are naive server-local ISO strings (the same
+    convention as chapters.published_at — see PublishMenu.localIso). A naive
+    datetime's .astimezone() interprets it as local time and attaches the
+    offset that was in force on THAT date, so historical rows keep the right
+    UTC instant across a DST boundary. Unparseable input yields None and the
+    entry is emitted without a lastmod, which is valid.
+    """
+    dt = _parsed_dt(value)
+    return dt.isoformat(timespec="seconds") if dt is not None else None
 
 
 def _newest(*values) -> str | None:
-    """The latest of several timestamps, compared as W3C strings.
-
-    All candidates come out of w3c_datetime, so they share a fixed-width
-    prefix and sort lexicographically for a given offset. Mixed offsets can
-    only occur across a DST change, where the ordering error is one hour —
-    immaterial for a lastmod hint.
-    """
-    out = [v for v in (w3c_datetime(v) for v in values) if v]
-    return max(out) if out else None
+    """The latest of several timestamps, compared by true UTC instant."""
+    best_dt: datetime | None = None
+    best_str: str | None = None
+    for v in values:
+        dt = _parsed_dt(v)
+        if dt is not None and (best_dt is None or dt > best_dt):
+            best_dt = dt
+            best_str = dt.isoformat(timespec="seconds")
+    return best_str
 
 
 def _part_lastmod(entries: list[dict]) -> str | None:
     """Newest real <lastmod> across a urlset's entries, or None if none have one."""
-    mods = [e["lastmod"] for e in entries if e.get("lastmod")]
-    return max(mods) if mods else None
+    return _newest(*(e["lastmod"] for e in entries if e.get("lastmod")))
 
 
 # ----------------------------------------------------------------------
@@ -122,7 +126,8 @@ def collect_grouped_urls(db, base_url: str, include_chapters: bool = True) -> di
     """
     base = base_url.rstrip("/")
     books = sorted(
-        (b for b in db.list_books() if b.get("is_public", True)),
+        (b for b in db.list_books()
+         if b.get("is_public", True) and b.get("published_chapter_count", 1) > 0),
         key=lambda b: b["id"],
     )
 
@@ -132,29 +137,31 @@ def collect_grouped_urls(db, base_url: str, include_chapters: bool = True) -> di
 
     for b in books:
         book_id = b["id"]
-        # Use last_published_date + created_date (not draft-driven modified_date).
-        book_lastmod = _newest(b.get("last_published_date"), b.get("created_date"))
+        ch_entries = []
+        if include_chapters:
+            ch_entries = [
+                {
+                    "loc": f"{base}/library/read/{book_id}/{ch['chapter']}",
+                    "lastmod": _newest(ch.get("translation_date"), ch.get("published_at")),
+                }
+                for ch in db.list_chapters(book_id, published_only=True)
+            ]
+            if not ch_entries:
+                # Book has no published chapters (e.g. draft-only stub): omit
+                # from the sitemap so crawlers aren't sent to an empty page.
+                continue
+            chapter_groups.append(ch_entries)
+
+        ch_lastmod = _part_lastmod(ch_entries) if ch_entries else None
+        # Use last_published_date + chapter lastmod + created_date (not draft-driven modified_date).
+        book_lastmod = _newest(b.get("last_published_date"), ch_lastmod, b.get("created_date"))
         book_entries.append({
             "loc": f"{base}/library/book/{book_id}",
             "lastmod": book_lastmod,
             **_BOOK_HINTS,
         })
-        # last_published_date already excludes drafts and pending schedules.
-        library_lastmod = max(filter(None, [library_lastmod,
-                                            w3c_datetime(b.get("last_published_date"))]),
-                              default=library_lastmod)
-
-        if not include_chapters:
-            continue
-        ch_entries = [
-            {
-                "loc": f"{base}/library/read/{book_id}/{ch['chapter']}",
-                "lastmod": _newest(ch.get("translation_date"), ch.get("published_at")),
-            }
-            for ch in db.list_chapters(book_id, published_only=True)
-        ]
-        if ch_entries:
-            chapter_groups.append(ch_entries)
+        # last_published_date and ch_lastmod exclude drafts and pending schedules.
+        library_lastmod = _newest(library_lastmod, b.get("last_published_date"), ch_lastmod)
 
     core = [
         {"loc": f"{base}/", "lastmod": library_lastmod, **_LIBRARY_HINTS},

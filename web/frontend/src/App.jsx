@@ -23,6 +23,7 @@ import Login from './pages/Login'
 import NotFound from './pages/NotFound'
 import { api } from './services/api'
 import { libraryHome, setPublicOnly, isPublicOnly } from './lib/libraryHome'
+import { takeInlineJson } from './lib/inlineData'
 
 // Admin pages are route-split: they (and their heavy deps) load on demand,
 // keeping the entry chunk lean for public readers.
@@ -59,14 +60,24 @@ const lazyEl = (el) => <Suspense fallback={<PageSpinner />}>{el}</Suspense>
 // ------------------------------------------------------------------
 // Site context — branding strings (site_name, public_site_name) shared app-wide
 // ------------------------------------------------------------------
-const SiteContext = createContext({ site_name: 'T9', public_site_name: 'Boonnovels' })
+const DEFAULT_SITE_INFO = {
+  site_name: 'T9',
+  public_site_name: 'Boonnovels',
+  nu_forum_username: '',
+  azw3_available: false,
+}
+const SiteContext = createContext(DEFAULT_SITE_INFO)
 export const useSite = () => useContext(SiteContext)
 
 function SiteProvider({ children }) {
-  const [info, setInfo] = useState({ site_name: 'T9', public_site_name: 'Boonnovels' })
+  const inlineSite = takeInlineJson('site-data')
+  const [info, setInfo] = useState(() => (
+    inlineSite?.data ? { ...DEFAULT_SITE_INFO, ...inlineSite.data } : DEFAULT_SITE_INFO
+  ))
   useEffect(() => {
+    if (inlineSite?.data) return
     api.getSiteInfo().then(setInfo).catch(e => console.warn('Failed to load site info:', e))
-  }, [])
+  }, [inlineSite])
   return <SiteContext.Provider value={info}>{children}</SiteContext.Provider>
 }
 
@@ -289,8 +300,15 @@ const router = createBrowserRouter(createRoutesFromElements(
   </Route>
 ))
 
+const INITIAL_READER_HOST =
+  typeof document !== 'undefined' && document.documentElement.hasAttribute('data-reader-host')
+
 export default function App() {
-  const [authState, setAuthState] = useState(null)
+  const [authState, setAuthState] = useState(() => (
+    INITIAL_READER_HOST
+      ? { authenticated: false, auth_required: true, public_library: true, public_only: true }
+      : null
+  ))
 
   // Drop the server-rendered #ssr block only after React has committed its
   // initial render into #root (never before), so crawlers and users never see
@@ -301,6 +319,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    if (INITIAL_READER_HOST) return
     api.authStatus()
       .then(state => { setPublicOnly(state?.public_only); setAuthState(state) })
       .catch(() => {
