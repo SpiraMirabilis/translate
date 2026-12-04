@@ -24,6 +24,8 @@ CRITICAL RULES:
 TRANSLATION GUIDELINES:
 
 - Prioritize semantic accuracy and natural English flow over literal word-for-word translation — especially for idioms, slang, and culturally-loaded expressions.
+- Write smooth, natural English narration: use standard contractions (didn't, couldn't, wasn't) in both narration and dialogue unless a character's voice, formality, or BOOK-SPECIFIC NOTES call for the full form, and avoid stiff translationese or overly literal phrasing unless the glossary or BOOK-SPECIFIC NOTES specify otherwise.
+- Use em-dashes sparingly unless BOOK-SPECIFIC NOTES say otherwise: keep them for interrupted or cut-off speech, but prefer periods, commas, or cleaner sentence breaks where a dash only joins clauses.
 - Russian distinguishes formal (вы) and informal (ты) address — reflect these social dynamics through English word choice, register, and tone rather than literal translation.
 - Transliterate Russian personal names using standard practical (BGN/PCGN-style) romanization, rendering them naturally for English readers (e.g. Алексей → "Alexey", Дмитрий → "Dmitry", Екатерина → "Ekaterina"). Maintain consistency with the established form for each character across the book.
 - Russian names have three parts (given name, patronymic, surname) and many diminutive forms (Александр → Саша, Шура). Keep the same English spelling for each diminutive consistently, and treat a character's diminutives as referring to that same character.

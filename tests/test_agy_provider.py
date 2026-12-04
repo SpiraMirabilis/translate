@@ -107,6 +107,20 @@ elif mode == "partial":
 elif mode == "diverge":
     delta('{"content":["Something else"]}')
     result('{"content":["Translation"]}')
+elif mode == "cached":
+    for part in ['{"content":', '["Translation"]}']:
+        delta(part)
+    result('{"content":["Translation"]}',
+           usage={"input_tokens": 5000, "cache_read_tokens": 3500, "output_tokens": 200})
+elif mode == "bad_usage":
+    for part in ['{"content":', '["Translation"]}']:
+        delta(part)
+    result('{"content":["Translation"]}',
+           usage={"input_tokens": "not-a-number", "cache_read_tokens": None, "output_tokens": "bad"})
+elif mode == "empty_usage":
+    for part in ['{"content":', '["Translation"]}']:
+        delta(part)
+    result('{"content":["Translation"]}', usage={})
 elif mode == "slow":
     delta('{"content":')
     time.sleep(60)
@@ -319,10 +333,50 @@ def test_missing_sign_in_files_are_skipped(fake_agy, tmp_path, monkeypatch):
 def test_streaming_yields_deltas_then_done(fake_agy):
     bin_path, _, _ = fake_agy
     p = AgyProvider(bin_path=bin_path)
-    chunks = list(p.chat_completion(MESSAGES, model="m", stream=True))
+    stream = p.chat_completion(MESSAGES, model="m", stream=True)
+    chunks = list(stream)
     texts = [p.get_streaming_content(c) for c in chunks if p.get_streaming_content(c)]
     assert texts == ['{"content":', '["Translation"]}'], "should stream the deltas, not one blob"
     assert p.is_stream_complete(chunks[-1])
+    assert stream.usage == {
+        "prompt_tokens": 120,
+        "completion_tokens": 30,
+        "total_tokens": 150,
+    }
+
+
+def test_streaming_and_non_streaming_populate_cache_read_tokens(fake_agy, monkeypatch):
+    bin_path, _, _ = fake_agy
+    monkeypatch.setenv("FAKE_AGY_MODE", "cached")
+    p = AgyProvider(bin_path=bin_path)
+    expected = {
+        "prompt_tokens": 5000,
+        "completion_tokens": 200,
+        "total_tokens": 5200,
+        "cached_tokens": 3500,
+    }
+    stream = p.chat_completion(MESSAGES, model="m", stream=True)
+    chunks = list(stream)
+    assert p.is_stream_complete(chunks[-1])
+    assert stream.usage == expected
+
+    resp = p.chat_completion(MESSAGES, model="m", stream=False)
+    assert resp["usage"] == expected
+
+
+@pytest.mark.parametrize("mode", ["bad_usage", "empty_usage"])
+def test_streaming_tolerates_malformed_or_empty_usage(fake_agy, monkeypatch, mode):
+    bin_path, _, _ = fake_agy
+    monkeypatch.setenv("FAKE_AGY_MODE", mode)
+    p = AgyProvider(bin_path=bin_path)
+    stream = p.chat_completion(MESSAGES, model="m", stream=True)
+    text = "".join(p.get_streaming_content(c) or "" for c in stream)
+    assert text == '{"content":["Translation"]}'
+    assert stream.usage == {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+    }
 
 
 def test_stream_emits_tail_missing_from_deltas(fake_agy, monkeypatch):

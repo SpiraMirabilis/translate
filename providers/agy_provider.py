@@ -682,7 +682,10 @@ class AgyProvider(ModelProvider):
                                   lookup_budget=lookup_budget)
             handed_off = True
             if stream:
-                return _AgyStream(self._stream_iter(events), cleanup)
+                usage_out: Dict[str, int] = {}
+                agy_stream = _AgyStream(self._stream_iter(events, usage_out), cleanup)
+                agy_stream.usage = usage_out
+                return agy_stream
             text, usage = "", {}
             for kind, payload in events:
                 if kind == "final":
@@ -884,7 +887,31 @@ class AgyProvider(ModelProvider):
         raise ClassifiedProviderError(f"agy CLI failed: {message.strip()[-2000:]}")
 
     @staticmethod
-    def _stream_iter(events):
+    def _safe_int(value: Any) -> int:
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    @classmethod
+    def _usage_dict(cls, usage: Any) -> Dict[str, int]:
+        if not isinstance(usage, dict):
+            return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        prompt = cls._safe_int(usage.get("input_tokens"))
+        completion = cls._safe_int(usage.get("output_tokens"))
+        cached = cls._safe_int(usage.get("cache_read_tokens"))
+        total = cls._safe_int(usage.get("total_tokens")) or (prompt + completion)
+        out = {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": total,
+        }
+        if cached > 0:
+            out["cached_tokens"] = cached
+        return out
+
+    @classmethod
+    def _stream_iter(cls, events, usage_out: Optional[Dict[str, int]] = None):
         """Stream the deltas, then reconcile them with the final response:
         a missing tail is emitted; text that disagrees fails the call rather
         than passing off a partial answer as complete."""
@@ -895,6 +922,18 @@ class AgyProvider(ModelProvider):
                 yield _Chunk(text=payload)
                 continue
             final = payload[0] or ""
+            usage = payload[1] if len(payload) > 1 else {}
+            if usage_out is not None and isinstance(usage, dict):
+                parsed = cls._usage_dict(usage)
+                usage_out.update(parsed)
+                prompt = parsed.get("prompt_tokens", 0)
+                if prompt > 0:
+                    cached = parsed.get("cached_tokens", 0)
+                    logger.info(
+                        "agy CLI usage: input=%d cached=%d (%.0f%%) output=%d",
+                        prompt, cached, 100.0 * cached / prompt,
+                        parsed.get("completion_tokens", 0),
+                    )
             if final.startswith(streamed):
                 if final[len(streamed):]:
                     yield _Chunk(text=final[len(streamed):])
@@ -903,12 +942,9 @@ class AgyProvider(ModelProvider):
         yield _Chunk(done=True)
 
     def _wrap_response(self, content, model, usage):
-        prompt = int(usage.get("input_tokens") or 0)
-        completion = int(usage.get("output_tokens") or 0)
         return {
             "choices": [{"message": {"content": content, "role": "assistant"}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": prompt, "completion_tokens": completion,
-                      "total_tokens": prompt + completion},
+            "usage": self._usage_dict(usage),
             "model": model,
         }
 

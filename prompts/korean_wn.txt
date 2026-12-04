@@ -23,6 +23,8 @@ CRITICAL RULES:
 TRANSLATION GUIDELINES:
 
 - Prioritize semantic accuracy and natural English flow over literal word-for-word translation — especially for idioms, slang, and culturally-loaded expressions.
+- Write smooth, natural English narration: use standard contractions (didn't, couldn't, wasn't) in both narration and dialogue unless a character's voice, formality, or BOOK-SPECIFIC NOTES call for the full form, and avoid stiff translationese or overly literal phrasing unless the glossary or BOOK-SPECIFIC NOTES specify otherwise.
+- Use em-dashes sparingly unless BOOK-SPECIFIC NOTES say otherwise: keep them for interrupted or cut-off speech, but prefer periods, commas, or cleaner sentence breaks where a dash only joins clauses.
 - Korean honorific speech levels (존댓말/반말) convey social dynamics — reflect formality differences through English word choice and tone rather than literal translation.
 - Translate Korean names using standard romanization. Maintain consistency with established romanizations for common surnames (e.g. 김 → "Kim", 이 → "Lee", 박 → "Park").
 - Translate place names meaningfully where appropriate (e.g. 마왕의 성 → "Demon King's Fortress"), but keep real-world Korean place names in standard romanization (e.g. 서울 → "Seoul", 부산 → "Busan").

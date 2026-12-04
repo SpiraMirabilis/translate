@@ -368,3 +368,45 @@ def test_rescanning_the_same_chapter_does_not_suppress_itself(db):
         db, book_id, 900, "Chapter 900", "test:model", SOURCE, [CANDIDATE])
     assert [c["term_zh"] for c in kept] == ["刍狗"]
     assert len(db.list_footnote_candidates(book_id, chapter=900)) == 1
+
+
+def test_store_footnote_candidates_uses_translator_model_override(db):
+    """Per-run model overrides live on translator.config, not entity_manager.config."""
+    import logging
+    import types
+    from ui import UserInterface
+
+    book_id = db.create_book("Override", "Author")
+    chapter_id = db.save_chapter(book_id, 10, "Chapter 10",
+                                 ["陈元看着刍狗，心中一动。"], ["Chen Yuan gazed at the straw dogs."])
+    db.config = types.SimpleNamespace(translation_model="codex:gpt-6.2-sol")
+
+    stub = types.SimpleNamespace(
+        book_id=book_id,
+        entity_manager=db,
+        translator=types.SimpleNamespace(
+            config=types.SimpleNamespace(translation_model="agy:gemini-4-neon-medium")
+        ),
+        logger=logging.getLogger("test-inline-fn"),
+        _pending_footnote_candidates=[CANDIDATE],
+    )
+    UserInterface._store_footnote_candidates(
+        stub, 10, "Chapter 10", ["陈元看着刍狗，心中一动。"], chapter_id=chapter_id
+    )
+    assert db.get_footnote_scans(book_id)[10]["model"] == "agy:gemini-4-neon-medium"
+    rows = db.list_footnote_candidates(book_id, chapter=10)
+    assert len(rows) == 1
+    assert rows[0]["model"] == "agy:gemini-4-neon-medium"
+
+    # Fallback to entity_manager.config when translator has no config.
+    stub_fallback = types.SimpleNamespace(
+        book_id=book_id,
+        entity_manager=db,
+        translator=types.SimpleNamespace(),
+        logger=logging.getLogger("test-inline-fn"),
+        _pending_footnote_candidates=[CANDIDATE],
+    )
+    UserInterface._store_footnote_candidates(
+        stub_fallback, 11, "Chapter 11", ["陈元看着刍狗，心中一动。"], chapter_id=chapter_id
+    )
+    assert db.get_footnote_scans(book_id)[11]["model"] == "codex:gpt-6.2-sol"
