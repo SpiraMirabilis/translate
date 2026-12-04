@@ -612,3 +612,22 @@ def test_api_json_is_noindex_but_feeds_and_pages_are_not(pub_client, public_book
     assert pub_client.get(f"/api/public/books/{public_book}").headers["x-robots-tag"] == "noindex"
     assert "x-robots-tag" not in pub_client.get("/api/public/feed.rss").headers
     assert "x-robots-tag" not in pub_client.get("/").headers
+
+
+def test_etag_survives_apache_gzip_suffix_and_view_counts(pub_client, public_book, db):
+    if not os.path.isdir(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                      "web", "frontend", "dist")):
+        pytest.skip("frontend dist not built")
+    path = f"/library/read/{public_book}/1"
+    etag = pub_client.get(path).headers["etag"]
+    # mod_deflate hands clients "…-gzip"; they echo it back as sent.
+    suffixed = etag[:-1] + '-gzip"'
+    assert pub_client.get(path, headers={"If-None-Match": suffixed}).status_code == 304
+    # A reader view bumps the book's counter, which the page inlines.
+    db.increment_book_view_count(public_book)
+    assert pub_client.get(path).headers["etag"] == etag
+
+    api = f"/api/public/books/{public_book}/chapters/1"
+    tag = pub_client.get(api).headers["etag"]
+    assert pub_client.get(api, headers={"If-None-Match": tag[:-1] + '-gzip"'}).status_code == 304
+    assert pub_client.get(api, headers={"If-None-Match": '"nope-gzip"'}).status_code == 200

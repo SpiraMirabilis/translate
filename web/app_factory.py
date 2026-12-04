@@ -857,6 +857,8 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
 
         static_root = os.path.realpath(static_dir)
 
+        _volatile_re = re.compile(rb'"(?:view_count|recent_views)":\d+')
+
         def _conditional(response, request: Request):
             """ETag + 304 for the generated pages. Crawlers revalidate with
             If-None-Match; without a validator every recrawl of an unchanged
@@ -866,9 +868,10 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             if not isinstance(response, HTMLResponse) or response.status_code != 200:
                 return response
             import hashlib
-            etag = 'W/"%s"' % hashlib.md5(response.body).hexdigest()
-            seen = [t.strip() for t in request.headers.get("if-none-match", "").split(",")]
-            if etag in seen or etag[2:] in seen or "*" in seen:
+            # Counters inlined for the SPA move with every reader view; a
+            # validator that tracked them would never match on a recrawl.
+            etag = 'W/"%s"' % hashlib.md5(_volatile_re.sub(b"", response.body)).hexdigest()
+            if public.etag_matches(request.headers.get("if-none-match", ""), etag):
                 from starlette.responses import Response
                 return Response(status_code=304, headers={"ETag": etag})
             response.headers["ETag"] = etag

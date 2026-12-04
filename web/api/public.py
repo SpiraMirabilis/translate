@@ -48,6 +48,31 @@ def _cache(response: Response, max_age: int):
         response.headers["Cache-Control"] = f"public, max-age={max_age}"
 
 
+_ETAG_ENCODING_SUFFIX_RE = re.compile(r"[-;](?:gzip|br|zstd|deflate)$")
+
+
+def _etag_core(tag: str) -> str:
+    tag = tag.strip()
+    if tag.startswith("W/"):
+        tag = tag[2:]
+    return _ETAG_ENCODING_SUFFIX_RE.sub("", tag.strip('"'))
+
+
+def etag_matches(if_none_match: str, etag: str) -> bool:
+    """Weak comparison of an If-None-Match header against our ETag.
+
+    Apache's mod_deflate rewrites the ETag of a response it compresses
+    ("abc" -> "abc-gzip") and hands the request's If-None-Match to us as the
+    client sent it, so a client that got a compressed copy — every browser
+    and crawler — echoed a tag that an exact comparison never matched: no
+    304 was ever served to them. The encoding suffix is ignored here."""
+    if not if_none_match:
+        return False
+    core = _etag_core(etag)
+    return any(t.strip() == "*" or _etag_core(t) == core
+               for t in if_none_match.split(",") if t.strip())
+
+
 def _chapter_cache(request: Request, response: Response, payload: dict,
                    max_age: int = _CACHE_CONTENT):
     """Cache chapter content with revalidation instead of purge-on-save.
@@ -70,10 +95,7 @@ def _chapter_cache(request: Request, response: Response, payload: dict,
     etag = '"%s"' % hashlib.md5(body.encode("utf-8")).hexdigest()
     cc = f"public, max-age={max_age}, must-revalidate"
 
-    inm = request.headers.get("if-none-match", "")
-    seen = {t.strip()[2:] if t.strip().startswith("W/") else t.strip()
-            for t in inm.split(",") if t.strip()}
-    if etag in seen:
+    if etag_matches(request.headers.get("if-none-match", ""), etag):
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": cc})
 
     response.headers["ETag"] = etag
@@ -195,7 +217,7 @@ def nu_tags(request: Request):
     etag = '"%s"' % hashlib.md5(text.encode("utf-8")).hexdigest()
     headers = {"ETag": etag,
                "Content-Disposition": 'inline; filename="nu_tags.json"'}
-    if etag in request.headers.get("if-none-match", ""):
+    if etag_matches(request.headers.get("if-none-match", ""), etag):
         resp = Response(status_code=304, headers=headers)
     else:
         resp = Response(text, media_type="application/json", headers=headers)
