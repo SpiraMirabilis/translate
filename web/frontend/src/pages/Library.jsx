@@ -19,6 +19,7 @@ import BookCardSkeleton from '../components/library/BookCardSkeleton'
 import BookShelf from '../components/library/BookShelf'
 import ContinueReadingCard from '../components/library/ContinueReadingCard'
 import LibraryToolbar from '../components/library/LibraryToolbar'
+import SiteTransferBanner from '../components/library/SiteTransferBanner'
 
 const SORT_OPTIONS = [
   { id: 'trending',    label: 'Trending' },
@@ -57,7 +58,7 @@ export default function Library() {
   const reportModal = useUrlModal('report')
   const reportsEnabled = useErrorReportsEnabled()
   const { prefs, setPrefs, theme } = useReaderPrefs()
-  const { site_name, public_site_name } = useSite()
+  const { site_name, public_site_name, previous_site_url } = useSite()
   const t = LIBRARY_THEME[prefs.theme] || LIBRARY_THEME.dark
   const [searchParams, setSearchParams] = useSearchParams()
   const [progress, setProgress] = useLocalStorage('reader-progress', {})
@@ -224,6 +225,7 @@ export default function Library() {
       </div>
 
       <main id="library-main" className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+        {!filtering && <SiteTransferBanner previousSiteUrl={previous_site_url} t={t} />}
         {loading ? (
           <div className={GRID}>
             {Array.from({ length: 15 }, (_, i) => <BookCardSkeleton key={i} t={t} />)}

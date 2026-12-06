@@ -2,6 +2,11 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 import './index.css'
+import { consumeTransferFragment } from './lib/siteTransfer'
+
+// Before the first render: a reader arriving from the old domain's /transfer
+// page brings their localStorage along in the URL fragment (lib/siteTransfer.js).
+consumeTransferFragment()
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

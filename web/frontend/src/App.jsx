@@ -65,6 +65,9 @@ const DEFAULT_SITE_INFO = {
   public_site_name: 'Boonnovels',
   nu_forum_username: '',
   azw3_available: false,
+  previous_site_url: '',
+  contact_email: '',
+  abuse_email: '',
 }
 const SiteContext = createContext(DEFAULT_SITE_INFO)
 export const useSite = () => useContext(SiteContext)
@@ -241,7 +244,9 @@ function UnknownRoute() {
   const { authState } = useContext(AuthContext)
   if (!authState) return <PageSpinner />
   const needsLogin = authState.auth_required && !authState.authenticated
-  if (needsLogin && authState.public_library) {
+  // The public host answers unknown paths with a real 404 server-side, so a
+  // client-side navigation must not quietly bounce them to the Library.
+  if (needsLogin && authState.public_library && !authState.public_only) {
     return <Navigate to={libraryHome()} replace />
   }
   return <NotFound publicLibrary={authState.public_library} />
@@ -257,7 +262,8 @@ function UnknownRoute() {
 const router = createBrowserRouter(createRoutesFromElements(
   <Route errorElement={<RouteErrorFallback />}>
     {/* Public routes — gated server-side via auth middleware when public library is off */}
-    <Route path="/library" element={<Library />} />
+    {/* The public host retired /library (its Library is "/"); only the admin host keeps it. */}
+    {!isPublicOnly() && <Route path="/library" element={<Library />} />}
     <Route path="/library/about" element={<About />} />
     <Route path="/library/book/:bookId" element={<BookDetail />} />
     <Route path="/library/read/:bookId/:chapterNum" element={<Reader isPublic />} />

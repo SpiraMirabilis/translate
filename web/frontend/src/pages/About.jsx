@@ -17,7 +17,7 @@ const THEME_TOGGLE = [
 export default function About() {
   const navigate = useNavigate()
   const { prefs, setPrefs, theme } = useReaderPrefs()
-  const { site_name, public_site_name, nu_forum_username } = useSite()
+  const { site_name, public_site_name, nu_forum_username, contact_email, abuse_email } = useSite()
   const t = getPublicTheme(prefs.theme)
 
   useEffect(() => {
@@ -115,24 +115,29 @@ export default function About() {
           We read every suggestion, though we can only take on a few.
         </p>
 
-        <h2 className={h2}>Contact</h2>
+        {(contact_email || abuse_email || nu_forum_username) && <h2 className={h2}>Contact</h2>}
         <dl className={`${p} space-y-2`}>
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <dt>General questions and feedback:</dt>
-            <dd>
-              <a href="mailto:editor@boondollars.com" className="inline-flex items-center gap-1.5 text-indigo-500 hover:underline">
-                <Mail size={14} /> editor@boondollars.com
-              </a>
-            </dd>
-          </div>
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <dt>Copyright (DMCA) notices and abuse reports:</dt>
-            <dd>
-              <a href="mailto:abuse@boondollars.com" className="inline-flex items-center gap-1.5 text-indigo-500 hover:underline">
-                <Mail size={14} /> abuse@boondollars.com
-              </a>
-            </dd>
-          </div>
+          {/* Addresses come from Settings → Email Notifications; blank hides a line. */}
+          {contact_email && (
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <dt>General questions and feedback:</dt>
+              <dd>
+                <a href={`mailto:${contact_email}`} className="inline-flex items-center gap-1.5 text-indigo-500 hover:underline">
+                  <Mail size={14} /> {contact_email}
+                </a>
+              </dd>
+            </div>
+          )}
+          {abuse_email && (
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <dt>Copyright (DMCA) notices and abuse reports:</dt>
+              <dd>
+                <a href={`mailto:${abuse_email}`} className="inline-flex items-center gap-1.5 text-indigo-500 hover:underline">
+                  <Mail size={14} /> {abuse_email}
+                </a>
+              </dd>
+            </div>
+          )}
           {/* NovelUpdates verifies a translation group by this line on its site
               (Settings → NovelUpdates; blank hides it). */}
           {nu_forum_username && (

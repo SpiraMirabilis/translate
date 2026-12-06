@@ -221,13 +221,12 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     # duplicate of the Library. 301 them to the clean URL, keeping any of the
     # Library's own parameters.
     #
-    # The public reader's Library lives at "/" — its one canonical URL — and
-    # /library 301s there with its query intact, so old links and shared
-    # filter URLs (/library?tag=…) land on the same view. Two URLs serving
-    # one page, both naming /library as canonical while Google preferred the
-    # root, failed Search Console validation (2026-11). /library was only
-    # ever a prefix for the old single-process vhost whitelist. Book and
-    # chapter pages keep their /library/… URLs. The admin host keeps
+    # The public reader's Library lives at "/" — its one canonical URL.
+    # /library on the public host is a 404 (retired 2026-12-06 with the move
+    # to www.boonnovels.org): it 301'd to "/" from 2026-11, after two URLs
+    # serving one page failed Search Console validation, and the old host's
+    # Apache vhost now carries the legacy /library?… links to the new root.
+    # Book and chapter pages keep their /library/… URLs. The admin host keeps
     # /library: its "/" is the dashboard.
     _WP_LISTING_PARAMS = frozenset(("post_type", "orderby", "order", "ago"))
     _library_home = "/" if public_only else "/library"
@@ -241,11 +240,9 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 feed = request.query_params.get("feed", "").lower()
                 if feed in ("rss", "rss2", "atom", "rdf"):
                     return RedirectResponse("/api/public/feed.rss", status_code=302)
-                if path in ("/", "/library", "/library/"):
+                if path == "/" or (not public_only and path in ("/library", "/library/")):
                     params = request.query_params
-                    legacy = bool(_WP_LISTING_PARAMS.intersection(params.keys()))
-                    moved = public_only and path != "/"
-                    if legacy or moved:
+                    if _WP_LISTING_PARAMS.intersection(params.keys()):
                         from urllib.parse import urlencode
                         kept = [(k, v) for k, v in params.multi_items()
                                 if k not in _WP_LISTING_PARAMS]
@@ -256,7 +253,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     app.add_middleware(FeedRedirectMiddleware)
 
     # Static asset & page cache headers — added AFTER FeedRedirectMiddleware
-    # so it wraps around it and stamps Cache-Control on /library and /feed 301s.
+    # so it wraps around it and stamps Cache-Control on its /feed and listing 301s.
     class CacheHeaderMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):
             response = await call_next(request)
@@ -543,6 +540,26 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         from web.auth import is_public_library, auth_required
         return not auth_required() or is_public_library()
 
+    if public_only:
+        @app.get("/transfer", include_in_schema=False)
+        def site_transfer_page(request: Request, n: str = ""):
+            """Old-domain half of the reader-state handoff (web/services/
+            site_transfer.py). Served only when the request's Host is the
+            previous_site_url host; the old vhost proxies just this path."""
+            import settings_store
+            from web.services import site_transfer
+            target = site_transfer.transfer_target(
+                request.headers.get("host", ""),
+                settings_store.get("previous_site_url", "") or "",
+                sitemap_builder.resolve_base_url(config) or "",
+            )
+            if not target:
+                return HTMLResponse("<!DOCTYPE html><title>Not found</title><p>Not found.</p>",
+                                    status_code=404, headers={"Cache-Control": "no-store"})
+            site = settings_store.get("public_site_name", "Boonnovels") or "Boonnovels"
+            return HTMLResponse(site_transfer.transfer_page(target, n, site), headers={
+                "Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
+
     @app.get("/simple", response_class=HTMLResponse)
     def simple_book_list():
         # Honour the same public-library gate as /api/public/* — otherwise
@@ -807,6 +824,8 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 _site_name(),
                 site_info.get("nu_forum_username", ""),
                 base_url=base,
+                contact_email=site_info.get("contact_email", ""),
+                abuse_email=site_info.get("abuse_email", ""),
             )
             html = _with_head_tags(
                 _index_html_text,
@@ -902,10 +921,10 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             if m:
                 chapter = int(m.group("chapter")) if m.group("chapter") else None
                 return _index_for_book(m.group("kind"), int(m.group("book")), chapter, request)
-            if _library_path_re.match(full_path) or (public_only and not full_path):
+            if (public_only and not full_path) or (not public_only and _library_path_re.match(full_path)):
                 # The public root IS the library, served in place, and is its
-                # canonical URL; on the public host /library never gets here
-                # (FeedRedirectMiddleware 301s it to "/").
+                # canonical URL; on the public host /library falls through to
+                # the 404 below.
                 return _index_for_library()
             # On the public host every valid route is matched explicitly above;
             # anything else — including unknown /library/* or /read/* paths —

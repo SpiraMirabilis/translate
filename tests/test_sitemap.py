@@ -445,13 +445,12 @@ class TestCanonicalTags:
         assert '<a href="/">' in resp.text
         assert "<title>About Us — " in resp.text
 
-    def test_library_route_redirects_to_the_root(self, public_client):
-        resp = public_client.get("/library", follow_redirects=False)
-        assert resp.status_code == 301 and resp.headers["location"] == "/"
+    def test_library_route_is_retired(self, public_client):
+        assert public_client.get("/library", follow_redirects=False).status_code == 404
 
     def test_root_is_the_library_canonical(self, public_client):
-        # The root IS the Library: it names itself, and /library 301s here,
-        # so the two never compete as two URLs for one page.
+        # The root IS the Library and names itself; /library is a 404, so the
+        # two never compete as two URLs for one page.
         assert self._canonical(public_client.get("/").text) == f"{BASE}/"
 
     def test_rss_autodiscovery_still_spliced(self, public_client, seeded_book):

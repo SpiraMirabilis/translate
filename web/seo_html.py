@@ -363,21 +363,24 @@ def library_page(books: list, site_name: str, *, base_url: str | None = None) ->
             "url": _abs_url("/", base_url), "site_name": site_name}
 
 
-def about_page(site_name: str, nu_forum_username: str = "", *, base_url: str | None = None) -> dict:
-    """{title, description, html} for /library/about."""
+def about_page(site_name: str, nu_forum_username: str = "", *, base_url: str | None = None,
+               contact_email: str = "", abuse_email: str = "") -> dict:
+    """{title, description, html} for /library/about. The contact addresses
+    come from settings (contact_email / abuse_email); blank ones are left out."""
     title = f"About Us — {site_name}"
     description = _truncate(
         f"About {site_name}: translated web novels produced with language models, "
         f"a custom glossary pipeline, and human editing.")
     nuf_html = f"<p>NUF username: {_text(nu_forum_username)}</p>" if nu_forum_username else ""
+    mails = [f'<a href="mailto:{_text(a)}">{_text(a)}</a>' for a in (contact_email, abuse_email) if a]
+    contact_html = f"<p>Contact: {' · '.join(mails)}</p>" if mails else ""
     html = (
         f'{_OPEN}<article>'
         f'<nav><a href="/">← {_text(site_name)} Library</a></nav>'
         f"<h1>About {_text(site_name)}</h1>"
         f"<p>{_text(site_name)} is run by a small team of readers translating web novels "
         f"into English using language models, a custom glossary pipeline, and human editing.</p>"
-        f'<p>Contact: <a href="mailto:editor@boondollars.com">editor@boondollars.com</a> · '
-        f'<a href="mailto:abuse@boondollars.com">abuse@boondollars.com</a></p>'
+        f"{contact_html}"
         f"{nuf_html}"
         f"</article></div>"
     )

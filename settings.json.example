@@ -48,6 +48,23 @@
   "public_site_name": "Boonnovels",
   // env: SITE_BASE_URL
   "site_base_url": "",
+
+  // The reader's previous origin after a domain move (e.g.
+  // https://reader.boondollars.com). While set, the Library offers readers
+  // with no saved progress a link to bring theirs over from that domain,
+  // whose /transfer page hands it off (web/services/site_transfer.py).
+  // Blank = off.
+  // env: PREVIOUS_SITE_URL
+  "previous_site_url": "",
+
+  // Contact addresses on the public About page (and its server-rendered copy):
+  // general questions/feedback, and copyright (DMCA)/abuse notices. Blank =
+  // that line isn't shown. Per deployment, never in code.
+  // The geoblock message can name them as %contact_email% / %abuse_email%.
+  // env: CONTACT_EMAIL
+  "contact_email": "",
+  // env: ABUSE_EMAIL
+  "abuse_email": "",
   // env: EMAIL_FROM
   "email_from": "",
   // env: EMAIL_BACKEND

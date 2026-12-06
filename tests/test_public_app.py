@@ -151,17 +151,15 @@ class TestSpaCatchAll:
         assert resp.status_code == 200
         assert "<html" in resp.text.lower()
 
-    def test_library_path_moved_to_the_root(self, pub_client):
-        # "/" is the Library's one URL on the public host; /library links
-        # (and shared filter URLs) must keep landing on the same view.
-        cases = {"/library": "/", "/library/": "/",
-                 "/library?tag=xianxia&q=sword": "/?tag=xianxia&q=sword",
-                 "/library?modal=recommend": "/?modal=recommend"}
-        for src, dest in cases.items():
+    def test_library_path_is_retired(self, pub_client):
+        # "/" is the Library's one URL on the public host. /library 301'd
+        # there until the move to www.boonnovels.org (2026-12-06); now it is a
+        # 404, and the old host's Apache vhost carries legacy /library links.
+        for src in ("/library", "/library/", "/library?tag=xianxia&q=sword",
+                    "/library?post_type=fcn_chapter&orderby=date"):
             resp = pub_client.get(src, follow_redirects=False)
-            assert resp.status_code == 301, src
-            assert resp.headers["location"] == dest, src
-            assert "max-age=3600" in resp.headers.get("cache-control", ""), src
+            assert resp.status_code == 404, src
+            assert resp.headers.get("cache-control") == "no-store", src
         # Book, chapter and about pages stay under /library/.
         for path in ("/library/about", "/library/book/1"):
             assert pub_client.get(path, follow_redirects=False).status_code != 301, path
@@ -180,7 +178,7 @@ class TestSpaCatchAll:
             head = pub_client.request("HEAD", path)
             assert head.status_code == got.status_code, path
             assert head.content == b"", path
-            for h in ("content-type", "location"):  # /library is a 301
+            for h in ("content-type", "location"):
                 assert head.headers.get(h) == got.headers.get(h), (path, h)
 
     def test_admin_spa_routes_404(self, pub_client):
@@ -334,6 +332,20 @@ def test_site_info_carries_nu_forum_username(pub_client):
     assert pub_client.get("/api/public/site_info").json()["nu_forum_username"] == "SomeTranslator"
 
 
+def test_about_contact_addresses_are_settings(pub_client, monkeypatch):
+    import settings_store
+    monkeypatch.setenv("CONTACT_EMAIL", "")
+    monkeypatch.setenv("ABUSE_EMAIL", "")
+    info = pub_client.get("/api/public/site_info").json()
+    assert info["contact_email"] == "" and info["abuse_email"] == ""
+    assert "mailto:" not in pub_client.get("/library/about").text
+    settings_store.update({"contact_email": "editor@example.org", "abuse_email": "abuse@example.org"})
+    info = pub_client.get("/api/public/site_info").json()
+    assert info["contact_email"] == "editor@example.org" and info["abuse_email"] == "abuse@example.org"
+    html = pub_client.get("/library/about").text
+    assert 'href="mailto:editor@example.org"' in html and 'href="mailto:abuse@example.org"' in html
+
+
 def test_nu_tags_json(pub_client, tmp_path, monkeypatch):
     import json
     import nu_sync
@@ -470,13 +482,13 @@ def test_wordpress_feed_paths_redirect_to_the_feed(pub_client):
 
 
 def test_fictioneer_listing_urls_redirect_to_the_clean_library(pub_client):
-    # Google still recrawls /library?post_type=fcn_story&orderby=…&ago=… from
-    # the WordPress era; each must 301 to the Library ("/"), keeping our own params.
+    # Google still recrawls ?post_type=fcn_story&orderby=…&ago=… listing URLs
+    # from the WordPress era; each must 301 to the Library ("/"), keeping our
+    # own params. (/library carries them too, but is a 404 on the public host.)
     cases = {
-        "/library?post_type=fcn_chapter&order=desc&orderby=date&ago=1%20week%20ago": "/",
-        "/library?order=asc&orderby=modified&post_type=any": "/",
+        "/?post_type=fcn_chapter&order=desc&orderby=date&ago=1%20week%20ago": "/",
         "/?post_type=fcn_story&order=asc&orderby=title": "/",
-        "/library?orderby=date&tag=xianxia&q=sword": "/?tag=xianxia&q=sword",
+        "/?orderby=date&tag=xianxia&q=sword": "/?tag=xianxia&q=sword",
     }
     for src, dest in cases.items():
         resp = pub_client.get(src, follow_redirects=False)
@@ -631,3 +643,29 @@ def test_etag_survives_apache_gzip_suffix_and_view_counts(pub_client, public_boo
     tag = pub_client.get(api).headers["etag"]
     assert pub_client.get(api, headers={"If-None-Match": tag[:-1] + '-gzip"'}).status_code == 304
     assert pub_client.get(api, headers={"If-None-Match": '"nope-gzip"'}).status_code == 200
+
+
+def test_geoblock_message_placeholders(pub_client, monkeypatch):
+    import settings_store
+    from web.services import geoblock
+
+    for env in ("CONTACT_EMAIL", "ABUSE_EMAIL", "SITE_BASE_URL"):
+        monkeypatch.setenv(env, "")
+    settings_store.update({"geoblock_countries": "KP", "contact_email": "editor@example.org",
+                           "abuse_email": "abuse@example.org",
+                           "site_base_url": "https://www.example.org/",
+                           "geoblock_message": "![Closed](%site_url%/401.png)\n"
+                                               "Write to %contact_email% or %abuse_email%; 100% of %nope%."})
+    try:
+        body = pub_client.get("/", headers={"CF-IPCountry": "KP"}).text
+        assert '<img alt="Closed" src="https://www.example.org/401.png">' in body
+        assert 'href="mailto:editor@example.org"' in body and 'href="mailto:abuse@example.org"' in body
+        assert "100% of %nope%." in body
+        api = pub_client.get("/api/public/books", headers={"CF-IPCountry": "KP"}).json()
+        assert api["detail"].startswith("![Closed](https://www.example.org/401.png)")
+        assert geoblock.is_exempt("/401.png")
+        # Placeholders that resolve to nothing fall back to the default text.
+        settings_store.update({"geoblock_message": "%abuse_email%", "abuse_email": ""})
+        assert geoblock.message() == geoblock.DEFAULT_MESSAGE
+    finally:
+        settings_store.update({"geoblock_countries": "", "geoblock_message": ""})

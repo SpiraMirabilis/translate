@@ -197,6 +197,9 @@ def get_settings():
         "email_from": getattr(_config, "email_from", ""),
         "email_backend": getattr(_config, "email_backend", "ses"),
         "site_base_url": getattr(_config, "site_base_url", ""),
+        "previous_site_url": settings_store.get("previous_site_url", ""),
+        "contact_email": settings_store.get("contact_email", ""),
+        "abuse_email": settings_store.get("abuse_email", ""),
         "trad_to_simp": getattr(_config, "trad_to_simp", False),
         "entity_note_updates": getattr(_config, "entity_note_updates", True),
         "footnote_inline_scan": getattr(_config, "footnote_inline_scan", True),
@@ -282,6 +285,9 @@ class SettingsUpdate(BaseModel):
     email_from: Optional[str] = None
     email_backend: Optional[str] = None
     site_base_url: Optional[str] = None
+    previous_site_url: Optional[str] = None
+    contact_email: Optional[str] = None
+    abuse_email: Optional[str] = None
     trad_to_simp: Optional[bool] = None
     entity_note_updates: Optional[bool] = None
     footnote_inline_scan: Optional[bool] = None
@@ -367,6 +373,17 @@ def update_settings(req: SettingsUpdate):
         updates["geoblock_message"] = updates["geoblock_message"].strip()
     if "nu_forum_username" in updates:
         updates["nu_forum_username"] = updates["nu_forum_username"].strip()
+    if "previous_site_url" in updates:
+        from web.services import site_transfer
+        try:
+            updates["previous_site_url"] = site_transfer.normalize_origin(updates["previous_site_url"])
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"previous_site_url {e}")
+    for key in ("contact_email", "abuse_email"):
+        if key in updates:
+            updates[key] = updates[key].strip()
+            if updates[key] and not re.match(r'^[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+$', updates[key]):
+                raise HTTPException(status_code=400, detail=f"{key} must be an email address")
     if "nu_batch_size" in updates and not 1 <= updates["nu_batch_size"] <= 50:
         raise HTTPException(status_code=400, detail="nu_batch_size must be 1-50 (the scraper's limit)")
     if "nu_alert_email" in updates:

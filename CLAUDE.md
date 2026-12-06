@@ -30,7 +30,7 @@ This is a Chinese web novel translation tool that uses AI models (OpenAI/DeepSee
 ### Web processes (split 2026-07-10)
 The web GUI runs as **two separate uvicorn processes** built from one factory (`web/app_factory.py`, `create_app(public_only=...)`):
 - **Admin app** — `web/app.py` → `t9.service` on **127.0.0.1:8000**, behind t9.boondollars.com. Full surface: auth, admin API, WebSocket, translation machinery, plus the public routers (the admin UI's Library/Reader pages use `/api/public/*` too).
-- **Public reader app** — `web/public_app.py` → `t9-public.service` on **127.0.0.1:8001**, behind reader.boondollars.com. ONLY `/api/public/*`, `/api/health`, `/simple`, an `/api/auth/status` stub, and the Library/Reader SPA routes (other paths 404). No admin routes/auth/docs exist in the process, so the reader vhost proxies wholesale (`ProxyPass / → :8001`) with **no path whitelist**, and heavy admin/translation work cannot slow public serving.
+- **Public reader app** — `web/public_app.py` → `t9-public.service` on **127.0.0.1:8001**, behind **www.boonnovels.org** (reader.boondollars.com until 2026-12-06 — see "Reader domain move"). ONLY `/api/public/*`, `/api/health`, `/simple`, an `/api/auth/status` stub, and the Library/Reader SPA routes (other paths 404). No admin routes/auth/docs exist in the process, so the reader vhost proxies wholesale (`ProxyPass / → :8001`) with **no path whitelist**, and heavy admin/translation work cannot slow public serving.
 
 Cross-process notes:
 - Both share MySQL (per-process pools) and `web/frontend/dist`. EPUB/AZW3 builds are already cross-process safe (`ebook_build.py` flock + `.ver` stamps).
@@ -238,15 +238,17 @@ filtering and shelving are client-side in `web/frontend/src/lib/libraryFilter.js
 unit-tested) and the parts live in `components/library/` (`BookCard`, `BookShelf`,
 `ContinueReadingCard`, `LibraryToolbar`, `theme.js` with the per-theme tokens).
 - ⚠️ **On the public host the Library's URL is `/`** (2026-11-29). `/library` (and
-  `/library/`) 301s to `/` with its query kept (`/library?tag=x` → `/?tag=x`); the
-  canonical tag and the sitemap name `/`. Before this, `/` and `/library` served one
+  `/library/`) is a **404** there since the domain move (2026-12-06); from 2026-11-29
+  until then it 301'd to `/`, and the old domain's vhost still sends
+  `reader.boondollars.com/library?tag=x` to `https://www.boonnovels.org/?tag=x`. The
+  canonical tag and the sitemap name `/`. Before 2026-11-29, `/` and `/library` served one
   page that both named `/library` canonical while Google preferred the root, and
   Search Console validation failed. Book/chapter/about pages stay under `/library/…`.
   The admin host keeps `/library` (its `/` is the dashboard). Frontend links go
   through `lib/libraryHome.js` (`libraryHome('?tag=…')`, flag set from
   `/api/auth/status.public_only`) — never hard-code `/library` for the landing page.
   Fictioneer listing params (`post_type`, `order`, `orderby`, `ago` — leftovers
-  Google still recrawls from the WordPress era) 301 to the clean Library URL too
+  Google still recrawls from the WordPress era) on `/` 301 to the clean Library URL
   (`FeedRedirectMiddleware`). HEAD is answered like GET on every non-`/api/` path
   (`HeadAsGetMiddleware`); `/api/` keeps 405 so a probe can't log a view or build an ebook.
 - **Default view is shelves**: Continue reading (from the `reader-progress` localStorage
@@ -307,6 +309,29 @@ unit-tested) and the parts live in `components/library/` (`BookCard`, `BookShelf
   `nu_forum_username` setting, served by `/api/public/site_info` read live, hidden when
   blank — NovelUpdates verifies a group by that line, so it is per deployment, never code). With no book open, `ReportErrorModal` takes `books`
   and shows a type-to-filter novel picker, then fetches that book's chapters.
+
+### Reader domain move (reader.boondollars.com → www.boonnovels.org, 2026-12-06)
+The public reader is served at **https://www.boonnovels.org** (`boonnovels.conf`,
+template `deploy/apache2-reader.conf`; `boonnovels.org` and plain HTTP 301 to it).
+`SITE_BASE_URL` (.env **and** settings.json `site_base_url`) names it, so canonicals,
+JSON-LD, the sitemap, RSS links, emails and NovelUpdates release links all follow.
+- **The old host is a path-preserving 301** (`reader.conf`, template
+  `deploy/apache2-reader-moved.conf`): every chapter/book/feed/unsubscribe deep link
+  lands on the same path and query on the new host. Keep that vhost and its cert for
+  years. `www.boondollars.com`, `boondollars.com` and `novels.boondollars.com` 301
+  straight to the new host (no chains). Exceptions on the old host: `/library` → `/`,
+  and `/transfer`, proxied to the public app.
+- **Reader state doesn't move with the domain** — progress, reader prefs, Library sort
+  and the commenter identity live in per-origin localStorage. `previous_site_url`
+  (settings.json, Settings → Email Notifications) turns on the opt-in handoff: the Library shows
+  a reader with no progress `SiteTransferBanner` → `<previous>/transfer?n=<nonce>`
+  (`web/services/site_transfer.py`, served only when Host = the previous host) reads the
+  allowlisted keys and `location.replace`s to `SITE_BASE_URL/#t9-transfer=<nonce>.<b64>`;
+  `lib/siteTransfer.js` merges it in `main.jsx` before render, never overwriting
+  existing values. ⚠️ The nonce (minted by the banner, kept in the new origin's
+  localStorage) is what stops a crafted `#t9-transfer=` link planting a commenter
+  identity. `TRANSFER_KEYS` is mirrored in both files (a test checks). Tests:
+  `tests/test_site_transfer.py`, `src/lib/siteTransfer.test.js`.
 
 ### Chapter publishing (drafts / scheduling)
 Per-chapter visibility via `chapters.published_at` (migration 11): **NULL = draft, future = scheduled, past = live**. Visibility is evaluated at query time (`published_at <= now`), so scheduled chapters appear automatically — no cron. All pre-existing chapters were backfilled to their translation_date (everything stayed live).
@@ -1082,7 +1107,7 @@ Comment-system env vars (chapter comments feature):
 Reply-notification emails have two pluggable backends (`web/services/email_sender.py`), selected by `EMAIL_BACKEND` (`ses` default | `postfix`). SES is the API path via boto3 `send_raw_email`; Postfix is the local-MTA fallback on `localhost:25` (kept for instant, code-free rollback). SES falls back to Postfix automatically when its credentials are absent.
 - `EMAIL_BACKEND` (settings.json / `EMAIL_BACKEND` env): `ses` or `postfix`. Editable in Settings UI.
 - `EMAIL_FROM`: Sender address for reply notifications (e.g. `editor@boondollars.com`). For SES it must be a verified SES identity (domain or address); for Postfix a domain it's authorized to send from. If unset, notifications are sent from `noreply@localhost` and won't deliver — explicitly set this before turning the feature live.
-- `SITE_BASE_URL`: Public base URL of the reader site (e.g. `https://reader.boondollars.com`), used to build absolute links to chapters and the unsubscribe endpoint in outgoing emails. Must be set or email links will be relative and break in many mail clients.
+- `SITE_BASE_URL`: Public base URL of the reader site (e.g. `https://www.boonnovels.org`), used to build absolute links to chapters and the unsubscribe endpoint in outgoing emails. Must be set or email links will be relative and break in many mail clients.
 - **Outbound email log + bounce suppression** (migration 25, 2026-10-21): every app email goes through `email_sender.send_logged`, which stamps a fresh Message-ID and writes an `email_log` row (`kind` rec_confirm | rec_accepted | rec_dismissed | rec_message | comment_reply; `status` sent | failed | suppressed | bounced). Unsubscribe tokens are stateless, so before this the only record of a send was Postfix's rotating `mail.log`. Postfix returns bounces to `EMAIL_FROM` = `/var/mail/editor`, where `deploy/t9_mail_monitor.py` parses each DSN and POSTs it to `/api/mail/ingest-bounce`. That endpoint marks the row bounced and, on a 5.x.x status, adds the address to `email_suppressions` (reason `bounce`). ⚠️ **A bounce acts only if it quotes a Message-ID we logged for that exact recipient**: anyone can mail a fake DSN to editor@, but nobody can guess a minted Message-ID. A 4.x.x give-up is recorded but not suppressed. The Recommendations page lists each request's emails and shows a "bounced" badge. Postfix-only: SES rewrites Message-IDs and reports bounces via SNS. Covered by `tests/test_email_log.py`.
 - `GTM_ID`: Google Tag Manager container ID (`GTM-XXXXXXX`) for the public reader. `web/analytics.py` reads it per request and splices the snippet into public-process pages only; unset or not GTM-shaped → no snippet. Not in settings SCHEMA (a deploy constant, like `SITE_BASE_URL`'s infra siblings).
 - **Amazon SES secrets/infra (`.env` only, not in settings SCHEMA — same convention as the Spaces `BUCKET_*` vars):** `SES_REGION` (default `us-east-2`), `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` (IAM user with `ses:SendRawEmail`). The sending identity must be verified in that region and the account out of the SES sandbox to reach arbitrary recipients.

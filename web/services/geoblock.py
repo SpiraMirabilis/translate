@@ -13,7 +13,9 @@ saving them reaches the public process without a restart):
 - geoblock_message: what a blocked visitor reads. Blank = DEFAULT_MESSAGE.
   Each line is one block of Markdown: a paragraph (links, *em*, **strong**,
   ![images](…)) or a #–### heading; bare email addresses and URLs link
-  themselves. See render_message().
+  themselves. See render_message(). Placeholders %contact_email%,
+  %abuse_email%, %site_name% and %site_url% are filled from settings
+  (PLACEHOLDERS), so the message never carries its own copy of an address.
 
 Apache's mod_cache_disk answers /api/public from disk without asking the
 backend, so while any country is blocked those responses carry
@@ -72,9 +74,34 @@ def is_exempt(path: str) -> bool:
     return path in message_image_paths(message())
 
 
+# %name% → settings value, filled in before anything renders or is sent, so
+# the page, the JSON detail and the image-path exemption all see the same
+# text. Unknown %…% stays literal (a "100%" in prose is left alone); a blank
+# setting becomes "".
+PLACEHOLDERS = {
+    "contact_email": ("contact_email", ""),
+    "abuse_email": ("abuse_email", ""),
+    "site_name": ("public_site_name", "Boonnovels"),
+    "site_url": ("site_base_url", ""),
+}
+_PLACEHOLDER_RE = re.compile(r"%(" + "|".join(PLACEHOLDERS) + r")%")
+
+
+def fill_placeholders(text: str) -> str:
+    import settings_store
+
+    def value(m):
+        key, default = PLACEHOLDERS[m.group(1)]
+        v = (settings_store.get(key, default) or "").strip()
+        return v.rstrip("/") if key == "site_base_url" else v
+
+    return _PLACEHOLDER_RE.sub(value, text)
+
+
 def message() -> str:
     import settings_store
-    return (settings_store.get("geoblock_message", "") or "").strip() or DEFAULT_MESSAGE
+    raw = (settings_store.get("geoblock_message", "") or "").strip()
+    return fill_placeholders(raw).strip() or DEFAULT_MESSAGE
 
 
 def block_response(request):

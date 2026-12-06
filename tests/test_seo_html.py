@@ -68,6 +68,17 @@ def test_about_page_links_back_to_root():
     assert page["title"] == "About Us — Boonnovels"
     assert 'href="/"' in page["html"]
     assert "SomeUser" in page["html"]
+    # No contact settings → no contact line (nothing hard-coded).
+    assert "mailto:" not in page["html"]
+
+
+def test_about_page_contact_addresses_come_from_settings():
+    page = seo_html.about_page("Boonnovels", "", contact_email="editor@example.org",
+                               abuse_email="abuse@example.org")
+    assert '<a href="mailto:editor@example.org">editor@example.org</a>' in page["html"]
+    assert '<a href="mailto:abuse@example.org">abuse@example.org</a>' in page["html"]
+    only_abuse = seo_html.about_page("Boonnovels", abuse_email='x"<y@example.org')
+    assert "mailto:editor" not in only_abuse["html"] and '"<y' not in only_abuse["html"]
 
 
 def test_chapter_page_edges_have_no_dangling_nav_links():
@@ -234,10 +245,9 @@ class TestServedHtml:
         assert [c["chapter"] for c in inlined["chapters"]] == [1, 2]
 
     def test_library_route_links_the_book(self, pub_client, seo_book):
-        for path in ("/", "/library"):  # /library 301s to "/"
-            resp = pub_client.get(path, follow_redirects=True)
-            assert resp.status_code == 200
-            assert f'href="/library/book/{seo_book}"' in resp.text
+        resp = pub_client.get("/")
+        assert resp.status_code == 200
+        assert f'href="/library/book/{seo_book}"' in resp.text
 
     def test_missing_book_chapter_and_unknown_library_paths_are_real_404s(self, pub_client, seo_book):
         assert pub_client.get("/library/book/999999").status_code == 404

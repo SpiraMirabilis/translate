@@ -197,6 +197,11 @@ def public_site_info() -> dict:
         # Read live: a Settings change reaches the public process without a restart.
         "nu_forum_username": settings_store.get("nu_forum_username", "") or "",
         "error_reports_enabled": bool(settings_store.get("error_reports_enabled", True)),
+        # The reader's old domain, for the "bring your progress over" offer.
+        "previous_site_url": settings_store.get("previous_site_url", "") or "",
+        # About page contact lines (blank = hidden).
+        "contact_email": settings_store.get("contact_email", "") or "",
+        "abuse_email": settings_store.get("abuse_email", "") or "",
     }
 
 

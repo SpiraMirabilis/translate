@@ -192,7 +192,7 @@ export default function Settings() {
                 onChange={e => setSettings(s => ({ ...s, geoblock_message: e.target.value }))}
                 placeholder="This site isn't available in your region."
               />
-              <p className="text-xs text-slate-500 mt-1">Markdown, one paragraph or heading per line: <code># Heading</code>, <code>[text](mailto:you@example.com)</code>, <code>![alt](/image.png)</code>, <code>*italic*</code>, <code>**bold**</code>. Bare email addresses and URLs link themselves; images the message shows stay loadable for blocked visitors.</p>
+              <p className="text-xs text-slate-500 mt-1">Markdown, one paragraph or heading per line: <code># Heading</code>, <code>[text](mailto:you@example.com)</code>, <code>![alt](/image.png)</code>, <code>*italic*</code>, <code>**bold**</code>. Bare email addresses and URLs link themselves; images the message shows stay loadable for blocked visitors. Placeholders: <code>%contact_email%</code>, <code>%abuse_email%</code>, <code>%site_name%</code>, <code>%site_url%</code>.</p>
             </div>
             <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
               <input
@@ -370,6 +370,37 @@ export default function Settings() {
               />
               <p className="text-xs text-slate-500 mt-1">Public base URL of the reader site. Used to build absolute links to chapters and unsubscribe endpoints in outgoing emails.</p>
             </div>
+            <div>
+              <label className="label">Previous reader site (after a domain move)</label>
+              <input
+                className="input text-sm"
+                value={settings.previous_site_url || ''}
+                onChange={e => setSettings(s => ({ ...s, previous_site_url: e.target.value }))}
+                placeholder="https://reader.olddomain.com"
+              />
+              <p className="text-xs text-slate-500 mt-1">The reader&apos;s old origin. While set, the Library offers readers with no saved progress a link to bring their reading progress, reader settings and comment name over from that domain (its vhost must proxy <code>/transfer</code> to the public app). Leave blank when no move is in progress.</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="label">Public contact address</label>
+                <input
+                  className="input text-sm"
+                  value={settings.contact_email || ''}
+                  onChange={e => setSettings(s => ({ ...s, contact_email: e.target.value }))}
+                  placeholder="editor@yourdomain.com"
+                />
+              </div>
+              <div>
+                <label className="label">Copyright / abuse address</label>
+                <input
+                  className="input text-sm"
+                  value={settings.abuse_email || ''}
+                  onChange={e => setSettings(s => ({ ...s, abuse_email: e.target.value }))}
+                  placeholder="abuse@yourdomain.com"
+                />
+              </div>
+            </div>
+            <p className="text-xs text-slate-500 -mt-2">Shown on the public About page (general questions; DMCA notices and abuse reports). Blank hides that line.</p>
             <div className="flex items-center gap-2">
               <button className="btn-primary flex items-center gap-1.5" onClick={handleSaveSettings}>
                 <Check size={13} />

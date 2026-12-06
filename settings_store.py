@@ -45,6 +45,18 @@ SCHEMA = {
     "site_name":               ("SITE_NAME",               "T9",                      str),
     "public_site_name":        ("PUBLIC_SITE_NAME",        "Boonnovels",              str),
     "site_base_url":           ("SITE_BASE_URL",           "",                        str),
+    # The reader's previous origin after a domain move (e.g.
+    # https://reader.boondollars.com). While set, the Library offers readers
+    # with no saved progress a link to bring theirs over from that domain,
+    # whose /transfer page hands it off (web/services/site_transfer.py).
+    # Blank = off.
+    "previous_site_url":       ("PREVIOUS_SITE_URL",       "",                        str),
+    # Contact addresses on the public About page (and its server-rendered copy):
+    # general questions/feedback, and copyright (DMCA)/abuse notices. Blank =
+    # that line isn't shown. Per deployment, never in code.
+    # The geoblock message can name them as %contact_email% / %abuse_email%.
+    "contact_email":           ("CONTACT_EMAIL",           "",                        str),
+    "abuse_email":             ("ABUSE_EMAIL",             "",                        str),
     "email_from":              ("EMAIL_FROM",              "",                        str),
     "email_backend":           ("EMAIL_BACKEND",           "ses",                     str),
     "debug_mode":              ("DEBUG",                   False,                     bool),
