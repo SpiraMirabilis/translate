@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowRightLeft, Check, X } from 'lucide-react'
-import { hasProgress, startTransfer, transferResult, STATE_KEY } from '../../lib/siteTransfer'
+import { startTransfer, transferResult, STATE_KEY } from '../../lib/siteTransfer'
 
 function hostOf(url) {
   try { return new URL(url).host } catch { return '' }
@@ -10,10 +10,12 @@ function readState() {
   try { return localStorage.getItem(STATE_KEY) } catch { return null }
 }
 
-// After a domain move: offer a reader with no saved progress to bring theirs
-// over from the old domain (lib/siteTransfer.js), and report a finished
-// transfer once. Hidden when previous_site_url is blank, once dismissed, and
-// for anyone who already has progress here.
+// After a domain move: offer to bring a reader's progress over from the old
+// domain (lib/siteTransfer.js), and report a finished transfer once. Hidden when
+// previous_site_url is blank and once done or dismissed. Not hidden for readers
+// who already have progress here: most returning readers arrive through an old
+// chapter link and have read a page before they ever see the Library, and the
+// merge never overwrites anything this browser already has.
 export default function SiteTransferBanner({ previousSiteUrl, t }) {
   const [result, setResult] = useState(() => transferResult())
   const [state, setState] = useState(readState)
@@ -32,8 +34,7 @@ export default function SiteTransferBanner({ previousSiteUrl, t }) {
     </button>
   )
 
-  if (result) {
-    if (result.status === 'rejected') return null
+  if (result && result.status !== 'rejected') {
     const msg = result.status === 'done' && result.books > 0
       ? `Welcome back! Your reading progress for ${result.books} ${result.books === 1 ? 'novel' : 'novels'} came over from ${oldHost}.`
       : `Welcome back! There was no saved reading progress on ${oldHost} to bring over.`
@@ -46,7 +47,7 @@ export default function SiteTransferBanner({ previousSiteUrl, t }) {
     )
   }
 
-  if (!oldHost || state === 'dismissed' || state === 'done' || hasProgress()) return null
+  if (!oldHost || state === 'dismissed' || state === 'done') return null
 
   return (
     <div className={box}>

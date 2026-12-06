@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
-  consumeTransferFragment, mergeItems, startTransfer, hasProgress, NONCE_KEY, STATE_KEY,
+  consumeTransferFragment, mergeItems, startTransfer, NONCE_KEY, STATE_KEY,
 } from './siteTransfer'
 
 function memoryStorage(init = {}) {
@@ -22,8 +22,12 @@ function fakeLocation(hash) {
   return { hash, pathname: '/', search: '' }
 }
 
-function fakeHistory() {
-  return { state: null, calls: [], replaceState(s, t, url) { this.calls.push(url) } }
+function fakeHistory(loc) {
+  // Like the real one: replaceState rewrites the (live) location.
+  return {
+    state: null, calls: [],
+    replaceState(s, t, url) { this.calls.push(url); if (loc) loc.hash = '' },
+  }
 }
 
 const NONCE = 'abcdefghijklmnopqrstuvwx'
@@ -43,8 +47,9 @@ describe('consumeTransferFragment', () => {
       't9-commenter-identity': JSON.stringify({ uuid: 'u1', name: 'Reader' }),
       'evil-key': '"x"',
     }
-    const history = fakeHistory()
-    const res = consumeTransferFragment(fakeLocation(`#t9-transfer=${NONCE}.${encode({ v: 1, items })}`), storage, history)
+    const loc = fakeLocation(`#t9-transfer=${NONCE}.${encode({ v: 1, items })}`)
+    const history = fakeHistory(loc)
+    const res = consumeTransferFragment(loc, storage, history)
     expect(res).toEqual({ status: 'done', books: 2 })
     expect(history.calls).toEqual(['/'])
     const out = storage.dump()
@@ -68,6 +73,14 @@ describe('consumeTransferFragment', () => {
     const res = consumeTransferFragment(fakeLocation(`#t9-transfer=${NONCE}.${encode({ v: 1, items })}`), storage, fakeHistory())
     expect(res.status).toBe('rejected')
     expect(storage.getItem('reader-prefs')).toBe(null)
+  })
+
+  it('reads the fragment before replaceState clears the live location', () => {
+    const items = { 'reader-progress': JSON.stringify({ 3: 7 }) }
+    const loc = fakeLocation(`#t9-transfer=${NONCE}.${encode({ v: 1, items })}`)
+    expect(consumeTransferFragment(loc, storage, fakeHistory(loc))).toEqual({ status: 'done', books: 1 })
+    expect(loc.hash).toBe('')
+    expect(JSON.parse(storage.getItem('reader-progress'))).toEqual({ 3: 7 })
   })
 
   it('reports an empty handoff', () => {
@@ -105,18 +118,12 @@ describe('mergeItems', () => {
   })
 })
 
-describe('startTransfer / hasProgress', () => {
+describe('startTransfer', () => {
   it('mints and remembers a nonce', () => {
     const storage = memoryStorage()
     const url = startTransfer('https://reader.example.com/', storage)
     const nonce = storage.getItem(NONCE_KEY)
     expect(nonce).toMatch(/^[A-Za-z0-9_-]{16,64}$/)
     expect(url).toBe(`https://reader.example.com/transfer?n=${nonce}`)
-  })
-
-  it('detects saved progress', () => {
-    expect(hasProgress(memoryStorage())).toBe(false)
-    expect(hasProgress(memoryStorage({ 'reader-progress': '{}' }))).toBe(false)
-    expect(hasProgress(memoryStorage({ 'reader-progress': '{"3":1}' }))).toBe(true)
   })
 })

@@ -323,8 +323,10 @@ JSON-LD, the sitemap, RSS links, emails and NovelUpdates release links all follo
   and `/transfer`, proxied to the public app.
 - **Reader state doesn't move with the domain** — progress, reader prefs, Library sort
   and the commenter identity live in per-origin localStorage. `previous_site_url`
-  (settings.json, Settings → Email Notifications) turns on the opt-in handoff: the Library shows
-  a reader with no progress `SiteTransferBanner` → `<previous>/transfer?n=<nonce>`
+  (settings.json, Settings → Email Notifications) turns on the opt-in handoff: the Library offers
+  `SiteTransferBanner` until it is done or dismissed (not only to readers with no progress — most
+  returning readers arrive through an old chapter link and have progress before they see the Library)
+  → `<previous>/transfer?n=<nonce>`
   (`web/services/site_transfer.py`, served only when Host = the previous host) reads the
   allowlisted keys and `location.replace`s to `SITE_BASE_URL/#t9-transfer=<nonce>.<b64>`;
   `lib/siteTransfer.js` merges it in `main.jsx` before render, never overwriting

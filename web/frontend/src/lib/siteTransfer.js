@@ -2,7 +2,7 @@
 //
 // localStorage belongs to one origin, so reading progress, reader prefs, the
 // Library sort and the commenter identity stay behind on the old domain. The
-// Library's SiteTransferBanner sends a reader with no progress to
+// Library's SiteTransferBanner sends a reader to
 // <previous_site_url>/transfer?n=<nonce> (web/services/site_transfer.py),
 // which reads those keys there and comes back to "/#t9-transfer=<nonce>.<data>".
 // consumeTransferFragment() runs in main.jsx before React renders, so every
@@ -76,9 +76,13 @@ export function mergeItems(items, storage) {
 export function consumeTransferFragment(
   loc = window.location, storage = window.localStorage, history = window.history,
 ) {
-  if (!loc.hash.startsWith(FRAGMENT)) return null
+  // Read the fragment BEFORE stripping it: window.location is live, so after
+  // replaceState its hash is already "" (the first release lost every transfer
+  // this way).
+  const hash = loc.hash
+  if (!hash.startsWith(FRAGMENT)) return null
   history.replaceState(history.state, '', loc.pathname + loc.search)
-  const body = loc.hash.slice(FRAGMENT.length)
+  const body = hash.slice(FRAGMENT.length)
   const dot = body.indexOf('.')
   const nonce = dot >= 0 ? body.slice(0, dot) : ''
   const data = dot >= 0 ? body.slice(dot + 1) : ''
@@ -119,10 +123,4 @@ export function startTransfer(previousSiteUrl, storage = window.localStorage) {
   const nonce = mintNonce()
   storage.setItem(NONCE_KEY, nonce)
   return `${previousSiteUrl.replace(/\/+$/, '')}/transfer?n=${encodeURIComponent(nonce)}`
-}
-
-/** Whether this browser has any saved reading progress. */
-export function hasProgress(storage = window.localStorage) {
-  const p = parseJson(storage.getItem('reader-progress') ?? 'null')
-  return isPlainObject(p) && Object.keys(p).length > 0
 }
