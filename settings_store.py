@@ -44,6 +44,10 @@ SCHEMA = {
     "max_concurrent_translations": ("MAX_CONCURRENT_TRANSLATIONS", 3,               int),
     "site_name":               ("SITE_NAME",               "T9",                      str),
     "public_site_name":        ("PUBLIC_SITE_NAME",        "Boonnovels",              str),
+    # The Library's <title> (the public "/" page). Blank = "<public site name> —
+    # Translated Web Novels, Free to Read Online". A bare site name is too short
+    # to tell a search result what the site is; aim for ~50-60 characters.
+    "library_title":           ("LIBRARY_TITLE",           "",                        str),
     "site_base_url":           ("SITE_BASE_URL",           "",                        str),
     # The reader's previous origin after a domain move (e.g.
     # https://reader.boondollars.com). While set, the Library offers readers

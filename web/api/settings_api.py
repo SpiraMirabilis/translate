@@ -197,6 +197,7 @@ def get_settings():
         "email_from": getattr(_config, "email_from", ""),
         "email_backend": getattr(_config, "email_backend", "ses"),
         "site_base_url": getattr(_config, "site_base_url", ""),
+        "library_title": settings_store.get("library_title", ""),
         "previous_site_url": settings_store.get("previous_site_url", ""),
         "contact_email": settings_store.get("contact_email", ""),
         "abuse_email": settings_store.get("abuse_email", ""),
@@ -285,6 +286,7 @@ class SettingsUpdate(BaseModel):
     email_from: Optional[str] = None
     email_backend: Optional[str] = None
     site_base_url: Optional[str] = None
+    library_title: Optional[str] = None
     previous_site_url: Optional[str] = None
     contact_email: Optional[str] = None
     abuse_email: Optional[str] = None

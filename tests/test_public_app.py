@@ -346,6 +346,18 @@ def test_about_contact_addresses_are_settings(pub_client, monkeypatch):
     assert 'href="mailto:editor@example.org"' in html and 'href="mailto:abuse@example.org"' in html
 
 
+def test_library_title_is_a_setting(pub_client, monkeypatch):
+    import settings_store
+    monkeypatch.setenv("LIBRARY_TITLE", "")
+    site = settings_store.get("public_site_name", "Boonnovels") or "Boonnovels"
+    default = f"{site} — Translated Web Novels, Free to Read Online"
+    assert pub_client.get("/api/public/site_info").json()["library_title"] == default
+    assert f"<title>{default}</title>" in pub_client.get("/").text
+    settings_store.update({"library_title": "Read Web Novels in English"})
+    assert pub_client.get("/api/public/site_info").json()["library_title"] == "Read Web Novels in English"
+    assert "<title>Read Web Novels in English</title>" in pub_client.get("/").text
+
+
 def test_nu_tags_json(pub_client, tmp_path, monkeypatch):
     import json
     import nu_sync

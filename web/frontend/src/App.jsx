@@ -63,6 +63,7 @@ const lazyEl = (el) => <Suspense fallback={<PageSpinner />}>{el}</Suspense>
 const DEFAULT_SITE_INFO = {
   site_name: 'T9',
   public_site_name: 'Boonnovels',
+  library_title: '',
   nu_forum_username: '',
   azw3_available: false,
   previous_site_url: '',

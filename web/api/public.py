@@ -190,9 +190,12 @@ def public_site_info() -> dict:
     """Branding + public feature flags shared by GET /api/public/site_info and
     inlined #site-data on SSR pages so first paint needs no extra XHR."""
     import settings_store
+    from web import seo_html as _seo_html
     return {
         "site_name": _admin_site_name(),
         "public_site_name": _public_site_name(),
+        "library_title": _seo_html.library_title(
+            _public_site_name(), settings_store.get("library_title", "") or ""),
         "azw3_available": azw3.is_available(),
         # Read live: a Settings change reaches the public process without a restart.
         "nu_forum_username": settings_store.get("nu_forum_username", "") or "",

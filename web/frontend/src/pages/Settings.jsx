@@ -103,6 +103,16 @@ export default function Settings() {
               />
               <p className="text-xs text-slate-500 mt-1">Shown on the public reader (Library, book pages, RSS feed).</p>
             </div>
+            <div>
+              <label className="label">Library page title</label>
+              <input
+                className="input text-sm"
+                value={settings.library_title || ''}
+                onChange={e => setSettings(s => ({ ...s, library_title: e.target.value }))}
+                placeholder={`${settings.public_site_name || 'Boonnovels'} — Translated Web Novels, Free to Read Online`}
+              />
+              <p className="text-xs text-slate-500 mt-1">The browser/search-result title of the reader's front page. Blank uses the placeholder. Aim for about 50–60 characters.</p>
+            </div>
             <div className="flex items-center gap-2">
               <button className="btn-primary flex items-center gap-1.5" onClick={handleSaveSettings}>
                 {saved ? <Check size={13} /> : <Check size={13} />}

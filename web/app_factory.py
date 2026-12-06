@@ -863,7 +863,9 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             payload = public.public_book_list(_LIBRARY_DEFAULT_SORT)
             payload["sort"] = _LIBRARY_DEFAULT_SORT
             base = sitemap_builder.resolve_base_url(config) or None
-            page = seo_html.library_page(payload["books"], _site_name(), base_url=base)
+            import settings_store
+            page = seo_html.library_page(payload["books"], _site_name(), base_url=base,
+                                         title=settings_store.get("library_title", "") or "")
             html = _with_head_tags(_index_html_text,
                                    [_canonical_tag(f"{base}/")] if base else [])
             html = seo_html.splice(html, page)

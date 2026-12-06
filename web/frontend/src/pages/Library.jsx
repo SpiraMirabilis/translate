@@ -58,7 +58,7 @@ export default function Library() {
   const reportModal = useUrlModal('report')
   const reportsEnabled = useErrorReportsEnabled()
   const { prefs, setPrefs, theme } = useReaderPrefs()
-  const { site_name, public_site_name, previous_site_url } = useSite()
+  const { site_name, public_site_name, library_title, previous_site_url } = useSite()
   const t = LIBRARY_THEME[prefs.theme] || LIBRARY_THEME.dark
   const [searchParams, setSearchParams] = useSearchParams()
   const [progress, setProgress] = useLocalStorage('reader-progress', {})
@@ -113,9 +113,9 @@ export default function Library() {
   const now = Date.now()
 
   useEffect(() => {
-    document.title = public_site_name
+    document.title = library_title || public_site_name
     return () => { document.title = site_name }
-  }, [public_site_name, site_name])
+  }, [library_title, public_site_name, site_name])
 
   const card = (book) => <BookCard key={book.id} book={book} t={t} themeName={prefs.theme} now={now} />
 

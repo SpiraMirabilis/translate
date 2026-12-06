@@ -337,7 +337,17 @@ def book_page(book: dict, chapters: list, site_name: str, *,
             "og_title": book["title"]}
 
 
-def library_page(books: list, site_name: str, *, base_url: str | None = None) -> dict:
+LIBRARY_TITLE_SUFFIX = "Translated Web Novels, Free to Read Online"
+
+
+def library_title(site_name: str, configured: str = "") -> str:
+    """The Library's <title>: the library_title setting, else the site name plus
+    a short description of the site (a bare name is a poor search-result title)."""
+    return (configured or "").strip() or f"{site_name} — {LIBRARY_TITLE_SUFFIX}"
+
+
+def library_page(books: list, site_name: str, *, base_url: str | None = None,
+                 title: str = "") -> dict:
     """{title, description, html} for /library and /."""
     items = "".join(
         f'<li><a href="/library/book/{b["id"]}">{_text(b["title"])}</a>'
@@ -359,7 +369,8 @@ def library_page(books: list, site_name: str, *, base_url: str | None = None) ->
         "name": site_name,
         "url": _abs_url("/", base_url),
     }
-    return {"title": site_name, "description": description, "html": html, "head": _json_ld(ld),
+    return {"title": library_title(site_name, title), "description": description,
+            "html": html, "head": _json_ld(ld),
             "url": _abs_url("/", base_url), "site_name": site_name}
 
 

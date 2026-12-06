@@ -156,8 +156,17 @@ def test_book_page_lists_every_chapter():
 
 def test_library_page_links_books():
     page = seo_html.library_page([BOOK | {"published_chapter_count": 3}], "Boonnovels")
-    assert page["title"] == "Boonnovels"
+    assert page["title"] == "Boonnovels — Translated Web Novels, Free to Read Online"
     assert 'href="/library/book/7"' in page["html"] and "3 chapters" in page["html"]
+    # The h1 and the WebSite JSON-LD keep the bare name.
+    assert "<h1>Boonnovels</h1>" in page["html"] and '"name": "Boonnovels"' in page["head"]
+
+
+def test_library_title_setting_overrides_the_default():
+    assert seo_html.library_title("Site", "  Custom Title  ") == "Custom Title"
+    assert seo_html.library_title("Site", "") == "Site — Translated Web Novels, Free to Read Online"
+    page = seo_html.library_page([], "Site", title="Custom Title")
+    assert page["title"] == "Custom Title"
 
 
 def test_splice_replaces_title_and_adds_block_after_root():
