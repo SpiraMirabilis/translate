@@ -23,10 +23,15 @@ which fall back to the app's BUCKET_ACCESS_ID / BUCKET_SECRET when one key
 covers both buckets (Spaces only; an R2 backup bucket needs its own token).
 
 Usage:
-    backup_spaces.py list
-    backup_spaces.py upload <local.sql.gz> [--key KEY]
-    backup_spaces.py fetch <name|latest> --dest DIR
-    backup_spaces.py prune [--dry-run] [--daily N] [--monthly N]
+    backup_spaces.py [--kind mysql|sqlite] list
+    backup_spaces.py [--kind mysql|sqlite] upload <local.gz> [--key KEY]
+    backup_spaces.py [--kind mysql|sqlite] fetch <name|latest> --dest DIR
+    backup_spaces.py [--kind mysql|sqlite] prune [--dry-run] [--daily N] [--monthly N]
+
+--kind picks the key prefix (default mysql): `mysql/` holds mysqldump files
+(`t9-<ts>.sql.gz`, backup_mysql.sh), `sqlite/` holds SQLite snapshots
+(`t9-<ts>.sqlite.gz`, backup_sqlite.py). Each kind is listed, pruned and
+fetched on its own, so retention never mixes the two.
 """
 import argparse
 import hashlib
@@ -38,12 +43,13 @@ from urllib.parse import urlparse
 
 ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 
-PREFIX = "mysql/"
+PREFIXES = {"mysql": "mysql/", "sqlite": "sqlite/"}
+PREFIX = PREFIXES["mysql"]
 DAILY_KEEP = 14
 MONTHLY_KEEP = 6
 
-# t9-20260906-033002.sql.gz
-NAME_RE = re.compile(r"-(\d{8})-(\d{6})\.sql\.gz$")
+# t9-20260906-033002.sql.gz / t9-20261206-033002.sqlite.gz
+NAME_RE = re.compile(r"-(\d{8})-(\d{6})\.(?:sql|sqlite)\.gz$")
 
 
 def _env(key, default=""):
@@ -144,14 +150,14 @@ def _stamp(key):
 
 # ---------------------------------------------------------------- operations
 
-def list_backups(client=None, bucket=None):
-    """[(key, stamp, size)] under the mysql/ prefix, newest first."""
+def list_backups(client=None, bucket=None, prefix=PREFIX):
+    """[(key, stamp, size)] under one prefix, newest first."""
     if client is None:
         client, bucket = _client()
     out = []
     token = None
     while True:
-        kw = {"Bucket": bucket, "Prefix": PREFIX}
+        kw = {"Bucket": bucket, "Prefix": prefix}
         if token:
             kw["ContinuationToken"] = token
         resp = client.list_objects_v2(**kw)
@@ -166,7 +172,7 @@ def list_backups(client=None, bucket=None):
     return out
 
 
-def upload(local_path, key=None):
+def upload(local_path, key=None, prefix=PREFIX):
     """Upload a dump privately, then verify it landed at full size.
 
     Returns True only after a HEAD confirms the byte count, so the caller can
@@ -174,7 +180,7 @@ def upload(local_path, key=None):
     """
     client, bucket = _client()
     if key is None:
-        key = PREFIX + os.path.basename(local_path)
+        key = prefix + os.path.basename(local_path)
     size = os.path.getsize(local_path)
     digest = _sha256(local_path)
 
@@ -193,16 +199,16 @@ def upload(local_path, key=None):
     return True
 
 
-def fetch(name, dest):
+def fetch(name, dest, prefix=PREFIX):
     """Download a dump (or 'latest') and verify its sha256 against the object."""
     client, bucket = _client()
     if name == "latest":
-        rows = list_backups(client, bucket)
+        rows = list_backups(client, bucket, prefix)
         if not rows:
-            raise SystemExit("ERROR: no backups in the bucket")
+            raise SystemExit(f"ERROR: no backups under {prefix} in the bucket")
         key = rows[0][0]
     else:
-        key = name if name.startswith(PREFIX) else PREFIX + name
+        key = name if name.startswith(prefix) else prefix + name
 
     os.makedirs(dest, exist_ok=True)
     out = os.path.join(dest, os.path.basename(key))
@@ -248,9 +254,9 @@ def _keepers(rows, daily, monthly):
     return keep
 
 
-def prune(daily=DAILY_KEEP, monthly=MONTHLY_KEEP, dry_run=False):
+def prune(daily=DAILY_KEEP, monthly=MONTHLY_KEEP, dry_run=False, prefix=PREFIX):
     client, bucket = _client()
-    rows = list_backups(client, bucket)
+    rows = list_backups(client, bucket, prefix)
     keep = _keepers(rows, daily, monthly)
     doomed = [k for k, _, _ in rows if k not in keep]
 
@@ -278,6 +284,8 @@ def _human(n):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--kind", choices=sorted(PREFIXES), default="mysql",
+                    help="which backups: mysql/ dumps (default) or sqlite/ snapshots")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("list")
@@ -296,9 +304,10 @@ def main():
     p_prune.add_argument("--dry-run", action="store_true")
 
     args = ap.parse_args()
+    prefix = PREFIXES[args.kind]
 
     if args.cmd == "list":
-        rows = list_backups()
+        rows = list_backups(prefix=prefix)
         if not rows:
             print("(no backups)")
             return 0
@@ -310,13 +319,13 @@ def main():
         return 0
 
     if args.cmd == "upload":
-        return 0 if upload(args.path, args.key) else 1
+        return 0 if upload(args.path, args.key, prefix) else 1
 
     if args.cmd == "fetch":
-        return 0 if fetch(args.name, args.dest) else 1
+        return 0 if fetch(args.name, args.dest, prefix) else 1
 
     if args.cmd == "prune":
-        prune(args.daily, args.monthly, args.dry_run)
+        prune(args.daily, args.monthly, args.dry_run, prefix)
         return 0
 
     return 1

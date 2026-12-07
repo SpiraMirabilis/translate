@@ -1249,6 +1249,24 @@ def _m039_chapters_source_heading(conn, cursor, backend, logger):
         logger.info("Added source_heading column to chapters table")
 
 
+
+def _m040_sqlite_covering_indexes(conn, cursor, backend, logger):
+    """SQLite only: covering indexes for the two Library queries.
+
+    SQLite stores a row's columns in order, and `chapters` / `reader_log` put
+    small columns after big TEXT ones, so reading published_at or viewed_at
+    means walking each row's overflow pages. MySQL's (InnoDB) secondary-index
+    plans don't hit that. Measured 2026-12-06 on a full copy:
+    latest_published_chapters 231 → 5 ms, recent_book_views 414 → 24 ms.
+    A no-op on MySQL."""
+    if backend.name == "mysql":
+        return
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_chapters_book_num_pub "
+                   "ON chapters(book_id, chapter_number, published_at)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_reader_log_book_viewed "
+                   "ON reader_log(book_id, viewed_at)")
+
+
 MIGRATIONS = [
     Migration(1, "baseline_schema", _m001_baseline),
     Migration(2, "entities_origin_chapter", _m002_entities_origin_chapter),
@@ -1289,6 +1307,7 @@ MIGRATIONS = [
     Migration(37, "queue_chapter_instructions", _m037_queue_chapter_instructions),
     Migration(38, "hot_path_indexes", _m038_hot_path_indexes),
     Migration(39, "chapters_source_heading", _m039_chapters_source_heading),
+    Migration(40, "sqlite_covering_indexes", _m040_sqlite_covering_indexes),
 ]
 
 

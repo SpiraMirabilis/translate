@@ -74,6 +74,13 @@ TEST_PASSWORD = "test-password-123"
 
 
 @pytest.fixture(autouse=True)
+def no_sqlite_path_override(monkeypatch):
+    """SQLITE_PATH overrides where create_backend() puts the SQLite file; one
+    left set in the shell would point every test at that (real) database."""
+    monkeypatch.delenv("SQLITE_PATH", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def no_live_footnote_scan(monkeypatch):
     """Keep the footnote scanner from making real model calls in tests.
 

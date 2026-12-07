@@ -1295,6 +1295,43 @@ schema only. Rows older than **60 days** are deleted daily:
   first prune, not daily.
 - A session straddling the cutoff loses its older chunks; the API Calls page copes.
 
+### Moving between MySQL and SQLite (`sync_databases.py`, rewritten 2026-12-06)
+⚠️ **Production runs on SQLite since 2026-12-07** (`/home/mdm/t9/database.db`,
+`DB_BACKEND=sqlite`; runbook `SQLiteCutover.md`). The MySQL database on the db host is
+the frozen pre-cutover copy, kept for rollback — it is stale, don't read it as live.
+The nightly cron is `backup_sqlite.py` now; `backup_mysql.sh` is no longer scheduled.
+Both backends stay supported; `DB_BACKEND` picks one and `SQLITE_PATH` (.env) names
+the SQLite file (default `database.db` in the code dir — `db_backend.sqlite_path`).
+`sync_databases.py --direction m2s|s2m` (**required**; it used to default to `s2m`,
+which overwrote MySQL with whatever the stale local database.db held):
+- Reads the source in **one consistent snapshot** and **streams** each table (the old
+  `fetchall()` of `chapters` took ~4 GB and nearly OOM'd the VM). All tables incl.
+  `api_calls`; only `schema_migrations` is skipped. `--init-schema` builds a fresh
+  SQLite file with the app's own migrations; `character_fix_cache` (created lazily
+  by its module) is created on the destination when missing.
+- Re-spells MySQL DATETIME columns (only `chapters.is_proofread`) ⇄ the ISO `Z` text
+  SQLite mode writes, and **carries ID counters** (AUTO_INCREMENT ⇄ `sqlite_sequence`),
+  so ids of deleted rows are never reissued (`wp_publish_state` had a 1,089 gap).
+- **Verifies** every table inside the same source snapshot: row count + an
+  order-independent sha256 of each row's normalised values; nonzero exit on any
+  mismatch. `--verify-only` re-checks without writing. SQLite targets also get
+  `foreign_key_check` (reported) and `quick_check`.
+- ⚠️ mysql-connector reads MariaDB's `5.5.5-` handshake as server 5.5.5 and refuses
+  `start_transaction(readonly=…)` — the snapshot is opened with raw SQL.
+- Migration 40 adds two **SQLite-only** covering indexes (`chapters(book_id,
+  chapter_number, published_at)`, `reader_log(book_id, viewed_at)`): small columns
+  after big TEXT ones live in overflow pages, so the Library's queries were 231/414 ms
+  without them, 5/24 ms with. No-op on MySQL.
+- **`backup_sqlite.py`** is the SQLite twin of `backup_mysql.sh`: online backup API
+  (one read transaction, writers keep going) → `api_calls` emptied (schema kept) →
+  VACUUM → `integrity_check` → gzip → private bucket under `sqlite/`
+  (`backup_spaces.py --kind sqlite list|fetch|prune`, retention per kind) → local
+  prune only after a verified upload. `backup_sqlite.py restore latest --to new.db`
+  never writes over an existing file without `--force`.
+- Benchmark (2026-12-06, full copy, same repo methods): SQLite 2–4× faster on reads
+  (book page 208→51 ms, Library 376→128, terms 55→20, startup 9.3→2.5 s); the cost is
+  one writer at a time across every process (busy_timeout 30 s).
+
 ### Database backups
 Daily `mysqldump` of the `t9` database to a **private bucket** (DigitalOcean Space or
 Cloudflare R2 — see below), run from

@@ -447,6 +447,14 @@ Replace `t9.example.com` with your actual domain. Both examples assume Let's Enc
 
 SQLite is the default and needs no setup. For a heavier deployment, set `DB_BACKEND=mysql` plus the `MYSQL_*` variables — the schema is created and migrated automatically, and the same code paths run against either backend.
 
+Moving between the two: `sync_databases.py --direction m2s|s2m` copies every table
+in one consistent snapshot, streamed (flat memory), carries the ID counters over,
+and verifies each table by row count and content digest (`--verify-only` re-checks
+without writing). Copy into a new file first (`--sqlite-path new.db --init-schema`),
+with every writer stopped for the real cutover. SQLite backups:
+`backup_sqlite.py` (online snapshot → private bucket under `sqlite/`;
+`backup_sqlite.py restore latest --to new.db`).
+
 ## Environment Variables
 
 Secrets and infrastructure go in `.env`; most other settings are managed from the Settings page (persisted to `settings.json`).
@@ -463,6 +471,7 @@ Secrets and infrastructure go in `.env`; most other settings are managed from th
 | `SITE_BASE_URL` | Public base URL — used for RSS links and email links |
 | `GTM_ID` | Google Tag Manager container ID (`GTM-XXXXXXX`) for the public reader; blank = no analytics. The admin host never gets the snippet |
 | `DB_BACKEND` | `sqlite` (default) or `mysql` |
+| `SQLITE_PATH` | SQLite database file (default `database.db` in the code directory) |
 | `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_USER` / `MYSQL_PASS` / `MYSQL_DB` / `MYSQL_POOL_SIZE` | MySQL connection settings |
 | `SPACES_ENABLED` | Turn on S3-compatible object storage offload (covers, illustrations, EPUB/AZW3), whichever provider |
 | `OBJECT_STORE` | `spaces` (default, DigitalOcean Spaces) or `r2` (Cloudflare R2). Keys are identical on both; `copy_object_store.py` copies between them |

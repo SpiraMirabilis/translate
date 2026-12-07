@@ -1517,8 +1517,15 @@ def create_backend(config=None):
         return MySQLBackend(host=host, user=user, password=password,
                             database=database, port=port)
     else:
-        if config is not None:
-            db_path = os.path.join(config.script_dir, "database.db")
-        else:
-            db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "database.db")
-        return SQLiteBackend(db_path)
+        return SQLiteBackend(sqlite_path(config))
+
+
+def sqlite_path(config=None):
+    """Path of the SQLite database: SQLITE_PATH if set, else database.db in the
+    code directory (Docker symlinks that into /data)."""
+    override = (os.getenv("SQLITE_PATH") or "").strip()
+    if override:
+        return os.path.abspath(override)
+    if config is not None:
+        return os.path.join(config.script_dir, "database.db")
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "database.db")
