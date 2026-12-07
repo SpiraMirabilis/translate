@@ -3,9 +3,10 @@ import { BookOpen } from 'lucide-react'
 import { bustUrl } from '../../services/cacheBust'
 import { placeholderStyle } from './theme'
 
-// The 2:3 cover block shared by every card. Children are overlaid (badges,
-// hover panes); `ring` gilds an editor's-choice pick.
-export default function BookCover({ book, t, themeName, ring = false, className = '', imgClassName = 'group-hover:scale-105 transition-transform duration-300', children }) {
+// The 2:3 cover block shared by every card. The cover is the artwork: children
+// overlaid on it (a corner mark, the progress hairline, hover panes) should
+// stay small. Inside a `group` it lifts slightly on hover.
+export default function BookCover({ book, t, themeName, className = '', imgClassName = '', lift = true, children }) {
   const [imgFailed, setImgFailed] = useState(false)
   const src = book?.cover_image
     ? bustUrl(book.cover_medium_url || `/api/public/books/${book.id}/cover/medium`)
@@ -14,24 +15,36 @@ export default function BookCover({ book, t, themeName, ring = false, className 
   useEffect(() => { setImgFailed(false) }, [book?.id, src])
 
   return (
-    <div className={`aspect-[2/3] rounded-lg overflow-hidden ${t.cardBg} shadow-md group-hover:shadow-xl transition-shadow duration-300 relative ${ring ? 'ring-2 ring-amber-400 ring-offset-2 ring-offset-transparent shadow-amber-500/30' : ''} ${className}`}>
+    <div className={`aspect-[2/3] rounded-md overflow-hidden ${t.cardBg} ${t.coverRing || ''} shadow-md relative ${lift ? 'group-hover:shadow-xl motion-safe:group-hover:-translate-y-0.5 transition-[transform,box-shadow] duration-200' : ''} ${className}`}>
       {src && !imgFailed ? (
         <img
           src={src}
           alt={book.title}
           loading="lazy"
+          decoding="async"
           onError={() => setImgFailed(true)}
           className={`w-full h-full object-cover ${imgClassName}`}
         />
       ) : (
         <div className="w-full h-full flex flex-col items-center justify-center p-4" style={placeholderStyle(book?.id, themeName)}>
-          <BookOpen size={32} className={`${t.placeholderIcon || 'text-white/70'} mb-3`} />
-          <span className={`text-sm font-medium ${t.placeholderText || 'text-white/90'} text-center leading-tight line-clamp-4`}>
+          <BookOpen size={28} className={`${t.placeholderIcon || 'text-white/70'} mb-3`} />
+          <span className={`font-serif text-sm font-medium ${t.placeholderText || 'text-white/90'} text-center leading-snug line-clamp-4`}>
             {book?.title}
           </span>
         </div>
       )}
       {children}
+    </div>
+  )
+}
+
+// A hairline along the cover's bottom edge. Drawn inside the cover so cards
+// with and without one have the same height.
+export function CoverProgress({ pct, title }) {
+  if (pct == null) return null
+  return (
+    <div className="absolute inset-x-0 bottom-0 h-[3px] bg-black/45" title={title}>
+      <div className="h-full bg-indigo-400" style={{ width: `${pct}%` }} />
     </div>
   )
 }

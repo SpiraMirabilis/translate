@@ -18,6 +18,9 @@ export default function TagChips({
   className = '',
   includeSpecial = false,
   theme = 'dark',
+  // Public pages: rounded pills in the Library's own chip colours.
+  pill = false,
+  chipClass = '',
 }) {
   if (!tags || tags.length === 0) return null;
   const visible = includeSpecial ? tags : tags.filter((t) => !isSpecialTag(t));
@@ -26,10 +29,10 @@ export default function TagChips({
   const { base, hover } = THEME_CLASSES[theme] || THEME_CLASSES.dark;
   const clickable = typeof onTagClick === 'function';
   return (
-    <span className={`inline-flex flex-wrap items-center gap-1 ${className}`}>
+    <span className={`inline-flex flex-wrap items-center ${pill ? 'gap-1.5' : 'gap-1'} ${className}`}>
       {visible.map((tag) => {
-        const cls = `inline-block rounded font-medium ${sizeCls} ${base} ${
-          clickable ? `cursor-pointer ${hover} transition-colors` : ''
+        const cls = `inline-block ${pill ? 'rounded-full border px-2.5' : 'rounded'} font-medium ${sizeCls} ${chipClass || base} ${
+          clickable ? `cursor-pointer ${chipClass ? '' : hover} transition-colors` : ''
         }`;
         return clickable ? (
           <button

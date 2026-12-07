@@ -5,6 +5,7 @@ import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useSite } from '../App'
 import { getPublicTheme } from '../components/library/theme'
 import { libraryHome } from '../lib/libraryHome'
+import PublicFooter from '../components/library/PublicFooter'
 
 const REPO_URL = 'https://github.com/SpiraMirabilis/translate'
 
@@ -54,8 +55,8 @@ export default function About() {
 
       <main id="about-main" className="max-w-3xl mx-auto px-4 sm:px-6 py-10">
         <div className="flex items-center gap-3">
-          <BookOpen size={28} className="text-indigo-500 shrink-0" />
-          <h1 className={`text-2xl sm:text-3xl font-bold ${t.title} tracking-tight`}>About Us</h1>
+          <BookOpen size={28} className={`${t.accentText} shrink-0`} />
+          <h1 className={`font-serif text-2xl sm:text-3xl font-semibold ${t.title} tracking-tight`}>About Us</h1>
         </div>
 
         <p className={`${p} mt-6`}>
@@ -148,6 +149,8 @@ export default function About() {
           )}
         </dl>
       </main>
+
+      <PublicFooter t={t} siteName={public_site_name} className="max-w-3xl" />
     </div>
   )
 }

@@ -18,10 +18,10 @@ const PROTAGONIST = [
 ]
 const PROTAGONIST_SET = new Set(PROTAGONIST.map(p => p.tag))
 
-// The toolbar is sticky, so its always-visible row must stay one line: only
-// the most-carried genres sit there (selected ones are promoted), the rest
-// move into "More". Tags shown in "More" before "Show all" likewise.
-const GENRE_PREVIEW = 6
+// The toolbar is sticky, so its always-visible chip row is one line: only the
+// most-carried genres sit there (selected ones are promoted), the rest move
+// into the Filters panel. Tags shown there before "Show all" likewise.
+const GENRE_PREVIEW = 8
 const TAG_PREVIEW = 30
 
 function Chip({ active, onClick, t, children, count }) {
@@ -135,14 +135,15 @@ export default function LibraryToolbar({ books, filters, onChange, sort, setSort
   return (
     <div ref={toolbarRef} className="space-y-2.5">
       <div className="flex items-center gap-2">
-        <label className={`flex-1 flex items-center gap-2 px-3 h-9 rounded-lg border ${t.searchBg} ${t.searchBorder} transition-colors`}>
+        <label className={`flex-1 min-w-0 flex items-center gap-2 px-3 h-9 rounded-lg border ${t.searchBg} ${t.searchBorder} transition-colors`}>
           <Search size={15} className="opacity-60 shrink-0" />
           <input
             ref={inputRef}
             type="search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search title, original or NU title, author, tag…"
+            placeholder="Search titles, authors, tags…"
+            title="Searches the title, the original and NovelUpdates titles, the author and tags"
             aria-label="Search books"
             className={`flex-1 min-w-0 bg-transparent text-sm outline-none ${t.searchText}`}
           />
@@ -156,49 +157,56 @@ export default function LibraryToolbar({ books, filters, onChange, sort, setSort
           value={sort}
           onChange={(e) => setSort(e.target.value)}
           aria-label="Sort books"
-          className={`h-9 max-w-[10rem] text-sm rounded-lg px-2.5 border focus:outline-none focus:ring-2 focus:ring-indigo-400 ${t.selectBg || `${t.toggleBg} ${t.title}`}`}
+          className={`h-9 w-[7.5rem] sm:w-40 shrink-0 text-sm rounded-lg px-2.5 border focus:outline-none focus:ring-2 focus:ring-indigo-400 ${t.selectBg || `${t.toggleBg} ${t.title}`}`}
         >
           {sortOptions.map(opt => <option key={opt.id} value={opt.id}>{opt.label}</option>)}
         </select>
+        <button type="button" onClick={() => setMore(m => !m)} aria-expanded={more}
+          aria-label={`Filters${moreCount ? ` (${moreCount} active)` : ''}`}
+          className={`inline-flex shrink-0 items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap ${moreCount ? t.chipActive : t.selectBg}`}>
+          <SlidersHorizontal size={14} />
+          <span className="hidden sm:inline">Filters</span>
+          {moreCount > 0 && <span className="tabular-nums">{moreCount}</span>}
+          <ChevronDown size={13} className={`hidden sm:block transition-transform ${more ? 'rotate-180' : ''}`} />
+        </button>
       </div>
 
-      <div className="relative">
-        <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto sm:flex-wrap sm:overflow-visible -mx-4 px-4 pr-8 sm:mx-0 sm:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <div className={`inline-flex shrink-0 rounded-full p-0.5 ${t.toggleBg}`} role="group" aria-label="Status">
-            {STATUS_OPTIONS.map(s => (
-              <button key={s.id} type="button" onClick={() => onChange({ status: s.id })} aria-pressed={filters.status === s.id}
-                className={`px-2.5 py-0.5 rounded-full text-xs font-medium transition-colors ${filters.status === s.id ? t.toggleActive : t.toggleInactive}`}>
-                {s.label}
-              </button>
+      {/* One line at every width: it scrolls sideways rather than wrapping, so
+          the sticky bar keeps its height. */}
+      <div className="flex items-center gap-3">
+        <div className="relative flex-1 min-w-0 -mx-4 sm:mx-0">
+          <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto px-4 sm:px-0 pr-8 sm:pr-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className={`inline-flex shrink-0 rounded-full p-0.5 ${t.toggleBg}`} role="group" aria-label="Status">
+              {STATUS_OPTIONS.map(s => (
+                <button key={s.id} type="button" onClick={() => onChange({ status: s.id })} aria-pressed={filters.status === s.id}
+                  className={`px-2.5 py-0.5 rounded-full text-xs font-medium transition-colors ${filters.status === s.id ? t.toggleActive : t.toggleInactive}`}>
+                  {s.label}
+                </button>
+              ))}
+            </div>
+            <span className={`w-px h-5 mx-0.5 shrink-0 ${t.toggleBg}`} />
+            {PROTAGONIST.map(p => (
+              <Chip key={p.tag} t={t} active={selected.has(p.tag)} onClick={() => toggleTag(p.tag)}>{p.label}</Chip>
+            ))}
+            <span className={`w-px h-5 mx-0.5 shrink-0 ${t.toggleBg}`} />
+            {topGenres.map(c => (
+              <Chip key={c.tag} t={t} active={selected.has(c.tag)} onClick={() => toggleTag(c.tag)}>{c.tag}</Chip>
+            ))}
+            {extraSelectedTags.map(tag => (
+              <Chip key={`sel:${tag}`} t={t} active onClick={() => toggleTag(tag)}>
+                {tag} <X size={11} />
+              </Chip>
             ))}
           </div>
-          <span className={`w-px h-5 mx-0.5 shrink-0 ${t.toggleBg}`} />
-          {PROTAGONIST.map(p => (
-            <Chip key={p.tag} t={t} active={selected.has(p.tag)} onClick={() => toggleTag(p.tag)}>{p.label}</Chip>
-          ))}
-          <span className={`w-px h-5 mx-0.5 shrink-0 ${t.toggleBg}`} />
-          {topGenres.map(c => (
-            <Chip key={c.tag} t={t} count={c.count} active={selected.has(c.tag)} onClick={() => toggleTag(c.tag)}>{c.tag}</Chip>
-          ))}
-          {extraSelectedTags.map(tag => (
-            <Chip key={`sel:${tag}`} t={t} active onClick={() => toggleTag(tag)}>
-              {tag} <X size={11} />
-            </Chip>
-          ))}
-          <button type="button" onClick={() => setMore(m => !m)} aria-expanded={more}
-            className={`inline-flex shrink-0 items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors whitespace-nowrap ${moreCount ? t.chipActive : t.chip}`}>
-            <SlidersHorizontal size={12} /> More{moreCount ? ` · ${moreCount}` : ''}
-            <ChevronDown size={12} className={`transition-transform ${more ? 'rotate-180' : ''}`} />
-          </button>
-          {active && (
-            <button type="button" onClick={clearAll}
-              className={`hidden sm:inline-flex ml-auto shrink-0 items-center gap-1 text-xs font-medium whitespace-nowrap ${t.toggleInactive}`}>
-              <X size={12} /> Clear all{resultCount != null && <span className="opacity-80">· {resultCount} book{resultCount === 1 ? '' : 's'}</span>}
-            </button>
-          )}
+          {/* Right-edge scroll cue */}
+          <div aria-hidden="true" className={`pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l ${t.shelfFade} to-transparent`} />
         </div>
-        {/* Right-edge scroll cue on narrow phones */}
-        <div aria-hidden="true" className={`pointer-events-none sm:hidden absolute inset-y-0 -right-4 w-8 bg-gradient-to-l ${t.shelfFade} to-transparent`} />
+        {active && (
+          <button type="button" onClick={clearAll}
+            className={`hidden sm:inline-flex shrink-0 items-center gap-1 text-xs font-medium whitespace-nowrap ${t.toggleInactive}`}>
+            <X size={12} /> Clear all{resultCount != null && <span className="opacity-80">· {resultCount} book{resultCount === 1 ? '' : 's'}</span>}
+          </button>
+        )}
       </div>
 
       {/* Always-visible active-filter summary bar on mobile so Clear All never scrolls out of sight */}

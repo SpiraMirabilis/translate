@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { Play, X } from 'lucide-react'
-import BookCover from './BookCover'
+import BookCover, { CoverProgress } from './BookCover'
+import { CARD_TITLE } from './BookCard'
 
 // A book the reader has opened before: tap goes straight back into the chapter.
 export default function ContinueReadingCard({ book, chapter, t, themeName, onDismiss }) {
@@ -21,12 +22,10 @@ export default function ContinueReadingCard({ book, chapter, t, themeName, onDis
               <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-500 text-white shadow-sm">+{unread}</span>
             </div>
           )}
+          <CoverProgress pct={pct} />
         </BookCover>
-        <div className={`mt-1.5 h-0.5 rounded-full ${t.progressTrack} overflow-hidden`}>
-          <div className={`h-full ${t.progressFill}`} style={{ width: `${pct}%` }} />
-        </div>
-        <h3 className={`mt-2 font-semibold ${t.title} text-sm leading-tight line-clamp-2 ${t.titleHover} transition-colors`}>{book.title}</h3>
-        <p className={`mt-0.5 text-xs ${t.chapters}`}>Ch. {chapter}{latest ? ` of ${latest}` : ''}</p>
+        <h3 className={`${CARD_TITLE} ${t.title} ${t.titleHover} transition-colors`}>{book.title}</h3>
+        <p className={`mt-0.5 text-xs ${t.chapters} tabular-nums`}>Ch. {chapter}{latest ? ` of ${latest}` : ''}</p>
       </Link>
       {onDismiss && (
         <button

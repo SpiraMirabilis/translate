@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { BookOpen, BookText, Sun, Moon, Sunset, MessageSquarePlus, Rss, Sparkles, Clock, Star, BookMarked, LibraryBig, Flag, Info, ChevronLeft } from 'lucide-react'
+import { BookOpen, BookText, Sun, Moon, Sunset, MessageSquarePlus, Rss, Sparkles, Clock, Star, BookMarked, LibraryBig, ChevronLeft } from 'lucide-react'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useLocalStorage } from '../hooks/useLocalStorage'
 import RecommendModal from '../components/RecommendModal'
@@ -12,7 +12,7 @@ import { useUrlModal } from '../hooks/useUrlState'
 import { useSite } from '../App'
 import { publicApi } from '../services/api'
 import { takeInlineJson } from '../lib/inlineData'
-import { applyFilters, buildShelves, hasActiveFilters, libraryStats, EMPTY_FILTERS } from '../lib/libraryFilter'
+import { applyFilters, buildShelves, hasActiveFilters, libraryStats, pickSpotlight, progressChapter, EMPTY_FILTERS } from '../lib/libraryFilter'
 import { LIBRARY_THEME } from '../components/library/theme'
 import BookCard from '../components/library/BookCard'
 import BookCardSkeleton from '../components/library/BookCardSkeleton'
@@ -20,6 +20,9 @@ import BookShelf from '../components/library/BookShelf'
 import ContinueReadingCard from '../components/library/ContinueReadingCard'
 import LibraryToolbar from '../components/library/LibraryToolbar'
 import SiteTransferBanner from '../components/library/SiteTransferBanner'
+import Spotlight from '../components/library/Spotlight'
+import PublicFooter from '../components/library/PublicFooter'
+import { CARD_TITLE } from '../components/library/BookCard'
 
 const SORT_OPTIONS = [
   { id: 'trending',    label: 'Trending' },
@@ -110,6 +113,8 @@ export default function Library() {
   const filtered = useMemo(() => (filtering ? applyFilters(books, filters) : books), [books, filters, filtering])
   const shelves = useMemo(() => (listView ? null : buildShelves(books, progress)), [books, progress, listView])
   const stats = useMemo(() => libraryStats(books), [books])
+  const spotlight = useMemo(() => (shelves ? pickSpotlight(shelves.picks) : null), [shelves])
+  const spotlightChapter = spotlight ? progressChapter(progress?.[spotlight.id] ?? progress?.[String(spotlight.id)]) : null
   const now = Date.now()
 
   useEffect(() => {
@@ -121,13 +126,10 @@ export default function Library() {
 
   const recommendCard = (
     <button key="recommend" type="button" onClick={() => recommendModal.open()} className="group block text-left min-w-0 self-start w-full">
-      <div className={`aspect-[2/3] rounded-lg overflow-hidden ${t.cardBg} shadow-md group-hover:shadow-xl transition-shadow duration-300 relative border-2 border-dashed ${t.divider}`}>
-        <div className="w-full h-full flex flex-col items-center justify-center p-4">
-          <MessageSquarePlus size={32} className={`${t.chapters} mb-3 group-hover:scale-110 group-hover:text-indigo-500 transition-all duration-300`} />
-          <span className={`text-sm font-medium ${t.author} text-center leading-tight`}>Recommend a Novel</span>
-        </div>
+      <div className={`aspect-[2/3] rounded-md border border-dashed ${t.divider} flex flex-col items-center justify-center p-4 transition-colors group-hover:border-indigo-400`}>
+        <MessageSquarePlus size={28} className={`${t.chapters} group-hover:text-indigo-500 transition-colors`} />
       </div>
-      <h3 className={`mt-2 font-semibold ${t.title} text-sm leading-tight ${t.titleHover} transition-colors`}>Recommend a Novel</h3>
+      <h3 className={`${CARD_TITLE} ${t.title} ${t.titleHover} transition-colors`}>Recommend a novel</h3>
       <p className={`mt-0.5 text-xs ${t.chapters}`}>Suggest one for translation</p>
     </button>
   )
@@ -137,9 +139,9 @@ export default function Library() {
   const allBooks = (action) => (
     <section>
       <div className="flex items-baseline justify-between mb-4">
-        <h2 className={`flex items-center gap-2 text-base font-semibold ${t.shelfTitle}`}>
-          <LibraryBig size={16} className="text-indigo-500" /> All books
-          <span className={`text-xs font-normal ${t.shelfMeta}`}>{SORT_OPTIONS.find(o => o.id === sort)?.label}</span>
+        <h2 className={`flex items-center gap-2 font-serif text-lg font-semibold ${t.shelfTitle}`}>
+          <LibraryBig size={16} className={t.accentText} /> All books
+          <span className={`font-sans text-xs font-normal ${t.shelfMeta}`}>{SORT_OPTIONS.find(o => o.id === sort)?.label}</span>
         </h2>
         {action}
       </div>
@@ -162,54 +164,30 @@ export default function Library() {
       >
         Skip to main content
       </a>
-      <header className={`${t.headerBg} border-b ${t.headerBorder} shadow-sm transition-colors duration-300`}>
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-4 sm:pt-7 sm:pb-5">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2.5 sm:gap-3">
-                <BookOpen size={26} className="text-indigo-500 shrink-0" />
-                <h1 className={`text-2xl sm:text-3xl font-bold ${t.title} tracking-tight truncate`}>{public_site_name}</h1>
-              </div>
-              <p className={`mt-1 ${t.subtitle} text-sm tabular-nums`}>
-                {loading ? 'Loading the shelves…' : (
-                  <>
-                    {stats.books.toLocaleString()} novels · {stats.chapters.toLocaleString()} chapters
-                    {stats.updatedThisWeek > 0 && <span className="hidden sm:inline"> · {stats.updatedThisWeek} updated this week</span>}
-                  </>
-                )}
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <a href="/api/public/feed.rss" title="RSS feed of recently translated chapters" aria-label="RSS feed of recently translated chapters"
-                 className={`p-2 rounded-md transition-all duration-200 ${t.toggleInactive}`}>
-                <Rss size={16} />
-              </a>
-              <div className={`flex items-center gap-0.5 ${t.toggleBg} rounded-lg p-1 transition-colors duration-300`} role="group" aria-label="Color theme">
-                {THEME_TOGGLE.map(({ id, icon: Icon, label }) => (
-                  <button key={id} type="button" onClick={() => setPrefs(p => ({ ...p, theme: id }))} title={label} aria-label={`${label} theme`} aria-pressed={prefs.theme === id}
-                    className={`p-2 rounded-md transition-all duration-200 ${prefs.theme === id ? t.toggleActive : t.toggleInactive}`}>
-                    <Icon size={16} />
-                  </button>
-                ))}
-              </div>
+      <header className={`${t.headerBg} transition-colors duration-300`}>
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-4 pb-1 sm:pt-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <BookOpen size={24} className={`${t.accentText} shrink-0`} />
+            <h1 className={`font-serif text-2xl sm:text-[1.75rem] font-semibold ${t.title} tracking-tight truncate`}>{public_site_name}</h1>
+          </div>
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            <nav aria-label="Library actions" className={`hidden sm:flex items-center gap-5 mr-3 text-sm ${t.subtitle}`}>
+              <button type="button" onClick={() => recommendModal.open()} className="hover:text-indigo-500 transition-colors">Recommend a novel</button>
+              <Link to="/library/about" className="hover:text-indigo-500 transition-colors">About</Link>
+            </nav>
+            <a href="/api/public/feed.rss" title="RSS feed of recently translated chapters" aria-label="RSS feed of recently translated chapters"
+               className={`p-2 rounded-md transition-colors ${t.toggleInactive}`}>
+              <Rss size={16} />
+            </a>
+            <div className={`flex items-center gap-0.5 ${t.toggleBg} rounded-lg p-1 transition-colors duration-300`} role="group" aria-label="Color theme">
+              {THEME_TOGGLE.map(({ id, icon: Icon, label }) => (
+                <button key={id} type="button" onClick={() => setPrefs(p => ({ ...p, theme: id }))} title={label} aria-label={`${label} theme`} aria-pressed={prefs.theme === id}
+                  className={`p-1.5 rounded-md transition-colors duration-200 ${prefs.theme === id ? t.toggleActive : t.toggleInactive}`}>
+                  <Icon size={15} />
+                </button>
+              ))}
             </div>
           </div>
-          <nav aria-label="Library actions" className={`mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm ${t.subtitle}`}>
-            <button type="button" onClick={() => recommendModal.open()}
-              className="inline-flex items-center gap-1.5 hover:text-indigo-500 transition-colors">
-              <MessageSquarePlus size={14} /> Recommend a Novel
-            </button>
-            {reportsEnabled && (
-              <button type="button" onClick={() => reportModal.open()}
-                className="inline-flex items-center gap-1.5 hover:text-indigo-500 transition-colors">
-                <Flag size={14} /> Report an Error
-              </button>
-            )}
-            <Link to="/library/about"
-              className="inline-flex items-center gap-1.5 hover:text-indigo-500 transition-colors">
-              <Info size={14} /> About Us
-            </Link>
-          </nav>
         </div>
       </header>
 
@@ -224,7 +202,7 @@ export default function Library() {
         </div>
       </div>
 
-      <main id="library-main" className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+      <main id="library-main" className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-10">
         {!filtering && <SiteTransferBanner previousSiteUrl={previous_site_url} t={t} />}
         {loading ? (
           <div className={GRID}>
@@ -254,26 +232,27 @@ export default function Library() {
         ) : (
           <>
             {shelves.continue.length > 0 && (
-              <BookShelf title="Continue reading" icon={BookMarked} count={shelves.continue.length} t={t}>
+              <BookShelf title="Continue reading" icon={BookMarked} t={t}>
                 {shelves.continue.map(({ book, chapter }) => (
                   <ContinueReadingCard key={book.id} book={book} chapter={chapter} t={t} themeName={prefs.theme} onDismiss={dismissContinue} />
                 ))}
               </BookShelf>
             )}
+            <Spotlight book={spotlight} chapter={spotlightChapter} t={t} themeName={prefs.theme} />
             {shelves.updated.length > 0 && (
-              <BookShelf title="Recently updated" icon={Clock} count={shelves.updated.length} t={t}
-                action={{ label: 'Sort by updated', onClick: () => showAll('updated') }}>
+              <BookShelf title="Recently updated" icon={Clock} t={t}
+                action={{ label: 'See all', onClick: () => showAll('updated') }}>
                 {shelves.updated.map(card)}
               </BookShelf>
             )}
             {shelves.fresh.length > 0 && (
-              <BookShelf title="New this month" icon={Sparkles} count={shelves.fresh.length} t={t}
-                action={{ label: 'Sort by newest', onClick: () => showAll('newly_added') }}>
+              <BookShelf title="New this month" icon={Sparkles} t={t}
+                action={{ label: 'See all', onClick: () => showAll('newly_added') }}>
                 {shelves.fresh.map(card)}
               </BookShelf>
             )}
             {shelves.picks.length > 0 && (
-              <BookShelf title="Editor's choice" icon={Star} count={shelves.picks.length} t={t}
+              <BookShelf title="Editor's choice" icon={Star} t={t}
                 action={{ label: 'See all', onClick: () => {
                   updateFilters({ tags: ["editor's choice"] }, { push: true })
                   window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -282,9 +261,16 @@ export default function Library() {
               </BookShelf>
             )}
             {allBooks()}
+            <p className={`mt-10 text-center text-xs tabular-nums ${t.shelfMeta}`}>
+              {stats.books.toLocaleString()} novels · {stats.chapters.toLocaleString()} chapters
+              {stats.updatedThisWeek > 0 && <> · {stats.updatedThisWeek} updated this week</>}
+            </p>
           </>
         )}
       </main>
+
+      <PublicFooter t={t} siteName={public_site_name} onRecommend={() => recommendModal.open()}
+        onReport={reportsEnabled ? () => reportModal.open() : undefined} />
 
       {recommendModal.isOpen && <RecommendModal onClose={recommendModal.close} theme={t} />}
       {/* No book is open here, so the modal asks which one. */}

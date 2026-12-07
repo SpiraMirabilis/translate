@@ -13,14 +13,13 @@ function scrollBehavior() {
 
 // A titled horizontal row. Children are fixed-width cards; the row scrolls
 // sideways and bleeds to the page edge on phones so the cut-off card hints
-// that there is more. The row's pt-1 is the room for the editor's-choice ring
-// (2px ring + 2px offset, drawn outside the cover): overflow-x-auto clips the
-// y axis too, so without it the top of the gilding is cut off.
+// that there is more. The row's pt-1 is the room for a cover's hover lift:
+// overflow-x-auto clips the y axis too, so without it the top edge is cut off.
 //
 // Desktop navigation: edge chevron buttons + fade cues whenever cards overflow,
 // mouse click-and-drag (touch keeps native momentum scroll), and keyboard
 // ArrowLeft/ArrowRight/Home/End navigation.
-export default function BookShelf({ title, icon: Icon, count, action, t, children }) {
+export default function BookShelf({ title, icon: Icon, action, t, children }) {
   const trackRef = useRef(null)
   const leftBtnRef = useRef(null)
   const rightBtnRef = useRef(null)
@@ -184,11 +183,10 @@ export default function BookShelf({ title, icon: Icon, count, action, t, childre
 
   return (
     <section className="mb-10">
-      <div className="flex items-baseline justify-between mb-2">
-        <h2 className={`flex items-center gap-2 text-base font-semibold ${t.shelfTitle}`}>
-          {Icon && <Icon size={16} className="text-indigo-500" />}
+      <div className="flex items-baseline justify-between mb-3">
+        <h2 className={`flex items-center gap-2 font-serif text-lg font-semibold ${t.shelfTitle}`}>
+          {Icon && <Icon size={16} className={t.accentText || 'text-indigo-500'} />}
           {title}
-          {count != null && <span className={`text-xs font-normal ${t.shelfMeta}`}>{count}</span>}
         </h2>
         {action && (
           <button onClick={action.onClick} className={`inline-flex items-center gap-0.5 text-xs ${t.shelfMeta} hover:text-indigo-500 transition-colors`}>

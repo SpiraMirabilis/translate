@@ -177,18 +177,39 @@ export function continueReading(books, progress, { limit = 12 } = {}) {
 }
 
 // New this month skips books already on Continue reading (the reader has found
-// them), but not ones on Recently updated: a new book that also got chapters
-// belongs on both — "new" and "updated" answer different questions. Editor's
-// choice stays complete — it is a showcase, not a feed.
+// them). It also skips the books leading Recently updated — the first
+// SHELF_LEAD cards, the ones on screen without scrolling — so two adjacent
+// shelves don't open with the same covers; but only when enough other new
+// books remain to make a shelf (MIN_DEDUPED), otherwise it stays whole.
+// Editor's choice stays complete — it is a showcase, not a feed.
+export const SHELF_LEAD = 7
+const MIN_DEDUPED = 4
+
 export function buildShelves(books, progress, now = Date.now()) {
   const cont = continueReading(books, progress)
   const updated = books.filter(b => hasRecentUpdate(b.last_chapter_date, now))
     .sort(byDateDesc('last_chapter_date'))
   const reading = new Set(cont.map(c => c.book.id))
-  const fresh = books.filter(b => !reading.has(b.id) && isNewlyAdded(b.created_date, now))
+  let fresh = books.filter(b => !reading.has(b.id) && isNewlyAdded(b.created_date, now))
     .sort(byDateDesc('created_date'))
+  const lead = new Set(updated.slice(0, SHELF_LEAD).map(b => b.id))
+  const deduped = fresh.filter(b => !lead.has(b.id))
+  if (deduped.length >= MIN_DEDUPED) fresh = deduped
   const picks = books.filter(b => hasEditorsChoice(b.tags || []))
   return { continue: cont, updated, fresh, picks }
+}
+
+// The one editor's pick featured at the top of the page: a different one each
+// local day, the same one all day (so a reload doesn't reshuffle the page).
+// Picks with both a cover and a blurb are preferred; ids order the rotation so
+// it doesn't depend on the list's current sort.
+export function pickSpotlight(picks, now = Date.now()) {
+  if (!picks?.length) return null
+  const full = picks.filter(b => b.cover_image && b.description)
+  const pool = [...(full.length ? full : picks)].sort((a, b) => a.id - b.id)
+  const d = new Date(now)
+  const day = Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000)
+  return pool[day % pool.length]
 }
 
 // ---- header stats ----------------------------------------------------------

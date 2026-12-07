@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link, useNavigate } from 'react-router-dom'
-import { BookOpen, Loader2, ArrowLeft, Download, ChevronRight, Sun, Moon, Sunset, User, BookText, Rss, MessageCircle, X, Flag, ArrowUpDown, Search } from 'lucide-react'
+import { BookOpen, Loader2, ArrowLeft, Download, ChevronRight, Sun, Moon, Sunset, BookText, Rss, MessageCircle, X, Flag, ArrowUpDown, Search } from 'lucide-react'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useErrorReportsEnabled } from '../hooks/useErrorReportsEnabled'
 import { useLocalStorage } from '../hooks/useLocalStorage'
@@ -12,6 +12,7 @@ import { publicApi } from '../services/api'
 import ReaderComments from '../components/ReaderComments'
 import ReportErrorModal from '../components/ReportErrorModal'
 import ErrorState from '../components/ErrorState'
+import PublicFooter from '../components/library/PublicFooter'
 import BookCover from '../components/library/BookCover'
 import { getPublicTheme, statusChipClass } from '../components/library/theme'
 import { loadIdentity } from '../components/CommentForm'
@@ -277,8 +278,8 @@ export default function BookDetail() {
             Library
           </Link>
           <Link to={libraryHome()} className="flex items-center gap-2">
-            <BookOpen size={22} className="text-indigo-500" />
-            <span className={`text-lg font-bold ${t.title} tracking-tight hidden sm:inline`}>{public_site_name}</span>
+            <BookOpen size={22} className={t.accentText} />
+            <span className={`font-serif text-lg font-semibold ${t.title} tracking-tight hidden sm:inline`}>{public_site_name}</span>
           </Link>
           <div className={`flex items-center gap-0.5 ${t.toggleBg} rounded-lg p-1 transition-colors duration-300`} role="group" aria-label="Color theme">
             {THEME_TOGGLE.map(({ id, icon: Icon, label }) => (
@@ -304,13 +305,13 @@ export default function BookDetail() {
         <div className="flex flex-col sm:flex-row gap-6 sm:gap-8">
           {/* Cover */}
           <div className="w-44 sm:w-56 flex-shrink-0 mx-auto sm:mx-0">
-            <BookCover book={book} t={t} themeName={prefs.theme} className="shadow-lg" imgClassName="" />
+            <BookCover book={book} t={t} themeName={prefs.theme} className="shadow-lg" lift={false} />
           </div>
 
           {/* Metadata */}
           <div className="flex flex-col justify-center text-center sm:text-left min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap justify-center sm:justify-start">
-              <h1 className={`text-2xl sm:text-3xl font-bold ${t.title} leading-tight`}>{book.title}</h1>
+              <h1 className={`font-serif text-2xl sm:text-[2rem] font-semibold ${t.title} leading-tight`}>{book.title}</h1>
               <ProtagonistBadge tags={book.tags} size="md" theme={prefs.theme} />
             </div>
             {book.source_title && (
@@ -321,10 +322,7 @@ export default function BookDetail() {
               <p className={`mt-1 text-sm ${t.meta}`}>Also known as <em>{book.nu_title}</em></p>
             )}
             {book.author && (
-              <p className={`flex items-center gap-1.5 mt-2 ${t.author} justify-center sm:justify-start`}>
-                <User size={14} />
-                {book.author}
-              </p>
+              <p className={`mt-2 ${t.author}`}>{book.author}</p>
             )}
             <p className={`mt-1.5 text-sm ${t.meta} flex items-center gap-1.5 flex-wrap justify-center sm:justify-start tabular-nums`}>
               <span>
@@ -356,6 +354,9 @@ export default function BookDetail() {
                   tags={book.tags}
                   size="md"
                   theme={prefs.theme}
+                  pill
+                  chipClass={t.chip}
+                  className="justify-center sm:justify-start"
                   onTagClick={(tag) => navigate(libraryHome(`?tag=${encodeURIComponent(tag)}`))}
                 />
               </div>
@@ -390,12 +391,12 @@ export default function BookDetail() {
                   No chapters yet
                 </span>
               )}
-              <div className="flex items-center gap-2 flex-wrap justify-center sm:justify-start">
+              <div className="flex items-center gap-x-5 gap-y-1 flex-wrap justify-center sm:justify-start sm:ml-2">
                 <button
                   type="button"
                   onClick={() => handleEbookDownload('epub')}
                   disabled={!!downloading || chapters.length === 0}
-                  className={`${t.btnSecondary} px-3.5 py-2 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-1.5 ${downloading || chapters.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
+                  className={`${t.subtitle} ${t.hoverTextPrimary} py-1 font-medium text-sm transition-colors inline-flex items-center gap-1.5 ${downloading || chapters.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
                 >
                   {downloading === 'epub' ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
                   {downloading === 'epub' ? 'Preparing...' : 'EPUB'}
@@ -406,7 +407,7 @@ export default function BookDetail() {
                     onClick={() => handleEbookDownload('azw3')}
                     disabled={!!downloading || chapters.length === 0}
                     title="Kindle-compatible AZW3 file"
-                    className={`${t.btnSecondary} px-3.5 py-2 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-1.5 ${downloading || chapters.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
+                    className={`${t.subtitle} ${t.hoverTextPrimary} py-1 font-medium text-sm transition-colors inline-flex items-center gap-1.5 ${downloading || chapters.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
                     {downloading === 'azw3' ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
                     {downloading === 'azw3' ? 'Preparing...' : 'AZW3'}
@@ -415,7 +416,7 @@ export default function BookDetail() {
                 <a
                   href={`/api/public/books/${bookId}/feed.rss`}
                   title="RSS feed of newly translated chapters for this book"
-                  className={`${t.btnSecondary} px-3.5 py-2 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-1.5`}
+                  className={`${t.subtitle} ${t.hoverTextPrimary} py-1 font-medium text-sm transition-colors inline-flex items-center gap-1.5`}
                 >
                   <Rss size={15} />
                   RSS
@@ -425,7 +426,7 @@ export default function BookDetail() {
                     type="button"
                     onClick={() => commentsModal.open()}
                     title="Discussion"
-                    className={`${t.btnSecondary} px-3.5 py-2 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-1.5`}
+                    className={`${t.subtitle} ${t.hoverTextPrimary} py-1 font-medium text-sm transition-colors inline-flex items-center gap-1.5`}
                   >
                     <MessageCircle size={15} />
                     Comments
@@ -441,7 +442,7 @@ export default function BookDetail() {
                     type="button"
                     onClick={() => reportModal.open()}
                     title="Report a translation error"
-                    className={`${t.btnSecondary} px-3.5 py-2 rounded-lg font-medium text-sm transition-colors inline-flex items-center gap-1.5`}
+                    className={`${t.subtitle} ${t.hoverTextPrimary} py-1 font-medium text-sm transition-colors inline-flex items-center gap-1.5`}
                   >
                     <Flag size={15} />
                     Report an error
@@ -455,9 +456,9 @@ export default function BookDetail() {
         {/* Synopsis */}
         {book.description && (
           <section className="mt-10">
-            <h2 className={`text-lg font-semibold ${t.sectionTitle} mb-3`}>Synopsis</h2>
+            <h2 className={`font-serif text-xl font-semibold ${t.sectionTitle} mb-3`}>Synopsis</h2>
             <div className={`border-t ${t.divider} pt-4`}>
-              <p className={`${t.description} whitespace-pre-line leading-relaxed`}>{book.description}</p>
+              <p className={`font-serif text-[1.0625rem] max-w-[68ch] ${t.description} whitespace-pre-line leading-relaxed`}>{book.description}</p>
             </div>
           </section>
         )}
@@ -467,7 +468,7 @@ export default function BookDetail() {
           <section className="mt-10">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div className="flex items-baseline gap-2.5">
-                <h2 className={`text-lg font-semibold ${t.sectionTitle}`}>Chapters</h2>
+                <h2 className={`font-serif text-xl font-semibold ${t.sectionTitle}`}>Chapters</h2>
                 {hasProgress && (
                   <button
                     type="button"
@@ -584,6 +585,8 @@ export default function BookDetail() {
           </section>
         )}
       </main>
+
+      <PublicFooter t={t} siteName={public_site_name} className="max-w-4xl" />
 
       {/* Defaults to "Book-wide issue" — a reader on this page hasn't got a
           chapter in front of them, so the picker starts unset. */}

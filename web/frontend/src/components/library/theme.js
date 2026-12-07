@@ -4,6 +4,10 @@
 // Every secondary/muted foreground meets WCAG AA (>=4.5:1) against its surface.
 export const LIBRARY_THEME = {
   light: {
+    // Design pass 2026-12: accents, cover hairline, quiet footer
+    accentText: 'text-indigo-600', newText: 'text-amber-700', coverRing: 'ring-1 ring-black/10',
+    femaleGlyph: 'text-pink-700', maleGlyph: 'text-sky-700',
+    footerText: 'text-gray-600', footerLink: 'hover:text-indigo-600',
     pageBg: 'bg-stone-50',
     headerBg: 'bg-white/90', headerBorder: 'border-stone-200',
     subtitle: 'text-gray-600', cardBg: 'bg-stone-200',
@@ -49,6 +53,9 @@ export const LIBRARY_THEME = {
     toastBg: 'bg-white text-gray-900',
   },
   sepia: {
+    accentText: 'text-indigo-700', newText: 'text-amber-800', coverRing: 'ring-1 ring-amber-950/15',
+    femaleGlyph: 'text-pink-800', maleGlyph: 'text-sky-800',
+    footerText: 'text-amber-900/80', footerLink: 'hover:text-indigo-700',
     pageBg: 'bg-amber-50',
     headerBg: 'bg-amber-100/90', headerBorder: 'border-amber-200',
     subtitle: 'text-amber-900/80', cardBg: 'bg-amber-200/50',
@@ -93,8 +100,11 @@ export const LIBRARY_THEME = {
     toastBg: 'bg-amber-50 text-amber-950',
   },
   dark: {
+    accentText: 'text-indigo-400', newText: 'text-amber-400', coverRing: 'ring-1 ring-white/10',
+    femaleGlyph: 'text-pink-400', maleGlyph: 'text-sky-400',
+    footerText: 'text-slate-400', footerLink: 'hover:text-indigo-400',
     pageBg: 'bg-slate-900',
-    headerBg: 'bg-slate-800/85', headerBorder: 'border-slate-700',
+    headerBg: 'bg-slate-900/85', headerBorder: 'border-slate-800',
     subtitle: 'text-slate-300', cardBg: 'bg-slate-800',
     placeholderIcon: 'text-white/65', placeholderText: 'text-white/90',
     title: 'text-slate-100', titleHover: 'group-hover:text-indigo-400',

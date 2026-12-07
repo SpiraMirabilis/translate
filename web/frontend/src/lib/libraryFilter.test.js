@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   applyFilters, buildShelves, libraryStats, tagsWithLanguage, filterChips, filterVocab,
-  continueReading, hasActiveFilters, sortTags,
+  continueReading, hasActiveFilters, sortTags, pickSpotlight, SHELF_LEAD,
 } from './libraryFilter'
 
 const NOW = new Date('2026-10-11T12:00:00Z').getTime()
@@ -90,7 +90,7 @@ describe('shelves', () => {
   it('builds updated / new / picks rows', () => {
     const s = buildShelves(books, {}, NOW)
     expect(ids(s.updated)).toEqual([1, 3])   // within 48h, newest first
-    expect(ids(s.fresh)).toEqual([3])        // new AND updated: on both shelves
+    expect(ids(s.fresh)).toEqual([3])        // too few other new books: stays whole
     expect(ids(s.picks)).toEqual([3])        // showcase: never deduped
     expect(s.continue).toEqual([])
   })
@@ -98,6 +98,38 @@ describe('shelves', () => {
     const quiet = { ...books[2], id: 4, last_chapter_date: iso(24 * 10) }
     expect(ids(buildShelves([...books, quiet], {}, NOW).fresh)).toEqual([3, 4])
     expect(ids(buildShelves([...books, quiet], { 3: 1 }, NOW).fresh)).toEqual([4])
+  })
+  it('New this month drops the books leading Recently updated when enough others remain', () => {
+    const fresh = (id, updatedHoursAgo) => ({ id, title: `N${id}`, tags: [], chapter_count: 5,
+      created_date: iso(24 * 2), last_chapter_date: iso(updatedHoursAgo) })
+    // 10..13 lead Recently updated; 20..23 are new but quiet.
+    const leading = [10, 11, 12, 13].map((id, i) => fresh(id, i + 1))
+    const quiet = [20, 21, 22, 23].map(id => fresh(id, 24 * 5))
+    const s = buildShelves([...leading, ...quiet], {}, NOW)
+    expect(ids(s.updated)).toEqual([10, 11, 12, 13])
+    expect(ids(s.fresh).sort()).toEqual([20, 21, 22, 23])
+    // Only three others: the shelf keeps everything rather than shrinking to a stub.
+    expect(buildShelves([...leading, ...quiet.slice(1)], {}, NOW).fresh).toHaveLength(7)
+    // A new book past the lead of Recently updated stays on both shelves.
+    const many = Array.from({ length: SHELF_LEAD + 1 }, (_, i) => fresh(100 + i, i + 1))
+    const out = buildShelves([...many, ...quiet], {}, NOW)
+    expect(ids(out.fresh)).toContain(100 + SHELF_LEAD)
+    expect(ids(out.fresh)).not.toContain(100)
+  })
+  it('pickSpotlight is stable within a day, rotates daily, and prefers picks with cover + blurb', () => {
+    const picks = [
+      { id: 5, cover_image: 'c', description: 'd' },
+      { id: 2, cover_image: 'c', description: 'd' },
+      { id: 9, cover_image: '', description: 'd' },
+    ]
+    const day = 24 * 3600 * 1000
+    const morning = new Date(2026, 11, 6, 8).getTime()
+    const a = pickSpotlight(picks, morning)
+    expect(pickSpotlight([...picks].reverse(), morning + 6 * 3600 * 1000)).toBe(a)
+    expect([2, 5]).toContain(a.id)
+    expect(pickSpotlight(picks, morning + day).id).not.toBe(a.id)
+    expect(pickSpotlight([picks[2]], morning).id).toBe(9)
+    expect(pickSpotlight([], morning)).toBeNull()
   })
   it('continueReading reads both progress shapes and skips unknown books', () => {
     const progress = { 1: { chapter: 45, scrollRatio: 0.3 }, '2': 10, 99: 5 }
