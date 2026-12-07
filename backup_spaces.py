@@ -6,15 +6,21 @@ Deliberately standalone: no `config`/`settings_store` imports, no dependency on
 the web app being importable. A backup has to work on a day when the app does
 not.
 
-⚠️  This is NOT `spaces.py`. That module serves covers/illustrations/EPUBs and
-uploads everything with `ACL="public-read"` — routing a database dump through it
-would publish the dump on the CDN. Everything here uploads `ACL="private"` to a
-separate bucket that has no CDN attached.
+⚠️  This is NOT `spaces.py`. That module serves covers/illustrations/EPUBs from
+a public bucket (Spaces `public-read` objects, or an R2 bucket with a public
+custom domain) — routing a database dump through it would publish the dump on
+the CDN. Everything here goes to a separate private bucket with no CDN or
+public domain attached.
+
+Works against DigitalOcean Spaces or Cloudflare R2, told apart by the endpoint
+host (`*.r2.cloudflarestorage.com` = R2). Spaces gets `ACL="private"` and the
+regional host; R2 has no object ACLs (buckets are private unless given a public
+domain), uses region "auto" and path-style addressing.
 
 Config comes from .env only: BACKUP_BUCKET / BACKUP_BUCKET_REGION /
 BACKUP_BUCKET_ENDPOINT, plus BACKUP_BUCKET_ACCESS_ID / BACKUP_BUCKET_SECRET —
 which fall back to the app's BUCKET_ACCESS_ID / BUCKET_SECRET when one key
-covers both buckets.
+covers both buckets (Spaces only; an R2 backup bucket needs its own token).
 
 Usage:
     backup_spaces.py list
@@ -53,12 +59,28 @@ def _env(key, default=""):
     return default
 
 
+def is_r2_endpoint(endpoint):
+    host = (urlparse(endpoint).netloc or endpoint or "").lower()
+    return host.endswith(".r2.cloudflarestorage.com")
+
+
 def _conf():
+    """(bucket, region, endpoint, key_id, secret, is_r2)."""
     bucket = _env("BACKUP_BUCKET")
     if not bucket:
         raise SystemExit("ERROR: BACKUP_BUCKET is not set in .env")
+    configured = _env("BACKUP_BUCKET_ENDPOINT")
+    if configured and is_r2_endpoint(configured):
+        host = urlparse(configured).netloc or configured
+        key_id = _env("BACKUP_BUCKET_ACCESS_ID")
+        secret = _env("BACKUP_BUCKET_SECRET")
+        if not key_id or not secret:
+            # No fallback to BUCKET_*: those are the public media bucket's key.
+            raise SystemExit("ERROR: an R2 backup bucket needs BACKUP_BUCKET_ACCESS_ID "
+                             "and BACKUP_BUCKET_SECRET in .env")
+        return bucket, "auto", f"https://{host}", key_id, secret, True
     region = _env("BACKUP_BUCKET_REGION", "nyc3")
-    endpoint = _env("BACKUP_BUCKET_ENDPOINT") or f"https://{region}.digitaloceanspaces.com"
+    endpoint = configured or f"https://{region}.digitaloceanspaces.com"
     # Accept a bucket-scoped endpoint (the BUCKET_ENDPOINT convention) and strip
     # the leading "<bucket>." — boto3 wants the regional host with the bucket
     # passed separately.
@@ -72,11 +94,11 @@ def _conf():
     if not key_id or not secret:
         raise SystemExit("ERROR: no bucket credentials in .env "
                          "(BACKUP_BUCKET_ACCESS_ID/SECRET or BUCKET_ACCESS_ID/SECRET)")
-    return bucket, region, f"https://{host}", key_id, secret
+    return bucket, region, f"https://{host}", key_id, secret, False
 
 
 def _client():
-    bucket, region, endpoint, key_id, secret = _conf()
+    bucket, region, endpoint, key_id, secret, r2 = _conf()
     import boto3
     from botocore.config import Config as BotoConfig
     client = boto3.client(
@@ -85,10 +107,20 @@ def _client():
         region_name=region,
         aws_access_key_id=key_id,
         aws_secret_access_key=secret,
-        config=BotoConfig(s3={"addressing_style": "virtual"},
+        config=BotoConfig(s3={"addressing_style": "path" if r2 else "virtual"},
                           retries={"max_attempts": 5, "mode": "standard"}),
     )
+    client._t9_is_r2 = r2
     return client, bucket
+
+
+def upload_extra_args(digest, r2):
+    """ExtraArgs for a dump upload: private, gzip, sha256 in metadata. R2 has
+    no object ACLs (the bucket is private), so none is sent there."""
+    args = {"ContentType": "application/gzip", "Metadata": {"sha256": digest}}
+    if not r2:
+        args["ACL"] = "private"
+    return args
 
 
 def _sha256(path):
@@ -148,11 +180,7 @@ def upload(local_path, key=None):
 
     client.upload_file(
         local_path, bucket, key,
-        ExtraArgs={
-            "ACL": "private",
-            "ContentType": "application/gzip",
-            "Metadata": {"sha256": digest},
-        },
+        ExtraArgs=upload_extra_args(digest, getattr(client, "_t9_is_r2", False)),
     )
 
     head = client.head_object(Bucket=bucket, Key=key)

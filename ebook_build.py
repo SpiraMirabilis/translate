@@ -131,6 +131,15 @@ def drop_local(artifact_path):
         pass
 
 
+def download_name(book, book_id, fmt):
+    """File name a reader's download is saved under — the book title, the same
+    for a local FileResponse and a CDN object's Content-Disposition."""
+    import re
+    title = (book or {}).get("title") or f"book_{book_id}"
+    safe = re.sub(r'[\r\n\x00/\\"]+', "_", title).replace(" ", "_")
+    return f"{safe}.{fmt}"
+
+
 def spaces_key(config, book_id, fmt, version_basis):
     """Spaces key a public artifact of `fmt` has at `version_basis`."""
     import spaces
@@ -138,14 +147,16 @@ def spaces_key(config, book_id, fmt, version_basis):
     return getattr(spaces, _SPACES_FORMATS[fmt][0])(config, book_id, ver)
 
 
-def offload(config, book_id, fmt, artifact_path, version_basis, drop=True, logger=None):
+def offload(config, book_id, fmt, artifact_path, version_basis, drop=True, logger=None,
+            book=None):
     """Upload a freshly built public artifact to its versioned Spaces key,
     confirm it landed (HEAD size == local size), prune the book's other
     versions of that format, and (``drop``) delete the local file.
 
     Returns the key on success, None when Spaces is off or anything failed —
     in which case the local file is kept and remains the serving copy (the
-    next prewarm tick retries). Call under the artifact's book lock.
+    next prewarm tick retries). Call under the artifact's book lock. ``book``
+    (its title) names the download via Content-Disposition.
     """
     import spaces
     if not spaces.is_enabled(config):
@@ -154,7 +165,8 @@ def offload(config, book_id, fmt, artifact_path, version_basis, drop=True, logge
     _key_fn, prune_fn, content_type = _SPACES_FORMATS[fmt]
     try:
         local_size = os.path.getsize(artifact_path)
-        if not spaces.upload(config, artifact_path, key, content_type):
+        if not spaces.upload(config, artifact_path, key, content_type,
+                             download_name=download_name(book, book_id, fmt)):
             return None
         remote_size = spaces.object_size(config, key)
     except Exception as e:  # SpacesUnavailable, OSError

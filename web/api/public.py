@@ -702,11 +702,10 @@ def _ebook_response(book_id: int, book: dict, fmt: str, kind: str, target: str, 
         if not url:
             raise HTTPException(status_code=503, detail="CDN URL not configured")
         return RedirectResponse(url, status_code=302, headers=_EBOOK_NO_INDEX)
-    safe_title = re.sub(r'[\r\n\x00/\\"]+', "_", book.get("title") or f"book_{book_id}").replace(" ", "_")
     return FileResponse(
         target,
         media_type=_EBOOK_FORMATS[fmt][2],
-        filename=f"{safe_title}.{_EBOOK_FORMATS[fmt][0]}",
+        filename=ebook_build.download_name(book, book_id, _EBOOK_FORMATS[fmt][0]),
         headers=_ebook_headers(_CACHE_SHORT),
     )
 
@@ -774,13 +773,14 @@ def _build_and_offload(book_id: int, book: dict, fmt: str, version_basis):
         epub_path = _build_public_epub_locked(book_id, book, version_basis)
         if fmt == "epub":
             key = ebook_build.offload(_db.config, book_id, "epub", epub_path,
-                                      version_basis, logger=_db.logger)
+                                      version_basis, logger=_db.logger, book=book)
             return ("cdn", key) if key else ("file", epub_path)
 
         # AZW3: the EPUB is mirrored too (it's current and already built) but
         # kept on disk until the conversion is done (always dropped in finally).
         epub_key = ebook_build.offload(_db.config, book_id, "epub", epub_path,
-                                       version_basis, drop=False, logger=_db.logger)
+                                       version_basis, drop=False, logger=_db.logger,
+                                       book=book)
         azw3_path = _ebook_cache_path(book_id, "azw3")
         try:
             with ebook_build.book_lock(cache_dir, f"{book_id}-azw3"):
@@ -789,7 +789,7 @@ def _build_and_offload(book_id: int, book: dict, fmt: str, version_basis):
                         raise HTTPException(status_code=500, detail="Failed to generate AZW3")
                     ebook_build.write_stamp(azw3_path, version_basis)
                 key = ebook_build.offload(_db.config, book_id, "azw3", azw3_path,
-                                          version_basis, logger=_db.logger)
+                                          version_basis, logger=_db.logger, book=book)
         finally:
             if epub_key:
                 ebook_build.drop_local(epub_path)

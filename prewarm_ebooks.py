@@ -284,7 +284,8 @@ def _process_book(db, config, logger, book, args, azw3_ok, spaces_on):
             # Spaces on: upload + confirm, kept on disk until the AZW3 is done.
             # Local-only: the build above already wrote epub_path — that's it.
             if spaces_on and not ebook_build.offload(config, book_id, "epub", epub_path,
-                                                     version_basis, drop=False, logger=logger):
+                                                     version_basis, drop=False, logger=logger,
+                                                     book=book):
                 return "error: EPUB upload failed"
             built.append("epub")
 
@@ -296,7 +297,8 @@ def _process_book(db, config, logger, book, args, azw3_ok, spaces_on):
                 else:
                     ebook_build.write_stamp(azw3_path, version_basis)
                     if spaces_on and not ebook_build.offload(config, book_id, "azw3", azw3_path,
-                                                             version_basis, logger=logger):
+                                                             version_basis, logger=logger,
+                                                             book=book):
                         status = f"partial: built {built}, AZW3 upload failed"
                     else:
                         built.append("azw3")

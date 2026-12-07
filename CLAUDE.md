@@ -1211,6 +1211,27 @@ Kindle file effectively undownloadable.
   every half hour. AZW3 builds are now stamped too (`.azw3.ver`); legacy unstamped ones
   rebuild once.
 
+### Object storage providers: Spaces or R2 (`OBJECT_STORE`, added 2026-12-06)
+Public media (covers + derivatives, illustrations, offloaded EPUB/AZW3) goes to one
+S3-compatible bucket: **DigitalOcean Spaces** (`OBJECT_STORE=spaces`, the default) or
+**Cloudflare R2** (`r2`). `SPACES_ENABLED` stays the master switch for either.
+- **Provider-blind callers**: `config.object_store_settings()` fills the same
+  `spaces_*` attributes from `BUCKET_*`/`SPACES_*` or `R2_*`, and `spaces.py` keeps its
+  name and API, so nothing above it branches. Keys are identical on both
+  (`t9/covers/…`, `t9/epub/<id>/<id>-<ver>.epub`), so switching = `copy_object_store.py
+  --from spaces --to r2` + config + restart. An unknown `OBJECT_STORE` disables storage
+  (local serving) rather than crashing every process.
+- **Differences handled in `spaces.py`**: Spaces gets `ACL=public-read` per object; R2
+  has no object ACLs (public = the bucket's custom domain), region `auto`, path-style.
+  Every upload sets `Cache-Control` (a year + `immutable` for versioned ebook keys, an
+  hour for covers/illustrations) and ebooks get a `Content-Disposition` naming the book
+  (`ebook_build.download_name`, shared with the local `FileResponse`).
+- ⚠️ **R2 is served through our Cloudflare zone, so its cache must be purged.**
+  `purge_urls` runs after every overwrite of a mutable key and every delete/prune
+  (withdrawn ebooks must not live on in a year-long cache) — needs `R2_ZONE_ID` +
+  `CF_API_EMAIL`/`CF_API_KEY`, best effort, never raises. A no-op on Spaces.
+- Tests: `tests/test_object_store.py` (stubbed boto3/httpx).
+
 ### Sitemap (`sitemap.py`)
 A Google-compliant XML sitemap of the public reader, rebuilt by cron and served
 as a **static file** — generating one walks every published chapter of every
@@ -1275,7 +1296,8 @@ schema only. Rows older than **60 days** are deleted daily:
 - A session straddling the cutoff loses its older chunks; the API Calls page copes.
 
 ### Database backups
-Daily `mysqldump` of the `t9` database to a **private DigitalOcean Space**, run from
+Daily `mysqldump` of the `t9` database to a **private bucket** (DigitalOcean Space or
+Cloudflare R2 — see below), run from
 this VM (the MySQL grant is host-restricted — `t9@localhost` on the db host is denied,
 so dumps cannot run db-side). Cron: `30 3 * * * /home/mdm/t9/backup_mysql.sh`.
 
@@ -1296,9 +1318,16 @@ so dumps cannot run db-side). Cron: `30 3 * * * /home/mdm/t9/backup_mysql.sh`.
   `--fetch` verifies the sha256 recorded on the object at upload time.
 
 ⚠️ **Never route a dump through `spaces.py`.** That module serves covers/illustrations/
-EPUBs and hardcodes `ACL="public-read"` on both `upload()` and `upload_bytes()` — a dump
-sent through it is world-readable on the CDN. `backup_spaces.py` uploads `ACL="private"`
-to a bucket with no CDN attached.
+EPUBs from a public bucket (`ACL="public-read"` on Spaces; on R2 the whole bucket is
+public through its custom domain) — a dump sent through it is world-readable on the
+CDN. `backup_spaces.py` writes to a separate private bucket with no CDN or domain.
+
+**Spaces or R2.** `backup_spaces.py` picks the provider from `BACKUP_BUCKET_ENDPOINT`:
+an `*.r2.cloudflarestorage.com` host is R2 (region `auto`, path-style, no ACL — R2
+buckets are private by default), anything else is Spaces (`ACL="private"`). An R2
+backup bucket **requires** its own `BACKUP_BUCKET_ACCESS_ID`/`SECRET`; the fallback to
+`BUCKET_*` is Spaces-only, because on R2 those would be the public media bucket's key.
+Retention stays in code (not R2 lifecycle rules) so it is identical on both.
 
 **Retention.** 14 newest dumps, plus the earliest dump of each of the last 6 calendar
 months (~7 GB at ~370 MB/dump; it was ~20 GB before `api_calls` data left the dump).

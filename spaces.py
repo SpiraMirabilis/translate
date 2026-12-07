@@ -1,21 +1,35 @@
 """
-DigitalOcean Spaces (S3-compatible) storage helper.
+S3-compatible object storage for public media: DigitalOcean Spaces or
+Cloudflare R2, chosen by OBJECT_STORE (see config.object_store_settings).
 
 Offloads serving of covers, in-chapter illustrations, and generated EPUBs to a
-Spaces bucket + CDN edge, keeping local files as the source of truth. Every
-operation is a no-op (returns falsy) when Spaces is disabled or unconfigured, so
+bucket + CDN edge, keeping local files as the source of truth. Every
+operation is a no-op (returns falsy) when the store is disabled or unconfigured, so
 callers can wrap writes/deletes unconditionally and the app behaves exactly as
 before in local-only mode.
 
 Object keys mirror the local relative paths under a configurable prefix, e.g.
 local `covers/39.jpg` → key `t9/covers/39.jpg` → CDN
-`https://<cdn-base>/t9/covers/39.jpg`. Credentials come from .env
-(BUCKET_ENDPOINT / BUCKET_ACCESS_ID / BUCKET_SECRET); everything else from
-settings (see settings_store / config.py).
+`https://<cdn-base>/t9/covers/39.jpg`. The keys are the same on both providers,
+so switching is a copy (copy_object_store.py) plus a config change.
+
+Provider differences handled here:
+  * ACL — Spaces needs `public-read` per object; R2 has no object ACLs (public
+    access is the bucket's custom domain), so none is sent.
+  * Endpoint/addressing — Spaces: regional host, virtual-hosted; R2:
+    <account>.r2.cloudflarestorage.com, region "auto", path-style.
+  * Cache — R2's custom domain sits behind Cloudflare's cache, so an object
+    overwritten or deleted under the same key is purged by URL
+    (purge_urls; needs R2_ZONE_ID + CF_API_EMAIL/CF_API_KEY). Versioned
+    ebook keys never change content and are cached for a year.
+
+The module keeps its old name (and the config keeps its spaces_* attribute
+names) so no caller had to change when R2 arrived.
 """
 import os
 import hashlib
 import logging
+import re
 import threading
 from urllib.parse import urlparse
 
@@ -42,14 +56,26 @@ def is_enabled(config=None):
     )
 
 
-def _regional_endpoint(config):
-    """Return the bucket-less regional endpoint boto3 should target.
+def provider(config):
+    """'spaces' or 'r2'."""
+    return (getattr(config, "object_store", None) or "spaces").lower()
 
-    The .env BUCKET_ENDPOINT is bucket-specific
+
+def is_r2(config):
+    return provider(config) == "r2"
+
+
+def _regional_endpoint(config):
+    """Return the bucket-less endpoint boto3 should target.
+
+    Spaces: the .env BUCKET_ENDPOINT is bucket-specific
     (https://<bucket>.<region>.digitaloceanspaces.com); boto3 wants the regional
     host with the bucket passed separately. Derive it from the region, falling
     back to stripping a leading `<bucket>.` from the configured endpoint.
+    R2: the account endpoint, as configured.
     """
+    if is_r2(config):
+        return (config.spaces_endpoint or "").strip().rstrip("/")
     region = config.spaces_region or "nyc3"
     ep = (config.spaces_endpoint or "").strip()
     if ep:
@@ -61,31 +87,39 @@ def _regional_endpoint(config):
     return f"https://{region}.digitaloceanspaces.com"
 
 
+def make_client(config):
+    """A new (uncached) boto3 S3 client for this config's provider. Raises."""
+    import boto3
+    from botocore.config import Config as _BotoConfig
+    r2 = is_r2(config)
+    if r2 and not (config.spaces_endpoint or "").strip():
+        raise ValueError("R2 has no endpoint (set R2_ACCOUNT_ID or R2_ENDPOINT)")
+    return boto3.client(
+        "s3",
+        endpoint_url=_regional_endpoint(config),
+        region_name="auto" if r2 else (config.spaces_region or "nyc3"),
+        aws_access_key_id=config.spaces_access_key,
+        aws_secret_access_key=config.spaces_secret_key,
+        config=_BotoConfig(s3={"addressing_style": "path" if r2 else "virtual"}),
+    )
+
+
 def _get_client(config):
     """Return a cached boto3 S3 client, or None if disabled/unavailable."""
     global _client, _client_cfg
     if not is_enabled(config):
         return None
-    key = (config.spaces_endpoint, config.spaces_access_key,
+    key = (provider(config), config.spaces_endpoint, config.spaces_access_key,
            config.spaces_secret_key, config.spaces_region)
     with _lock:
         if _client is not None and _client_cfg == key:
             return _client
         try:
-            import boto3
-            from botocore.config import Config as _BotoConfig
-            _client = boto3.client(
-                "s3",
-                endpoint_url=_regional_endpoint(config),
-                region_name=config.spaces_region or "nyc3",
-                aws_access_key_id=config.spaces_access_key,
-                aws_secret_access_key=config.spaces_secret_key,
-                config=_BotoConfig(s3={"addressing_style": "virtual"}),
-            )
+            _client = make_client(config)
             _client_cfg = key
             return _client
         except Exception as e:
-            _logger.error(f"Failed to init Spaces client: {e}")
+            _logger.error(f"Failed to init {provider(config)} client: {e}")
             _client = None
             return None
 
@@ -110,13 +144,63 @@ def url_for_relpath(config, rel_path):
     return public_url(config, key_for(config, rel_path))
 
 
-def upload(config, local_path, key, content_type=None):
-    """Upload a local file to Spaces under `key` (public-read). Returns True on success."""
+# Versioned ebook keys (epub/<id>/<id>-<ver>.epub) never change content, so
+# the edge may keep them for a year. Everything else (covers, derivatives,
+# illustrations) is overwritten under a stable key; an hour bounds the
+# staleness where no purge runs (Spaces' CDN).
+CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
+CACHE_MUTABLE = "public, max-age=3600"
+
+
+def _rel_of_key(config, key):
+    prefix = (config.spaces_prefix or "").strip("/")
+    if prefix and key.startswith(prefix + "/"):
+        return key[len(prefix) + 1:]
+    return key
+
+
+def is_versioned_key(config, key):
+    """True for the immutable, version-named ebook keys."""
+    return _rel_of_key(config, key).split("/", 1)[0] in ("epub", "azw3")
+
+
+def cache_control(config, key):
+    return CACHE_IMMUTABLE if is_versioned_key(config, key) else CACHE_MUTABLE
+
+
+def content_disposition(download_name):
+    """`attachment` header naming the download, RFC 6266: an ASCII fallback
+    plus a UTF-8 filename* (S3 header values must be ASCII)."""
+    from urllib.parse import quote
+    import unicodedata
+    name = re.sub(r'[\r\n\x00/\\"]+', "_", download_name or "").strip() or "download"
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    ascii_name = re.sub(r"[^A-Za-z0-9._ ()-]+", "_", ascii_name).strip() or "download"
+    if ascii_name == name:
+        return f'attachment; filename="{ascii_name}"'
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
+def put_args(config, key, content_type, download_name=None):
+    """Extra PutObject arguments for this provider and key."""
+    args = {"ContentType": content_type, "CacheControl": cache_control(config, key)}
+    if not is_r2(config):
+        args["ACL"] = "public-read"       # R2 has no object ACLs
+    if download_name:
+        args["ContentDisposition"] = content_disposition(download_name)
+    return args
+
+
+def upload(config, local_path, key, content_type=None, download_name=None):
+    """Upload a local file under `key` (publicly readable). Returns True on success.
+
+    `download_name` sets Content-Disposition, so a CDN download is saved under
+    that name instead of the key's basename."""
     client = _get_client(config)
     if client is None:
         return False
     if not os.path.exists(local_path):
-        _logger.warning(f"Spaces upload skipped, missing file: {local_path}")
+        _logger.warning(f"Object upload skipped, missing file: {local_path}")
         return False
     if not content_type:
         import mimetypes
@@ -125,12 +209,13 @@ def upload(config, local_path, key, content_type=None):
         with open(local_path, "rb") as f:
             client.put_object(
                 Bucket=config.spaces_bucket, Key=key, Body=f,
-                ACL="public-read", ContentType=content_type,
+                **put_args(config, key, content_type, download_name),
             )
-        return True
     except Exception as e:
-        _logger.error(f"Spaces upload failed ({key}): {e}")
+        _logger.error(f"{provider(config)} upload failed ({key}): {e}")
         return False
+    _purge_overwritten(config, [key])
+    return True
 
 
 def upload_relpath(config, rel_path, content_type=None):
@@ -142,19 +227,66 @@ def upload_relpath(config, rel_path, content_type=None):
 
 
 def upload_bytes(config, data, key, content_type="application/octet-stream"):
-    """Upload raw bytes to Spaces under `key` (public-read). Returns True on success."""
+    """Upload raw bytes under `key` (publicly readable). Returns True on success."""
     client = _get_client(config)
     if client is None:
         return False
     try:
         client.put_object(
             Bucket=config.spaces_bucket, Key=key, Body=data,
-            ACL="public-read", ContentType=content_type,
+            **put_args(config, key, content_type),
         )
-        return True
     except Exception as e:
-        _logger.error(f"Spaces upload_bytes failed ({key}): {e}")
+        _logger.error(f"{provider(config)} upload_bytes failed ({key}): {e}")
         return False
+    _purge_overwritten(config, [key])
+    return True
+
+
+# ---------------------------------------------------------------- cache purge
+
+_PURGE_BATCH = 30          # URLs per purge request (the lowest plan limit)
+_PURGE_TIMEOUT = 5.0
+
+
+def _purge_overwritten(config, keys):
+    """Purge mutable keys after an overwrite (a first upload of a new key
+    purges a cached 404, which Cloudflare also caches)."""
+    keys = [k for k in keys if not is_versioned_key(config, k)]
+    if keys:
+        purge_urls(config, keys)
+
+
+def purge_urls(config, keys):
+    """Best-effort purge of these keys' public URLs from Cloudflare's cache.
+
+    Only meaningful on R2 (served through our zone); a no-op on Spaces and
+    when R2_ZONE_ID or CF_API_EMAIL/CF_API_KEY are missing. Never raises.
+    Returns the number of URLs Cloudflare accepted."""
+    if not is_r2(config) or not keys:
+        return 0
+    zone = (getattr(config, "r2_zone_id", "") or "").strip()
+    email = os.getenv("CF_API_EMAIL", "").strip()
+    api_key = os.getenv("CF_API_KEY", "").strip()
+    if not (zone and email and api_key):
+        _logger.debug("R2 purge skipped: R2_ZONE_ID / CF_API_EMAIL / CF_API_KEY not set")
+        return 0
+    urls = [u for u in (public_url(config, k) for k in keys) if u]
+    done = 0
+    try:
+        import httpx
+        headers = {"X-Auth-Email": email, "X-Auth-Key": api_key}
+        for i in range(0, len(urls), _PURGE_BATCH):
+            batch = urls[i:i + _PURGE_BATCH]
+            r = httpx.post(f"https://api.cloudflare.com/client/v4/zones/{zone}/purge_cache",
+                           json={"files": batch}, headers=headers, timeout=_PURGE_TIMEOUT)
+            if r.status_code == 200 and r.json().get("success"):
+                done += len(batch)
+            else:
+                _logger.warning(f"R2 cache purge failed ({r.status_code}): {r.text[:200]}")
+    except Exception as e:
+        _logger.warning(f"R2 cache purge failed: {e}")
+    return done
 
 
 class SpacesUnavailable(Exception):
@@ -214,10 +346,11 @@ def delete(config, key):
         return False
     try:
         client.delete_object(Bucket=config.spaces_bucket, Key=key)
-        return True
     except Exception as e:
-        _logger.error(f"Spaces delete failed ({key}): {e}")
+        _logger.error(f"{provider(config)} delete failed ({key}): {e}")
         return False
+    purge_urls(config, [key])
+    return True
 
 
 def delete_relpath(config, rel_path):
@@ -257,6 +390,7 @@ def prune_epub_versions(config, book_id, keep_key):
             if objs:
                 client.delete_objects(Bucket=config.spaces_bucket, Delete={"Objects": objs})
                 deleted += len(objs)
+                purge_urls(config, [o["Key"] for o in objs])
     except Exception as e:
         _logger.error(f"Spaces prune_epub_versions failed ({key_prefix}): {e}")
     return deleted
@@ -281,6 +415,7 @@ def prune_azw3_versions(config, book_id, keep_key):
             if objs:
                 client.delete_objects(Bucket=config.spaces_bucket, Delete={"Objects": objs})
                 deleted += len(objs)
+                purge_urls(config, [o["Key"] for o in objs])
     except Exception as e:
         _logger.error(f"Spaces prune_azw3_versions failed ({key_prefix}): {e}")
     return deleted
@@ -300,6 +435,7 @@ def delete_prefix(config, rel_prefix):
             if objs:
                 client.delete_objects(Bucket=config.spaces_bucket, Delete={"Objects": objs})
                 deleted += len(objs)
+                purge_urls(config, [o["Key"] for o in objs])
     except Exception as e:
         _logger.error(f"Spaces delete_prefix failed ({key_prefix}): {e}")
     return deleted

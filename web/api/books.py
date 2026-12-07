@@ -465,6 +465,7 @@ def delete_book(book_id: int):
         if spaces.is_enabled(cfg):
             spaces.delete_prefix(cfg, f"illustrations/{book_id}")
             spaces.delete_prefix(cfg, f"epub/{book_id}")
+            spaces.delete_prefix(cfg, f"azw3/{book_id}")
     except Exception:
         pass
     return {"status": "ok"}

@@ -236,7 +236,7 @@ class FakeSpaces:
         monkeypatch.setattr(spaces, "prune_azw3_versions", self._pruner("azw3"))
         return self
 
-    def upload(self, config, local_path, key, content_type=None):
+    def upload(self, config, local_path, key, content_type=None, download_name=None):
         if self.fail_upload:
             return False
         with open(local_path, "rb") as fh:

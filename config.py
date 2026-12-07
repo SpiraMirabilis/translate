@@ -3,6 +3,60 @@ import json
 import os
 from providers import create_provider, get_factory
 
+OBJECT_STORE_PROVIDERS = ("spaces", "r2")
+
+
+def object_store_settings(provider=None, env=None):
+    """The object-store attributes TranslationConfig carries, for `provider`
+    (default: OBJECT_STORE, else "spaces"), read from `env` (default os.environ).
+
+    Both providers fill the same spaces_* names, so spaces.py and its callers
+    are provider-blind. SPACES_ENABLED stays the master switch for either.
+
+      spaces: BUCKET_ENDPOINT / BUCKET_ACCESS_ID / BUCKET_SECRET, SPACES_BUCKET,
+              SPACES_REGION, SPACES_PREFIX, SPACES_CDN_BASE
+      r2:     R2_ACCOUNT_ID (or R2_ENDPOINT), R2_ACCESS_KEY_ID,
+              R2_SECRET_ACCESS_KEY, R2_BUCKET, R2_PREFIX, R2_PUBLIC_BASE,
+              R2_ZONE_ID (for cache purges of overwritten objects)
+    """
+    env = os.environ if env is None else env
+    get = lambda k, d="": (env.get(k) or d).strip()
+    provider = (provider or get("OBJECT_STORE", "spaces")).lower()
+    enabled = get("SPACES_ENABLED", "0").lower() in ("1", "true", "yes")
+    if provider not in OBJECT_STORE_PROVIDERS:
+        # Not a crash: every process (and the watchdog's restarts) would die on
+        # a typo. Off = local serving, the documented safe mode.
+        import logging
+        logging.getLogger("config").error(
+            f"OBJECT_STORE={provider!r} is not one of {OBJECT_STORE_PROVIDERS}; "
+            "object storage disabled, serving media locally")
+        provider, enabled = "spaces", False
+    common = {"object_store": provider, "spaces_enabled": enabled}
+    if provider == "r2":
+        account = get("R2_ACCOUNT_ID")
+        endpoint = get("R2_ENDPOINT") or (
+            f"https://{account}.r2.cloudflarestorage.com" if account else "")
+        return {**common,
+                "spaces_endpoint": endpoint,
+                "spaces_access_key": get("R2_ACCESS_KEY_ID"),
+                "spaces_secret_key": get("R2_SECRET_ACCESS_KEY"),
+                "spaces_bucket": get("R2_BUCKET", "t9-media"),
+                "spaces_region": "auto",
+                "spaces_prefix": get("R2_PREFIX", "t9"),
+                "spaces_cdn_base": get("R2_PUBLIC_BASE"),
+                "r2_zone_id": get("R2_ZONE_ID")}
+    return {**common,
+            "spaces_endpoint": get("BUCKET_ENDPOINT"),     # e.g. https://spiraspira.nyc3.digitaloceanspaces.com
+            "spaces_access_key": get("BUCKET_ACCESS_ID"),
+            "spaces_secret_key": get("BUCKET_SECRET"),
+            "spaces_bucket": get("SPACES_BUCKET", "spiraspira"),
+            "spaces_region": get("SPACES_REGION", "nyc3"),
+            "spaces_prefix": get("SPACES_PREFIX", "t9"),
+            "spaces_cdn_base": get("SPACES_CDN_BASE",
+                                   "https://spiraspira.nyc3.cdn.digitaloceanspaces.com"),
+            "r2_zone_id": ""}
+
+
 class TranslationConfig:
     """Configuration class for translation settings"""
     
@@ -99,16 +153,12 @@ class TranslationConfig:
         self.ses_access_key = os.getenv("SES_ACCESS_KEY_ID", "")
         self.ses_secret_key = os.getenv("SES_SECRET_ACCESS_KEY", "")
 
-        # DigitalOcean Spaces (S3-compatible) CDN offload for covers/illustrations/EPUBs.
-        # Secrets live in .env; the rest are non-secret settings (settings_store).
-        self.spaces_enabled = os.getenv("SPACES_ENABLED", "0").lower() in ("1", "true", "yes")
-        self.spaces_endpoint = os.getenv("BUCKET_ENDPOINT", "")     # e.g. https://nyc3.digitaloceanspaces.com
-        self.spaces_access_key = os.getenv("BUCKET_ACCESS_ID", "")
-        self.spaces_secret_key = os.getenv("BUCKET_SECRET", "")
-        self.spaces_bucket = os.getenv("SPACES_BUCKET", "spiraspira")
-        self.spaces_region = os.getenv("SPACES_REGION", "nyc3")
-        self.spaces_prefix = os.getenv("SPACES_PREFIX", "t9")
-        self.spaces_cdn_base = os.getenv("SPACES_CDN_BASE", "https://spiraspira.nyc3.cdn.digitaloceanspaces.com")
+        # S3-compatible object store for covers/illustrations/EPUBs — DigitalOcean
+        # Spaces or Cloudflare R2 (OBJECT_STORE). Every key lives in .env only.
+        # The spaces_* attribute names are kept for both providers so callers
+        # never branch; see object_store_settings().
+        for attr, value in object_store_settings().items():
+            setattr(self, attr, value)
 
         # Translation settings (now per-provider via models.json)
         # Legacy fallback for MAX_CHARS env var if needed
