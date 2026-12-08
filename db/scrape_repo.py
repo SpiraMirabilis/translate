@@ -177,17 +177,17 @@ class ScrapeRepo:
             for n, title in cursor.fetchall():
                 if title and title != "Untitled":
                     out.setdefault(n, title)
+            # The heading lives in chapters.source_heading once save_chapter (or
+            # the 2026-12-04 sweep) took it off the text; an unswept chapter
+            # still carries it as the first line of its source.
             cursor.execute(
-                "SELECT chapter_number, untranslated_content FROM chapters WHERE book_id = ? "
-                "ORDER BY chapter_number DESC LIMIT ?", (book_id, limit))
-            for n, content in cursor.fetchall():
-                if n in out or not content:
+                "SELECT chapter_number, source_heading, SUBSTR(untranslated_content, 1, 400) "
+                "FROM chapters WHERE book_id = ? ORDER BY chapter_number DESC LIMIT ?",
+                (book_id, limit))
+            for n, heading, head in cursor.fetchall():
+                if n in out:
                     continue
-                try:
-                    lines = json.loads(content) if content.lstrip().startswith("[") else content.splitlines()
-                except ValueError:
-                    lines = content.splitlines()
-                first = next((ln.strip() for ln in lines if isinstance(ln, str) and ln.strip()), "")
+                first = (heading or "").strip() or _first_source_line(head or "")
                 if 0 < len(first) <= 40:
                     out[n] = first
         return out

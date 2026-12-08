@@ -344,6 +344,16 @@ def test_source_titles_at_reads_queue_and_saved_heads(db, book):
     assert scrape_sync.held_title_keys(db, book, 5) == set()
 
 
+def test_recent_source_titles_reads_moved_heading(db, book):
+    # A translation without its own heading: save_chapter moves "# 第7章 丙"
+    # into chapters.source_heading, and the source opens in prose. Auto-link
+    # matches the TOC against these titles, so it must still see the heading.
+    db.save_chapter(book, 7, "Ch7", ["# 第7章 丙", "南海西道防城，一场春雨。"], ["Spring rain."])
+    # One still carrying its heading in the text (mirrored in the translation).
+    db.save_chapter(book, 8, "Ch8", ["# 第8章 丁", "正文"], ["# Chapter 8", "text"])
+    assert db.recent_source_titles(book) == {7: "# 第7章 丙", 8: "# 第8章 丁"}
+
+
 def test_number_chapters_retry_skips_by_url_not_number():
     # A retry re-ingests from the top: the first copy of 119 was queued before
     # the failure, the repost wasn't. The repost must still go in.
