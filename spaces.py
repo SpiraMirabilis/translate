@@ -137,11 +137,45 @@ def public_url(config, key):
     return f"{base}/{key}" if base else None
 
 
-def url_for_relpath(config, rel_path):
-    """Convenience: CDN URL for a local relative path, or None if disabled."""
+def media_version(local_path):
+    """Short version token for a local media file, from its mtime and size.
+
+    Appended to CDN URLs as ?v=<token> (url_for_relpath(versioned=True)), so
+    a replaced cover or illustration gets a new URL and no browser or edge
+    copy of the old one is ever served for it. A stat, not a content hash:
+    it runs per cover per payload, and originals are multi-MB PNGs. Any
+    rewrite of the file (re-upload, regenerated derivative) changes it.
+    None when the file is missing — the URL is then left unversioned.
+    """
+    try:
+        st = os.stat(local_path)
+    except OSError:
+        return None
+    import hashlib
+    return hashlib.sha1(f"{st.st_mtime_ns}:{st.st_size}".encode()).hexdigest()[:10]
+
+
+def versioned_url(url, local_path):
+    """`url` with ?v=<media_version(local_path)>, or unchanged without one."""
+    v = media_version(local_path) if url else None
+    if not v:
+        return url
+    return f"{url}{'&' if '?' in url else '?'}v={v}"
+
+
+def url_for_relpath(config, rel_path, versioned=False):
+    """Convenience: CDN URL for a local relative path, or None if disabled.
+
+    versioned=True appends ?v=<token> from the local file (media_version):
+    what every page and payload links, so a replacement is a new URL. The
+    bare URL stays valid (R2/Spaces ignore the query) for links we don't
+    control — NovelUpdates, pasted BBCode."""
     if not is_enabled(config) or not rel_path:
         return None
-    return public_url(config, key_for(config, rel_path))
+    url = public_url(config, key_for(config, rel_path))
+    if versioned:
+        url = versioned_url(url, os.path.join(config.script_dir, rel_path))
+    return url
 
 
 # Versioned ebook keys (epub/<id>/<id>-<ver>.epub) never change content, so
@@ -222,7 +256,7 @@ def upload(config, local_path, key, content_type=None, download_name=None):
     except Exception as e:
         _logger.error(f"{provider(config)} upload failed ({key}): {e}")
         return False
-    _purge_overwritten(config, [key])
+    _purge_overwritten(config, [key], local_path)
     return True
 
 
@@ -279,21 +313,33 @@ _PURGE_BATCH = 30          # URLs per purge request (the lowest plan limit)
 _PURGE_TIMEOUT = 5.0
 
 
-def _purge_overwritten(config, keys):
+def _purge_overwritten(config, keys, local_path=None):
     """Purge mutable keys after an overwrite (a first upload of a new key
-    purges a cached 404, which Cloudflare also caches)."""
+    purges a cached 404, which Cloudflare also caches).
+
+    With `local_path` (a single key's source file) the ?v= URL for the new
+    version is purged too: a payload can name that URL between the local
+    write and the upload finishing, and a request in that window would cache
+    the *old* object under the new version for a year."""
     keys = [k for k in keys if not is_versioned_key(config, k)]
-    if keys:
-        purge_urls(config, keys)
+    if not keys:
+        return
+    extra = []
+    if local_path and len(keys) == 1:
+        url = public_url(config, keys[0])
+        vurl = versioned_url(url, local_path)
+        if vurl and vurl != url:
+            extra.append(vurl)
+    purge_urls(config, keys, extra_urls=extra)
 
 
-def purge_urls(config, keys):
+def purge_urls(config, keys, extra_urls=()):
     """Best-effort purge of these keys' public URLs from Cloudflare's cache.
 
     Only meaningful on R2 (served through our zone); a no-op on Spaces and
     when R2_ZONE_ID or CF_API_EMAIL/CF_API_KEY are missing. Never raises.
     Returns the number of URLs Cloudflare accepted."""
-    if not is_r2(config) or not keys:
+    if not is_r2(config) or not (keys or extra_urls):
         return 0
     zone = (getattr(config, "r2_zone_id", "") or "").strip()
     email = os.getenv("CF_API_EMAIL", "").strip()
@@ -301,7 +347,7 @@ def purge_urls(config, keys):
     if not (zone and email and api_key):
         _logger.debug("R2 purge skipped: R2_ZONE_ID / CF_API_EMAIL / CF_API_KEY not set")
         return 0
-    urls = [u for u in (public_url(config, k) for k in keys) if u]
+    urls = [u for u in (public_url(config, k) for k in keys) if u] + list(extra_urls)
     done = 0
     try:
         import httpx

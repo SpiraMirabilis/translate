@@ -201,8 +201,40 @@ def test_r2_overwrite_purges_the_public_url(s3, purges, tmp_path):
     f = tmp_path / "c.webp"
     f.write_bytes(b"x")
     assert spaces.upload(cfg(R2_ENV), str(f), "t9/covers/1_medium.webp")
+    v = spaces.media_version(str(f))
+    # The bare URL and the ?v= URL pages will now link.
     assert purges == [("https://api.cloudflare.com/client/v4/zones/zone9/purge_cache",
-                       ["https://media.example.org/t9/covers/1_medium.webp"])]
+                       ["https://media.example.org/t9/covers/1_medium.webp",
+                        f"https://media.example.org/t9/covers/1_medium.webp?v={v}"])]
+
+
+def test_versioned_media_url_changes_when_the_file_is_rewritten(tmp_path):
+    c = cfg(R2_ENV)
+    c.script_dir = str(tmp_path)
+    (tmp_path / "covers").mkdir()
+    f = tmp_path / "covers" / "1_medium.webp"
+    assert spaces.url_for_relpath(c, "covers/1_medium.webp", versioned=True) == \
+        "https://media.example.org/t9/covers/1_medium.webp"      # no file → bare
+    f.write_bytes(b"first")
+    a = spaces.url_for_relpath(c, "covers/1_medium.webp", versioned=True)
+    assert a.startswith("https://media.example.org/t9/covers/1_medium.webp?v=")
+    assert spaces.url_for_relpath(c, "covers/1_medium.webp", versioned=True) == a
+    f.write_bytes(b"second, longer")
+    b = spaces.url_for_relpath(c, "covers/1_medium.webp", versioned=True)
+    assert b != a and b.split("?")[0] == a.split("?")[0]
+    assert spaces.url_for_relpath(c, "covers/1_medium.webp") == a.split("?")[0]
+
+
+def test_payload_cover_urls_are_versioned(tmp_path):
+    from types import SimpleNamespace
+    from web.services import media_urls
+    c = cfg(R2_ENV)
+    c.script_dir = str(tmp_path)
+    (tmp_path / "covers").mkdir()
+    for name in ("4.png", "4_medium.webp", "4_thumb.webp"):
+        (tmp_path / "covers" / name).write_bytes(name.encode())
+    urls = media_urls.cover_urls(SimpleNamespace(config=c), {"id": 4, "cover_image": "covers/4.png"})
+    assert all("?v=" in u for u in urls), urls
 
 
 def test_versioned_upload_is_not_purged(s3, purges, tmp_path):
@@ -298,7 +330,6 @@ def test_backup_r2_refuses_the_public_media_key(monkeypatch):
 def test_copy_script_spots_ebooks(key, match):
     m = copy_object_store.EBOOK_KEY_RE.search(key)
     assert (m.groups() if m else None) == match
-
 
 
 # ---------------------------------------------------------------- mirror_relpath

@@ -13,12 +13,14 @@ from fastapi.responses import FileResponse, RedirectResponse
 
 
 def cdn_url(db, rel_path):
-    """CDN URL for a local relative media path, or None when Spaces is disabled."""
+    """Versioned CDN URL (…?v=<token>) for a local relative media path, or None
+    when Spaces is disabled. The token changes whenever the file is rewritten,
+    so a replaced cover is a new URL to every browser and edge cache."""
     if not rel_path:
         return None
     try:
         import spaces
-        return spaces.url_for_relpath(db.config, rel_path)
+        return spaces.url_for_relpath(db.config, rel_path, versioned=True)
     except Exception:
         return None
 
@@ -63,7 +65,8 @@ def illustration_map(db, book_id, *line_lists, fallback_local: bool = False):
                 row = db.get_book_illustration(book_id, mid)
                 if row and row.get("filename"):
                     if spaces_on:
-                        out[mid] = spaces.url_for_relpath(db.config, row["filename"])
+                        out[mid] = spaces.url_for_relpath(db.config, row["filename"],
+                                                          versioned=True)
                     else:
                         out[mid] = f"/api/public/books/{book_id}/illustration/{mid}"
         return out or None

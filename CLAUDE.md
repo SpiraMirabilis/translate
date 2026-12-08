@@ -1230,6 +1230,17 @@ S3-compatible bucket: **DigitalOcean Spaces** (`OBJECT_STORE=spaces`, the defaul
   (`ebook_build.download_name`, shared with the local `FileResponse`). The header is
   stored per object: `set_cache_headers.py [--dry-run]` rewrites existing objects'
   metadata in place after the policy changes (ran 2026-12-08).
+- **Media URLs are versioned** (2026-12-08): every cover/illustration URL we emit
+  (payloads, inline page data, SSR/og:image — all via `media_urls.cdn_url` /
+  `illustration_map` → `spaces.url_for_relpath(versioned=True)`) carries
+  `?v=<media_version>` = a hash of the local file's mtime + size. A replaced cover is a
+  new URL, so no browser or edge copy of the old one can be served for it. The bucket
+  key is unchanged (R2/Spaces ignore the query), so the bare URL keeps working for links
+  we don't control (NovelUpdates, BBCode, the CDN 302 from `/cover` routes). `upload()`
+  purges the bare URL *and* the new `?v=` URL (a payload can name it before the upload
+  lands). ⚠️ A cover replacement must regenerate its derivatives —
+  `cover_images.generate_all` always rebuilds (book 180/193 served the first upload's
+  medium/thumb for days because it used to skip existing files).
 - ⚠️ **R2 is served through our Cloudflare zone, so its cache must be purged.**
   `purge_urls` runs after every overwrite of a mutable key and every delete/prune
   (withdrawn ebooks must not live on in a year-long cache) — needs `R2_ZONE_ID` +
