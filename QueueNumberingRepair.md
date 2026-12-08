@@ -129,3 +129,76 @@ real chapters: renumber, never drop.
 - Ch1–1171 complete: 1–100 saved, 101–1171 queued in order.
 - Six titles tidied. All rows Simplified, no watermarks, warnings cleared.
 - Recorded in `NewBookWorkup.md` (the book 188 row).
+
+## 2026-12-06: every book with scraper warnings (31 books)
+
+Survey with `python3 logs/queue_numbering/warn_survey.py [BOOK ...] [--all-breaks]`.
+It lines up each warned book's stored TOC against what we hold, both queued and saved.
+Its title matching mis-pairs chapters that share a title (book 140 has 第十六章 各凭本事
+and 第1439章 各凭本事), so read every "break" by text before acting on it. Most
+of its saved-chapter flags were false: TOC titles get truncated, and many saved
+chapters carry no heading.
+
+**What the warnings turned out to be:**
+
+- **An author's note with a chapter number** gets queued as a chapter.
+  - 25: 第一千一百二十章：请假条 caused 1109–1120 to be queued after 1731.
+  - 187: a 请假条 headed 第111章.
+  - Fix: remove the row.
+- **A repeated or restarted heading.**
+  - 83: 第425章 ×2.
+  - 140: the author restarted at 1472.
+  - 178: 1080 ×2.
+  - 184: 573–576, 590 and 624 repeated, plus skips.
+  - 177: 1237, 1386–1405 and "14176".
+  - Fix: renumber in position order (each row = previous + 1), or by TOC position.
+    On a live book, also set `number_offset` and `cursor_number`.
+- **Parts sharing a number** (131: 上/中/下). Each part gets its own number.
+- **Merged chapters.** The scraper ran two chapters into one.
+  - jpxs123: headings ending in `，`/`。` (156).
+  - 52shuku pagination (166).
+  - An author posting into the wrong chapter (171).
+  - twkan: no heading at all (138).
+  - Queued merges: split the row. Saved merges: `split_saved_chapter.py` (below).
+- **The same chapter stored twice in one saved chapter** (137 ch119, 139 ch398). Keep the
+  later copy and requeue as a retranslation.
+- **A second chapter with the same number, skipped** (135's two 第199章). Appended to
+  saved ch199 and retranslated. Renumbering saved 200–327 would have moved 128
+  NovelUpdates releases.
+- **A degraded repost queued under the next number** (135 ch705, 90% line overlap with
+  704). Removed.
+- **Holds from one truncated TOC read** (174, 177: 77–80 entries instead of 254 / 1,698).
+  Clear `hold_reason`; don't relink. A manual link sets `cursor_unverified`, and the
+  next catch-up would hold the book again.
+- **Stale or benign warnings**: the author skipped a number for 上架感言, a site listed
+  a duplicate block (17), or a twkan TOC dropped a chapter we hold (23). Just clear them.
+
+**Tools:**
+
+- `logs/queue_numbering/apply_group_a.py` holds the queue fixes above. It asserts the
+  expected change counts, rewrites the 第N章 in each title, and reorders positions
+  (two-phase, because positions are globally UNIQUE).
+- `logs/queue_numbering/split_saved_chapter.py BOOK CH NEW [--apply]` splits a saved
+  chapter at its inner 第NEW章 / "Chapter NEW" heading:
+  - The heading becomes the new chapter's title and `source_heading`.
+  - The new chapter takes CH's model and CH's `published_at`, so it doesn't surface
+    as a new release.
+  - Footnotes after the split move with their occurrence recounted.
+  - The pre-split text is kept as a manual revision and in
+    `logs/chapter_splits/b<BOOK>_ch<CH>.json`.
+  - `--no-heading --src-idx I --tr-idx J --title … --src-title …` handles a merge with
+    no heading line. `--drop-tr` removes stray lines (138 ch370 had two footnote
+    definitions mid-text).
+- Fetch a single source chapter through the scraper with
+  `make_client().chapters(book_url, from_url=chapter_url, max_chapters=1, priority=1000)`.
+
+**Saved chapters changed (all approved by the user):**
+
+- Splits: 156 ×9 (152, 328, 398, 525, 640, 843, 858, 861, 869 → +1), 166 ch132→133,
+  171 ch174→178, 138 ch383→384.
+- 138 ch370: the 你居然想牛我 half became ch373, and 373–376 moved to 374–377. NU c373–c376
+  stay keyed by number; NU's links resolve by number, so they still read in order.
+- 25 ch797 deleted (it was a 请假条). The real 779–797 were backfilled.
+- 93: the author's real 第196章 was never fetched (our ch68 is a note, so 69–196 run one
+  ahead). Appended to our ch196 and requeued as a retranslation, like 135's ch199.
+- 144: ch53 isn't on wfxs, and no other source was found. Left as a gap (user, 2026-12-06).
