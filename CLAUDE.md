@@ -1286,6 +1286,11 @@ public book (~38k URLs, ~20s, 5 MB), so no crawler may trigger a build.
   host; RSS feeds emit canonical `/library/*` links directly. `app_factory` splices
   an absolute `<link rel="canonical">`, JSON-LD, `#ssr` content, `#site-data`, and
   route data (`#library-data` / `#book-data` / `#chapter-data`) into served HTML.
+  `#ssr` is **hidden while the SPA boots** (2026-12-08): its first-child script marks
+  `<html data-ssr-hide>` in module-capable browsers, so readers don't see a bare book
+  list flash before React mounts; the mark lifts after `seo_html.SSR_REVEAL_MS` (4 s) if
+  `#ssr` is still there. No JS / no module support / non-rendering crawlers see it as
+  before. Checked on deva with `~/t9shots/run.sh normal|nojs|blocked`.
 - **Crawl hygiene** (2026-12-04): generated pages carry a weak `ETag` and answer
   `If-None-Match` with a 304 (`_conditional` in `app_factory`; the 304 keeps the 200's
   `Cache-Control`); every `/api/` JSON response is `X-Robots-Tag: noindex` (still

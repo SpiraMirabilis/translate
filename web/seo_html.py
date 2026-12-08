@@ -46,14 +46,31 @@ _TITLE_RE = re.compile(r"<title>.*?</title>", re.DOTALL)
 # saved theme (localStorage 'reader-prefs', useReaderPrefs.js — default
 # 'dark') onto <html data-ssr-theme>. With JS off there is no attribute and
 # the block stays light, which is what e-ink readers want.
+#
+# Hidden while the SPA boots: the block exists for crawlers and for browsers
+# that can't run the app, but a modern browser would otherwise flash it (a bare
+# book list on the Library) for the half second before React mounts and
+# App.jsx removes it. So the same script marks <html data-ssr-hide> when the
+# browser supports ES modules — i.e. it is about to run the bundle — and the
+# style below hides the block. If the block is still in the page after
+# SSR_REVEAL_MS (the bundle failed, or a very slow connection), the mark is
+# removed and the block shows after all. No JS, or no module support (old
+# e-ink browsers) → never marked, shown from first paint as before. Crawlers
+# that don't run JS read the raw HTML, where nothing is hidden.
+SSR_REVEAL_MS = 4000
 _THEME_SCRIPT = (
-    "<script>(function(){var t='dark';try{var p=JSON.parse(localStorage.getItem('reader-prefs')||'{}');"
+    "<script>(function(){var d=document.documentElement,t='dark';"
+    "try{var p=JSON.parse(localStorage.getItem('reader-prefs')||'{}');"
     "if(p.theme==='light'||p.theme==='sepia')t=p.theme}catch(e){}"
-    "document.documentElement.setAttribute('data-ssr-theme',t)})()</script>"
+    "d.setAttribute('data-ssr-theme',t);"
+    "if('noModule' in document.createElement('script')){d.setAttribute('data-ssr-hide','');"
+    "setTimeout(function(){if(document.getElementById('ssr'))d.removeAttribute('data-ssr-hide')},"
+    + str(SSR_REVEAL_MS) + ")}})()</script>"
 )
 
 _STYLE = (
     "<style>"
+    "html[data-ssr-hide] #ssr{display:none}"
     "#ssr{background:#fff;color:#111;font-family:Georgia,'Times New Roman',serif;"
     "max-width:42rem;margin:0 auto;padding:24px 16px;line-height:1.6;font-size:18px}"
     "html[data-ssr-theme=dark] #ssr{background:#0f172a;color:#e2e8f0}"

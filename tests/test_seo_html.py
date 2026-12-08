@@ -319,3 +319,14 @@ def test_pages_carry_social_tags_and_chapter_dates():
     html = seo_html.splice("<html><head><title>x</title></head><body></body></html>", book)
     assert '<meta property="og:type" content="book" />' in html
     assert '<meta name="twitter:card" content="summary_large_image" />' in html
+
+
+def test_ssr_block_hides_while_the_spa_boots_and_reveals_if_it_never_mounts():
+    """Module-capable browsers mark <html data-ssr-hide> (the bundle is about
+    to replace the block, so don't flash it); the mark is lifted if #ssr is
+    still there after SSR_REVEAL_MS. Without JS nothing is hidden."""
+    body = seo_html.about_page("Boonnovels", "")["html"]
+    assert body.startswith('<div id="ssr"><script>')          # runs before any content
+    assert "html[data-ssr-hide] #ssr{display:none}" in body
+    assert "'noModule' in document.createElement('script')" in body
+    assert f"removeAttribute('data-ssr-hide')}},{seo_html.SSR_REVEAL_MS})" in body
