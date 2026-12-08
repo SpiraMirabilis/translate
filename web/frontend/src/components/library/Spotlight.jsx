@@ -30,7 +30,7 @@ export default function Spotlight({ book, chapter, t, themeName }) {
           <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-amber-300">
             <Star size={11} fill="currentColor" strokeWidth={0} /> Editor&apos;s choice
           </p>
-          <h2 className="mt-1.5 font-serif text-xl font-semibold leading-tight text-white sm:text-3xl line-clamp-2">
+          <h2 className="mt-1.5 font-serif text-xl font-semibold leading-[1.4] text-white sm:text-3xl line-clamp-2">
             <Link to={bookUrl} className="hover:underline decoration-white/40 underline-offset-4">{book.title}</Link>
           </h2>
           {book.author && <p className="mt-1 truncate text-sm text-white/70">{book.author}</p>}
