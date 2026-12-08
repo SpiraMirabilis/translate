@@ -302,3 +302,8 @@ harvest_wp_redirects.py
 
 # scrape_worker.py heartbeat (read by the admin Scraping page)
 logs/scrape_worker.json
+
+# Local dumps: OpenAPI schemas fetched from the running apps, and
+# retag_books.py proposal files (reviewed, then applied with apply_book_tags.py).
+/openapi-*.yaml
+/tag_proposals_*.json
