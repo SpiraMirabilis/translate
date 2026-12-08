@@ -24,7 +24,7 @@ const SIZE_CLASSES = {
   lg: { wrap: 'px-2.5 py-0.5 text-sm gap-1.5',     icon: 14 },
 };
 
-function MarsIcon({ size }) {
+export function MarsIcon({ size }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <circle cx="10" cy="14" r="6" />
@@ -34,7 +34,7 @@ function MarsIcon({ size }) {
   );
 }
 
-function VenusIcon({ size }) {
+export function VenusIcon({ size }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <circle cx="12" cy="9" r="5.5" />

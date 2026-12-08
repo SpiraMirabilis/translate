@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { Star } from 'lucide-react'
+import { MarsIcon, VenusIcon } from '../ProtagonistBadge'
 import { getSpecialTag, hasEditorsChoice } from '../../utils/specialTags'
 import { tagsWithLanguage, isNewlyAdded } from '../../lib/libraryFilter'
 import { relativeTime } from '../../lib/relativeTime'
@@ -58,9 +59,11 @@ export default function BookCard({ book, t, themeName, now = Date.now() }) {
       {/* Own link, outside the card's <Link> (anchors can't nest). */}
       <p className={`mt-0.5 text-xs leading-4 ${t.chapters} flex items-center gap-1.5 min-w-0 tabular-nums`}>
         {protagonist && (
-          <span title={protagonist.raw} aria-label={protagonist.raw}
-            className={`shrink-0 font-semibold ${protagonist.color === 'pink' ? t.femaleGlyph : t.maleGlyph}`}>
-            {protagonist.symbol}
+          // Drawn icons, not the ♀/♂ characters: iOS takes those from its symbol
+          // font, whose baseline sits below the text row.
+          <span title={protagonist.raw} aria-label={protagonist.raw} role="img"
+            className={`shrink-0 inline-flex ${protagonist.color === 'pink' ? t.femaleGlyph : t.maleGlyph}`}>
+            {protagonist.color === 'pink' ? <VenusIcon size={11} /> : <MarsIcon size={11} />}
           </span>
         )}
         {book.latest_chapter != null ? (
