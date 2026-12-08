@@ -9,7 +9,8 @@ Copies every object under the source prefix (default: the source's
 SPACES_PREFIX / R2_PREFIX, i.e. "t9/") that is missing on the destination or
 differs in size. Each copy is written with the destination's own headers
 (spaces.put_args): ACL on Spaces only, Cache-Control (a year for versioned
-ebooks, an hour for the rest), and — for epub/azw3 — a Content-Disposition
+ebooks; for the rest a day in browsers + a year at the edge on R2, an hour
+on Spaces), and — for epub/azw3 — a Content-Disposition
 naming the book, looked up in the database. Purges are not issued: run this
 before the cutover, while nothing reads the destination yet.
 

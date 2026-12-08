@@ -146,10 +146,16 @@ def url_for_relpath(config, rel_path):
 
 # Versioned ebook keys (epub/<id>/<id>-<ver>.epub) never change content, so
 # the edge may keep them for a year. Everything else (covers, derivatives,
-# illustrations) is overwritten under a stable key; an hour bounds the
-# staleness where no purge runs (Spaces' CDN).
+# illustrations) is overwritten under a stable key:
+#  - on R2 every overwrite/delete purges Cloudflare (purge_urls), so the edge
+#    keeps them a year (s-maxage); browsers can't be purged, so they keep a
+#    day — the longest a returning reader sees a replaced cover;
+#  - on Spaces no purge runs, so an hour bounds the staleness everywhere.
+# Stored per object at upload: existing objects keep their old header until
+# rewritten (set_cache_headers.py).
 CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 CACHE_MUTABLE = "public, max-age=3600"
+CACHE_MUTABLE_PURGED = "public, max-age=86400, s-maxage=31536000"
 
 
 def _rel_of_key(config, key):
@@ -165,7 +171,9 @@ def is_versioned_key(config, key):
 
 
 def cache_control(config, key):
-    return CACHE_IMMUTABLE if is_versioned_key(config, key) else CACHE_MUTABLE
+    if is_versioned_key(config, key):
+        return CACHE_IMMUTABLE
+    return CACHE_MUTABLE_PURGED if is_r2(config) else CACHE_MUTABLE
 
 
 def content_disposition(download_name):

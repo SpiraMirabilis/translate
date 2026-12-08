@@ -1223,9 +1223,13 @@ S3-compatible bucket: **DigitalOcean Spaces** (`OBJECT_STORE=spaces`, the defaul
   (local serving) rather than crashing every process.
 - **Differences handled in `spaces.py`**: Spaces gets `ACL=public-read` per object; R2
   has no object ACLs (public = the bucket's custom domain), region `auto`, path-style.
-  Every upload sets `Cache-Control` (a year + `immutable` for versioned ebook keys, an
-  hour for covers/illustrations) and ebooks get a `Content-Disposition` naming the book
-  (`ebook_build.download_name`, shared with the local `FileResponse`).
+  Every upload sets `Cache-Control` (a year + `immutable` for versioned ebook keys;
+  covers/illustrations: on R2 a day in browsers + a year at the edge,
+  `max-age=86400, s-maxage=31536000` — safe because every overwrite purges; on Spaces,
+  which is never purged, an hour) and ebooks get a `Content-Disposition` naming the book
+  (`ebook_build.download_name`, shared with the local `FileResponse`). The header is
+  stored per object: `set_cache_headers.py [--dry-run]` rewrites existing objects'
+  metadata in place after the policy changes (ran 2026-12-08).
 - ⚠️ **R2 is served through our Cloudflare zone, so its cache must be purged.**
   `purge_urls` runs after every overwrite of a mutable key and every delete/prune
   (withdrawn ebooks must not live on in a year-long cache) — needs `R2_ZONE_ID` +

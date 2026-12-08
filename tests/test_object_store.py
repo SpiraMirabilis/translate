@@ -167,6 +167,9 @@ def test_acl_only_on_spaces():
 ])
 def test_cache_control_by_key(key, immutable):
     cc = spaces.put_args(cfg(R2_ENV), key, "x/y")["CacheControl"]
+    assert cc == (spaces.CACHE_IMMUTABLE if immutable else spaces.CACHE_MUTABLE_PURGED)
+    # Spaces' CDN is never purged, so a mutable key stays at an hour there.
+    cc = spaces.put_args(cfg(SPACES_ENV), key, "x/y")["CacheControl"]
     assert cc == (spaces.CACHE_IMMUTABLE if immutable else spaces.CACHE_MUTABLE)
 
 
