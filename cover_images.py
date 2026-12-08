@@ -27,8 +27,12 @@ def derivative_relpath(book_id, kind):
     return f"covers/{book_id}_{kind}.webp"
 
 
-def ensure_derivative(config, book, kind):
+def ensure_derivative(config, book, kind, force=False):
     """Return the local path to a cover derivative, generating it if missing.
+
+    force=True regenerates it even when it exists: a replaced cover keeps its
+    path (covers/<id>.png overwritten by another PNG), so an existing
+    derivative is no proof it was made from the current original.
 
     Generates from the book's full cover (book['cover_image']) and, when Spaces
     is enabled, uploads the derivative. Returns None when the book has no cover
@@ -44,7 +48,7 @@ def ensure_derivative(config, book, kind):
     rel = derivative_relpath(book_id, kind)
     out_path = os.path.join(config.script_dir, rel)
 
-    if not os.path.exists(out_path):
+    if force or not os.path.exists(out_path):
         src_path = os.path.join(config.script_dir, cover_rel)
         if not os.path.exists(src_path):
             return None
@@ -55,14 +59,17 @@ def ensure_derivative(config, book, kind):
                     img = img.convert("RGBA")
                 img.thumbnail(SIZES[kind], Image.LANCZOS)
                 os.makedirs(os.path.dirname(out_path), exist_ok=True)
-                img.save(out_path, "WEBP", quality=82, method=6)
+                # Temp + replace: a reader fetching mid-regeneration gets the
+                # old file or the new one, never a half-written WebP.
+                tmp_path = out_path + ".tmp"
+                img.save(tmp_path, "WEBP", quality=82, method=6)
+                os.replace(tmp_path, out_path)
         except Exception as e:
             _logger.error(f"Cover {kind} generation failed for book {book_id}: {e}")
-            if os.path.exists(out_path):
-                try:
-                    os.remove(out_path)
-                except OSError:
-                    pass
+            try:
+                os.remove(out_path + ".tmp")
+            except OSError:
+                pass
             return None
         _upload(config, rel)
 
@@ -70,9 +77,13 @@ def ensure_derivative(config, book, kind):
 
 
 def generate_all(config, book):
-    """Generate (and upload) every derivative for a book's cover."""
+    """(Re)generate and upload every derivative for a book's cover.
+
+    Always rebuilds: this runs when a cover is uploaded, and the new cover
+    usually lands at the same path as the old one.
+    """
     for kind in SIZES:
-        ensure_derivative(config, book, kind)
+        ensure_derivative(config, book, kind, force=True)
 
 
 def _upload(config, rel):

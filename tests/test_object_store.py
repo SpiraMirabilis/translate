@@ -357,3 +357,28 @@ def test_cover_derivative_failure_is_logged(s3, purges, tmp_path, caplog, monkey
     path = cover_images.ensure_derivative(c, {"id": 9, "cover_image": "covers/9.png"}, "medium")
     assert path and path.endswith("covers/9_medium.webp")   # local copy still made
     assert "MEDIA NOT MIRRORED: covers/9_medium.webp" in caplog.text
+
+
+def test_replaced_cover_regenerates_derivatives(s3, purges, tmp_path):
+    """Replacing a cover writes the same path (covers/9.png → covers/9.png),
+    so generate_all must rebuild derivatives that already exist — it used to
+    keep serving the first upload's medium/thumb (book 193, 2026-12-08)."""
+    import cover_images
+    from PIL import Image
+    c = cfg(R2_ENV)
+    c.script_dir = str(tmp_path)
+    (tmp_path / "covers").mkdir()
+    book = {"id": 9, "cover_image": "covers/9.png"}
+    Image.new("RGB", (600, 900), (255, 0, 0)).save(tmp_path / "covers" / "9.png")
+    cover_images.generate_all(c, book)
+    Image.new("RGB", (600, 900), (0, 0, 255)).save(tmp_path / "covers" / "9.png")
+    cover_images.generate_all(c, book)
+    for kind in ("medium", "thumb"):
+        with Image.open(tmp_path / "covers" / f"9_{kind}.webp") as im:
+            r, g, b = im.convert("RGB").getpixel((5, 5))
+        assert b > 200 and r < 50, kind
+    assert not list((tmp_path / "covers").glob("*.tmp"))
+    # A plain ensure_derivative still leaves an existing file alone.
+    before = (tmp_path / "covers" / "9_medium.webp").stat().st_mtime_ns
+    cover_images.ensure_derivative(c, book, "medium")
+    assert (tmp_path / "covers" / "9_medium.webp").stat().st_mtime_ns == before
