@@ -76,9 +76,5 @@ def generate_all(config, book):
 
 
 def _upload(config, rel):
-    try:
-        import spaces
-        if spaces.is_enabled(config):
-            spaces.upload_relpath(config, rel)
-    except Exception:
-        pass
+    import spaces
+    spaces.mirror_relpath(config, rel)

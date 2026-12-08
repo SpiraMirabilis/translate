@@ -480,14 +480,10 @@ def _covers_dir():
 
 
 def _spaces_upload(rel_path):
-    """Best-effort mirror of a local media file to Spaces/CDN (no-op when disabled)."""
-    try:
-        import spaces
-        cfg = _entity_manager.config
-        if spaces.is_enabled(cfg):
-            spaces.upload_relpath(cfg, rel_path)
-    except Exception:
-        pass
+    """Best-effort mirror of a local media file to the bucket (no-op when disabled;
+    failures are logged by spaces.mirror_relpath)."""
+    import spaces
+    spaces.mirror_relpath(_entity_manager.config, rel_path)
 
 
 def _spaces_delete(rel_path):

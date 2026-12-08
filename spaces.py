@@ -226,6 +226,28 @@ def upload_relpath(config, rel_path, content_type=None):
     return upload(config, local_path, key_for(config, rel_path), content_type)
 
 
+def mirror_relpath(config, rel_path, content_type=None):
+    """Best-effort mirror of a local media file (cover, derivative, illustration).
+
+    Never raises: the caller's local save has already succeeded. But a failure
+    is always logged with the path, because the public site links media to the
+    bucket and a file that never arrived there is simply missing for readers.
+    Returns True when uploaded, False when not (including storage off).
+    """
+    try:
+        if not is_enabled(config):
+            return False
+        if upload_relpath(config, rel_path, content_type):
+            return True
+        where = f"{provider(config)} ({config.spaces_bucket})"
+    except Exception as e:
+        where = f"object storage ({type(e).__name__}: {e})"
+    _logger.error(f"MEDIA NOT MIRRORED: {rel_path} did not reach {where}; readers "
+                  f"get a broken link until it is re-uploaded "
+                  f"(python3 backfill_spaces.py)")
+    return False
+
+
 def upload_bytes(config, data, key, content_type="application/octet-stream"):
     """Upload raw bytes under `key` (publicly readable). Returns True on success."""
     client = _get_client(config)

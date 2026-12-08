@@ -295,3 +295,65 @@ def test_backup_r2_refuses_the_public_media_key(monkeypatch):
 def test_copy_script_spots_ebooks(key, match):
     m = copy_object_store.EBOOK_KEY_RE.search(key)
     assert (m.groups() if m else None) == match
+
+
+
+# ---------------------------------------------------------------- mirror_relpath
+
+def media_cfg(tmp_path, env=R2_ENV):
+    c = cfg(env)
+    c.script_dir = str(tmp_path)
+    (tmp_path / "covers").mkdir()
+    (tmp_path / "covers" / "7_medium.webp").write_bytes(b"x")
+    return c
+
+
+def test_mirror_uploads_and_stays_quiet(s3, purges, tmp_path, caplog):
+    c = media_cfg(tmp_path)
+    assert spaces.mirror_relpath(c, "covers/7_medium.webp") is True
+    assert s3[0].puts[0]["Key"] == "t9/covers/7_medium.webp"
+    assert "NOT MIRRORED" not in caplog.text
+
+
+def test_mirror_off_is_a_silent_noop(s3, tmp_path, caplog):
+    c = media_cfg(tmp_path, {**R2_ENV, "SPACES_ENABLED": "0"})
+    assert spaces.mirror_relpath(c, "covers/7_medium.webp") is False
+    assert s3 == [] and "NOT MIRRORED" not in caplog.text
+
+
+def test_mirror_logs_a_failed_put_with_the_path(s3, purges, tmp_path, caplog, monkeypatch):
+    def refuse(self, **kw):
+        raise RuntimeError("InvalidAccessKeyId")
+    monkeypatch.setattr(FakeS3, "put_object", refuse)
+    c = media_cfg(tmp_path)
+    assert spaces.mirror_relpath(c, "covers/7_medium.webp") is False
+    assert "InvalidAccessKeyId" in caplog.text            # spaces.upload's own error
+    assert "MEDIA NOT MIRRORED: covers/7_medium.webp" in caplog.text
+    assert "r2 (t9-media)" in caplog.text
+
+
+def test_mirror_never_raises(monkeypatch, tmp_path, caplog):
+    def boom(*a, **k):
+        raise ValueError("bad config")
+    monkeypatch.setattr(spaces, "upload_relpath", boom)
+    c = media_cfg(tmp_path)
+    assert spaces.mirror_relpath(c, "covers/7_medium.webp") is False
+    assert "MEDIA NOT MIRRORED: covers/7_medium.webp" in caplog.text
+    assert "ValueError: bad config" in caplog.text
+
+
+def test_cover_derivative_failure_is_logged(s3, purges, tmp_path, caplog, monkeypatch):
+    """A derivative is generated locally, its upload fails, and the failure
+    must be visible — this path used to swallow it."""
+    import cover_images
+    from PIL import Image
+    def refuse(self, **kw):
+        raise RuntimeError("NoSuchBucket")
+    monkeypatch.setattr(FakeS3, "put_object", refuse)
+    c = cfg(R2_ENV)
+    c.script_dir = str(tmp_path)
+    (tmp_path / "covers").mkdir()
+    Image.new("RGB", (600, 900)).save(tmp_path / "covers" / "9.png")
+    path = cover_images.ensure_derivative(c, {"id": 9, "cover_image": "covers/9.png"}, "medium")
+    assert path and path.endswith("covers/9_medium.webp")   # local copy still made
+    assert "MEDIA NOT MIRRORED: covers/9_medium.webp" in caplog.text

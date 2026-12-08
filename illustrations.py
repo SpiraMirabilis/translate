@@ -183,12 +183,8 @@ def store_chapter_illustrations(db_manager, config, book_id, content_lines,
             with open(abs_path, "wb") as f:
                 f.write(item["data"])
         # Mirror to Spaces/CDN for direct serving (no-op when disabled).
-        try:
-            import spaces
-            if spaces.is_enabled(config):
-                spaces.upload_relpath(config, rel_path)
-        except Exception:
-            pass
+        import spaces
+        spaces.mirror_relpath(config, rel_path)
         added = db_manager.add_illustration(
             book_id=book_id,
             marker_id=marker_id,

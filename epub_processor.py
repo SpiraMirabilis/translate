@@ -501,12 +501,8 @@ class EPUBProcessor:
             f.write(image_bytes)
         self.logger.info(f"Saved cover image to {filepath}")
         rel_path = f"covers/{filename}"
-        try:
-            import spaces
-            if spaces.is_enabled(self.config):
-                spaces.upload_relpath(self.config, rel_path)
-        except Exception:
-            pass
+        import spaces
+        spaces.mirror_relpath(self.config, rel_path)
         return rel_path
 
     def add_chapters_to_queue(self, chapters, book_id=None, epub_path=None, skip_numbers=None):
