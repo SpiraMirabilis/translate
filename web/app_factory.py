@@ -856,8 +856,9 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 inline_tag = _inline_json("book-data", {
                     "bookId": book_id,
                     "book": shaped_book,
-                    "chapters": [{"chapter": c["chapter"], "title": c.get("title")}
-                                 for c in chapters],
+                    # Compact [chapter_num, title] tuples keep multi-thousand-chapter
+                    # book shells lean; BookDetail.jsx normalizes both shapes.
+                    "chapters": [[c["chapter"], c.get("title")] for c in chapters],
                 })
                 ttl, tags = public.book_edge(book)
                 edge = cdn_cache.edge_headers(ttl, [cdn_cache.HTML_TAG, *tags])

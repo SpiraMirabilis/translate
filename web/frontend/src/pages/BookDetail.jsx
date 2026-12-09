@@ -75,7 +75,14 @@ export default function BookDetail() {
     queryKey: ['public', 'books', 'detail', bookId, 'chapters'],
     queryFn: () => publicApi.listChapters(bookId),
     ...(matchedInline && Array.isArray(inlineBook.data?.chapters)
-      ? { initialData: { chapters: inlineBook.data.chapters }, initialDataUpdatedAt: inlineBook.at }
+      ? {
+          initialData: {
+            chapters: inlineBook.data.chapters.map(c =>
+              Array.isArray(c) ? { chapter: c[0], title: c[1] ?? null } : c
+            ),
+          },
+          initialDataUpdatedAt: inlineBook.at,
+        }
       : {}),
   })
   const book = bookQuery.data ?? null

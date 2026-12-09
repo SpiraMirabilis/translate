@@ -351,6 +351,18 @@ def list_books(request: Request, response: Response, sort: str = 'popular'):
     return public_book_list(sort)
 
 
+_LIST_DESCRIPTION_MAX = 320
+
+
+def _truncate_blurb(text, limit: int = _LIST_DESCRIPTION_MAX):
+    """Shorten book synopses for the Library list payload (~165 KB saved across
+    ~170 books); full descriptions stay on /api/public/books/{id}."""
+    if not text or len(text) <= limit:
+        return text
+    cut = text[: limit - 1].rsplit(" ", 1)[0]
+    return (cut or text[: limit - 1]).rstrip(" ,;:-") + "…"
+
+
 def _nu_alias(book) -> str | None:
     """books.nu_title when it differs from our title (case-insensitive), else None."""
     nu = (book.get("nu_title") or "").strip()
@@ -385,7 +397,7 @@ def public_book_list(sort: str = 'popular') -> dict:
             # search box matches it (readers arrive knowing NU's title).
             "nu_title": _nu_alias(b),
             "author": b.get("author"),
-            "description": b.get("description"),
+            "description": _truncate_blurb(b.get("description")),
             "cover_image": b.get("cover_image"),
             "cover_url": cover_url,
             "cover_medium_url": cover_medium_url,
