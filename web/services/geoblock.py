@@ -21,6 +21,12 @@ Apache's mod_cache_disk answers /api/public from disk without asking the
 backend, so while any country is blocked those responses carry
 `Vary: CF-IPCountry` — a blocked country misses the cache, reaches us,
 and gets the no-store block response instead of a stored chapter.
+
+Cloudflare ignores that Vary for HTML/JSON, so once the edge caches reader
+content (web/cdn_cache.py) the block must happen at the edge, before the
+cache: a redirect rule (cf_rules.py, kept in step with geoblock_countries)
+sends a blocked country to /blocked, which renders this same page. This
+middleware stays as the backstop for cache misses and direct-to-origin.
 """
 import functools
 import html
@@ -34,7 +40,7 @@ STATUS = 403
 # Paths that answer even for a blocked country: the watchdog's health
 # probe, and unsubscribing from reply emails (someone who subscribed
 # before a block went up must still be able to stop the mail).
-EXEMPT_PREFIXES = ("/api/health", "/api/public/comments/unsubscribe")
+EXEMPT_PREFIXES = ("/api/health", "/api/public/comments/unsubscribe", "/blocked")
 
 _CODE_RE = re.compile(r"^[A-Z][A-Z0-9]$")
 

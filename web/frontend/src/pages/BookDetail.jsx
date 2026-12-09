@@ -80,6 +80,13 @@ export default function BookDetail() {
   })
   const book = bookQuery.data ?? null
   const chapters = useMemo(() => chaptersQuery.data?.chapters || [], [chaptersQuery.data])
+
+  // Count the visit (the server skips known crawlers). Once per book id per
+  // mount; the ViewLogger dedupes repeats.
+  useEffect(() => {
+    if (!bookId) return
+    publicApi.recordBookView(bookId).catch(() => {})
+  }, [bookId])
   const loading = bookQuery.isPending || chaptersQuery.isPending
   const loadError = bookQuery.error || chaptersQuery.error
   const isNotFound = !loading && (loadError?.status === 404 || (!loadError && !book))

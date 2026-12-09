@@ -392,7 +392,12 @@ class BooksRepo:
             # Invalidate cached EPUB if metadata that affects it changed
             epub_fields = {'title', 'author', 'language', 'description', 'cover_image'}
             if epub_fields & set(kwargs):
-                self.invalidate_epub_cache(book_id)
+                self.invalidate_epub_cache(book_id)   # also purges the edge copies
+            elif set(kwargs) & {'is_public', 'status', 'tags', 'source_title', 'nu_title',
+                                'total_source_chapters', 'comments_enabled', 'source_language'}:
+                # Shown on the book/chapter pages and the Library (is_public
+                # above all: a book made private must leave the edge now).
+                self.enqueue_book_purge(book_id)
 
             # Start module add/remove lifecycle events (background task) if
             # the enabled set changed — backfills can rewrite every chapter.
@@ -692,7 +697,7 @@ class BooksRepo:
         """Return the path to the EPUB cache directory."""
         return os.path.join(self.config.script_dir, "epub_cache")
 
-    def invalidate_epub_cache(self, book_id, purge=False):
+    def invalidate_epub_cache(self, book_id, purge=False, cdn="book"):
         """Mark a book's cached EPUB/AZW3 stale so prewarm rebuilds them.
 
         Soft by default: stamps ``books.ebook_invalidated_at``, which
@@ -706,6 +711,13 @@ class BooksRepo:
         changes that REMOVE content a stale copy must not keep handing out
         (chapter deleted or unpublished, book deleted, the admin's explicit
         Invalidate button). The next download then builds on demand.
+
+        Every caller is a change to public content, so this is also where the
+        Cloudflare edge copies are purged: ``cdn="book"`` (default) queues the
+        whole book's Cache-Tag. A caller that knows exactly which chapter
+        changed (save_chapter, a footnote re-render) passes ``cdn=None`` and
+        queues the narrow tags itself, so translating one chapter doesn't
+        evict every other chapter of the book.
         """
         try:
             with self._conn() as conn:
@@ -714,6 +726,8 @@ class BooksRepo:
                                (datetime.datetime.now().isoformat(), book_id))
         except Exception as e:
             self.logger.warning(f"Failed to mark ebooks stale for book {book_id}: {e}")
+        if cdn == "book":
+            self.enqueue_book_purge(book_id)
         if purge:
             self._purge_ebook_artifacts(book_id)
 

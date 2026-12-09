@@ -1267,6 +1267,31 @@ def _m040_sqlite_covering_indexes(conn, cursor, backend, logger):
                    "ON reader_log(book_id, viewed_at)")
 
 
+_CDN_PURGE_QUEUE_DDL = {
+    "sqlite": """
+        CREATE TABLE IF NOT EXISTS cdn_purge_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tag TEXT NOT NULL,
+            enqueued_at TEXT NOT NULL
+        )
+    """,
+    "mysql": """
+        CREATE TABLE IF NOT EXISTS cdn_purge_queue (
+            id INTEGER PRIMARY KEY AUTO_INCREMENT,
+            tag VARCHAR(255) NOT NULL,
+            enqueued_at VARCHAR(50) NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """,
+}
+
+
+def _m041_cdn_purge_queue(conn, cursor, backend, logger):
+    """Cloudflare Cache-Tag purges waiting to be sent (db/cdn_repo.py).
+    Any process that changes public content enqueues tags; the admin process
+    drains them in batches (Free plan: 5 tag-purge requests a minute)."""
+    cursor.execute(_CDN_PURGE_QUEUE_DDL[backend.name])
+
+
 MIGRATIONS = [
     Migration(1, "baseline_schema", _m001_baseline),
     Migration(2, "entities_origin_chapter", _m002_entities_origin_chapter),
@@ -1308,6 +1333,7 @@ MIGRATIONS = [
     Migration(38, "hot_path_indexes", _m038_hot_path_indexes),
     Migration(39, "chapters_source_heading", _m039_chapters_source_heading),
     Migration(40, "sqlite_covering_indexes", _m040_sqlite_covering_indexes),
+    Migration(41, "cdn_purge_queue", _m041_cdn_purge_queue),
 ]
 
 

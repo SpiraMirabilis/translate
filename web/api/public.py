@@ -22,6 +22,7 @@ from typing import Optional
 
 import azw3
 import ebook_build
+from web import cdn_cache
 from web.services import media_urls, public_guard
 from web.services.ip import client_ip
 
@@ -37,15 +38,19 @@ _CACHE_CONTENT = 60           # 1 min  — chapter content (revalidated, see _ch
 _CACHE_STATIC  = 24 * 60 * 60 * 30  # 30 day  — cover images
 
 
-def _cache(response: Response, max_age: int):
+def _cache(response: Response, max_age: int, edge_ttl: int = 0, tags=()):
     # Text/content responses (chapter content, lists, metadata, rss, site info).
     # The admin-controlled "disable content cache" toggle lets corrections to
     # translated chapters reach readers immediately instead of waiting out the TTL.
+    # edge_ttl > 0 opts the response into Cloudflare's edge cache (web/cdn_cache.py);
+    # without it the public app's middleware marks it no-store at the edge.
     import settings_store
     if settings_store.get("disable_content_cache", False):
         response.headers["Cache-Control"] = "no-store, max-age=0"
     else:
         response.headers["Cache-Control"] = f"public, max-age={max_age}"
+    if edge_ttl:
+        cdn_cache.apply(response.headers, edge_ttl, tags)
 
 
 _ETAG_ENCODING_SUFFIX_RE = re.compile(r"[-;](?:gzip|br|zstd|deflate)$")
@@ -74,17 +79,16 @@ def etag_matches(if_none_match: str, etag: str) -> bool:
 
 
 def _chapter_cache(request: Request, response: Response, payload: dict,
-                   max_age: int = _CACHE_CONTENT):
-    """Cache chapter content with revalidation instead of purge-on-save.
+                   max_age: int = _CACHE_CONTENT, edge_ttl: int = 0, tags=()):
+    """Chapter content: a short browser max-age plus an ETag, and — with
+    edge_ttl — an age-based Cloudflare edge TTL that edits purge by tag
+    (web/cdn_cache.py, db/cdn_repo.py).
 
-    Chapter URLs cannot be invalidated by URL when a chapter is edited: the
-    reader prefetches through /chapters/batch?nums=..., whose query string is
-    an unbounded set of cache keys (?nums=302 and ?nums=302,303 are distinct
-    entries). No purge list can enumerate them. So content goes stale quickly
-    and carries an ETag: shared caches revalidate and pick up an edited
-    chapter within max_age, and unchanged chapters cost a 304 rather than a
-    re-transfer. Apache absorbs the reader fan-out, so the short TTL costs the
-    origin roughly one request per chapter per minute.
+    Browsers revalidate after max_age and get a 304 for an unchanged chapter.
+    The edge keeps its copy until the TTL runs out or a save purges it. The
+    /chapters/batch?nums= URLs can't be purged by tag reliably enough to
+    trust (their keys are unbounded), so the batch endpoint passes no
+    edge_ttl and stays out of the edge cache.
     """
     import settings_store
     if settings_store.get("disable_content_cache", False):
@@ -93,13 +97,21 @@ def _chapter_cache(request: Request, response: Response, payload: dict,
 
     body = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     etag = '"%s"' % hashlib.md5(body.encode("utf-8")).hexdigest()
-    cc = f"public, max-age={max_age}, must-revalidate"
+    edge = cdn_cache.edge_headers(edge_ttl, tags) if edge_ttl else {}
+    # must-revalidate keeps a shared cache from serving stale. At the edge,
+    # stale-while-revalidate is the point, and Cloudflare turns it off when
+    # must-revalidate is present — so it is dropped once the edge caches.
+    edge_on = edge.get(cdn_cache.HEADER, cdn_cache.NO_STORE) != cdn_cache.NO_STORE
+    cc = f"public, max-age={max_age}" + ("" if edge_on else ", must-revalidate")
 
     if etag_matches(request.headers.get("if-none-match", ""), etag):
-        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": cc})
+        return Response(status_code=304,
+                        headers={"ETag": etag, "Cache-Control": cc, **edge})
 
     response.headers["ETag"] = etag
     response.headers["Cache-Control"] = cc
+    for k, v in edge.items():
+        response.headers[k] = v
     return payload
 
 
@@ -210,7 +222,7 @@ def public_site_info() -> dict:
 
 @router.get("/site_info")
 def site_info(response: Response):
-    _cache(response, _CACHE_SHORT)
+    _cache(response, _CACHE_SHORT, cdn_cache.SITE_TTL)
     return public_site_info()
 
 
@@ -229,7 +241,7 @@ def nu_tags(request: Request):
         resp = Response(status_code=304, headers=headers)
     else:
         resp = Response(text, media_type="application/json", headers=headers)
-    _cache(resp, _CACHE_SHORT)
+    _cache(resp, _CACHE_SHORT, cdn_cache.SITE_TTL)
     return resp
 
 
@@ -335,7 +347,7 @@ def _recent_views():
 @router.get("/books")
 def list_books(request: Request, response: Response, sort: str = 'popular'):
     _guard(request)
-    _cache(response, _CACHE_SHORT)
+    _cache(response, _CACHE_SHORT, cdn_cache.LIBRARY_TTL, [cdn_cache.LIBRARY_TAG])
     return public_book_list(sort)
 
 
@@ -427,26 +439,42 @@ def shape_public_book(book: dict) -> dict:
     }
 
 
+def book_edge(book: dict):
+    """Edge TTL + tags for a book's metadata (book JSON, chapter list, book
+    page): by how recently the book changed. Every chapter save and publish
+    purges the book's meta tag, so this only bounds a missed purge."""
+    ttl = cdn_cache.ttl_for_age(cdn_cache.content_age(book.get("modified_date")))
+    return ttl, [cdn_cache.book_tag(book["id"]), cdn_cache.meta_tag(book["id"])]
+
+
 @router.get("/books/{book_id}")
 def get_book(book_id: int, request: Request, response: Response):
     _guard(request)
-    _cache(response, _CACHE_SHORT)
     book = _get_public_book(book_id)
-    # Deliberate: book views count at fetch time (behind the 5-min cache, so
-    # they under-count) unlike chapter views' dwell beacon. A book "view" is a
-    # visit to its detail page, not sustained reading — reviewed 2026-07-10
-    # and accepted as-is. Skip known crawlers so bot sweeps don't skew stats.
+    _cache(response, _CACHE_SHORT, *book_edge(book))
+    # Views are counted by the POST beacon below, not here: this GET is
+    # edge-cached, and the book page usually arrives with its data inlined
+    # and never calls it at all.
+    return shape_public_book(book)
+
+
+@router.post("/books/{book_id}/view", status_code=204)
+def record_book_view(book_id: int, request: Request):
+    """A visit to a book's page (BookDetail beacons on mount). A POST, so it
+    is never answered from a cache; repeat visits are the ViewLogger's
+    business. Known crawlers are not counted."""
+    _guard(request)
+    _get_public_book(book_id)
     if not _is_crawler(request):
         _bump_book_view(book_id)
-    return shape_public_book(book)
 
 
 @router.get("/books/{book_id}/chapters")
 def list_chapters(book_id: int, request: Request, response: Response,
                         limit: Optional[int] = None, offset: int = 0):
     _guard(request)
-    _cache(response, _CACHE_SHORT)
-    _get_public_book(book_id)
+    book = _get_public_book(book_id)
+    _cache(response, _CACHE_SHORT, *book_edge(book))
     if limit is not None:
         limit = max(1, min(int(limit), 5000))
     chapters = _db.list_chapters(book_id, limit=limit, offset=max(0, int(offset)),
@@ -523,8 +551,13 @@ def get_chapter(book_id: int, chapter_number: int, request: Request, response: R
         # Without an explicit header, Apache's CacheDefaultExpire would cache
         # this 404 — so a chapter would stay "missing" after it goes live.
         raise HTTPException(status_code=404, detail="Chapter not found",
-                            headers={"Cache-Control": "no-store"})
-    return _chapter_cache(request, response, _shape_public_chapter(ch, book_id))
+                            headers={"Cache-Control": "no-store",
+                                     cdn_cache.HEADER: cdn_cache.NO_STORE})
+    return _chapter_cache(request, response, _shape_public_chapter(ch, book_id),
+                          edge_ttl=cdn_cache.chapter_ttl(ch.get("translation_date"),
+                                                         ch.get("published_at")),
+                          tags=[cdn_cache.book_tag(book_id),
+                                cdn_cache.chapter_tag(book_id, chapter_number)])
 
 
 @router.get("/books/{book_id}/chapters/{chapter_number}/terms")
@@ -542,7 +575,11 @@ def get_chapter_terms(book_id: int, chapter_number: int, request: Request, respo
     """
     _guard(request)
     _get_public_book(book_id)
-    _cache(response, _CACHE_SHORT)
+    # The glossary rows are joined live (a corrected rendering or note must
+    # reach readers), so the edge holds this at most TERMS_MAX_TTL; a save of
+    # the chapter purges it with the chapter's tag.
+    _cache(response, _CACHE_SHORT, cdn_cache.TERMS_MAX_TTL,
+           [cdn_cache.book_tag(book_id), cdn_cache.chapter_tag(book_id, chapter_number)])
     terms = _db.get_chapter_terms(book_id, chapter_number, published_only=True)
     # gendered_categories, not just the per-term gender value: the reader's
     # "characters only" highlight scope is a question about the CATEGORY (does
@@ -961,7 +998,11 @@ def _build_rss(channel_title: str,
     ET.SubElement(channel, "link").text = _xml_safe(channel_link)
     ET.SubElement(channel, "description").text = _xml_safe(channel_desc)
     ET.SubElement(channel, "language").text = "en"
-    ET.SubElement(channel, "lastBuildDate").text = format_datetime(datetime.now(timezone.utc))
+    # The newest item's date, not "now": a feed that changes on every request
+    # can never be answered with a 304 and looks new to every poller.
+    ET.SubElement(channel, "lastBuildDate").text = (
+        _rfc822(items[0].get("translation_date")) if items
+        else format_datetime(datetime.now(timezone.utc)))
     ET.SubElement(channel, f"{{{_ATOM_NS}}}link", {
         "rel": "self",
         "type": "application/rss+xml",
@@ -990,9 +1031,9 @@ def _build_rss(channel_title: str,
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(rss, encoding="utf-8")
 
 
-def _feed_response(xml_bytes: bytes) -> Response:
+def _feed_response(xml_bytes: bytes, tags=()) -> Response:
     resp = Response(content=xml_bytes, media_type="application/rss+xml; charset=utf-8")
-    _cache(resp, _CACHE_SHORT)
+    _cache(resp, _CACHE_SHORT, cdn_cache.FEED_TTL, tags)
     return resp
 
 
@@ -1019,7 +1060,7 @@ def global_feed(request: Request, limit: int = _FEED_DEFAULT_LIMIT):
         self_href=self_href,
         items=rows,
     )
-    return _feed_response(xml)
+    return _feed_response(xml, [cdn_cache.LIBRARY_TAG])
 
 
 @router.get("/books/{book_id}/feed.rss")
@@ -1055,4 +1096,4 @@ def book_feed(book_id: int, request: Request, limit: int = _FEED_DEFAULT_LIMIT,
         self_href=self_href,
         items=rows,
     )
-    return _feed_response(xml)
+    return _feed_response(xml, [cdn_cache.book_tag(book_id), cdn_cache.meta_tag(book_id)])

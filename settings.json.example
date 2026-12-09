@@ -159,6 +159,18 @@
   "disable_content_cache": false,
   // env: DISABLE_MEDIA_CACHE
   "disable_media_cache": false,
+
+  // Cloudflare edge caching of reader pages and /api/public JSON
+  // (web/cdn_cache.py). Off: responses carry Cloudflare-CDN-Cache-Control:
+  // no-store and nothing is stored at the edge. On: age-based edge TTLs plus
+  // Cache-Tag purges (db/cdn_repo.py). disable_content_cache also forces it off.
+  // env: CDN_EDGE_CACHE
+  "cdn_edge_cache": false,
+
+  // Longest edge TTL (seconds) for content not changed in a week — the most
+  // a missed purge can serve stale text.
+  // env: CDN_EDGE_CEILING_SECONDS
+  "cdn_edge_ceiling_seconds": 86400,
   // env: WP_URL
   "wp_url": "",
   // env: WP_USERNAME

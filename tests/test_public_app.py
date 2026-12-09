@@ -603,13 +603,16 @@ def test_crawler_user_agents_do_not_increment_reader_views(pub_client, public_bo
     monkeypatch.setattr(public_api, "_log_view", lambda *a: logged.append(a))
     monkeypatch.setattr(public_api, "_bump_book_view", lambda bid: bumped.append(bid))
 
+    # Book views are a POST beacon (the book GET is edge-cached), like chapter views.
     bot_headers = {"User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"}
-    assert pub_client.get(f"/api/public/books/{public_book}", headers=bot_headers).status_code == 200
+    assert pub_client.post(f"/api/public/books/{public_book}/view", headers=bot_headers).status_code == 204
     assert pub_client.post(f"/api/public/books/{public_book}/chapters/1/view", headers=bot_headers).status_code == 204
     assert logged == [] and bumped == []
 
     human_headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0"}
     assert pub_client.get(f"/api/public/books/{public_book}", headers=human_headers).status_code == 200
+    assert bumped == []     # a fetch is not a visit
+    assert pub_client.post(f"/api/public/books/{public_book}/view", headers=human_headers).status_code == 204
     assert pub_client.post(f"/api/public/books/{public_book}/chapters/1/view", headers=human_headers).status_code == 204
     assert bumped == [public_book] and len(logged) == 1
 

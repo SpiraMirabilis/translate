@@ -29,7 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import RedirectResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
 import sitemap as sitemap_builder
-from web import analytics, seo_html
+from web import analytics, cdn_cache, seo_html
 from web.services import media_urls
 from config import TranslationConfig
 from logger import Logger
@@ -185,8 +185,15 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         if not public_only:
             # Dispatcher thread for starts waiting on a slot (admin only).
             start_queue.start()
+            # Sends queued Cloudflare Cache-Tag purges — one sender per zone,
+            # because the Free plan allows 5 tag purges a minute.
+            from web.services import cdn_purge
+            cdn_purge.start(entity_manager)
         yield
         view_logger.stop()
+        if not public_only:
+            from web.services import cdn_purge
+            cdn_purge.stop()
 
     if public_only:
         # No docs/openapi on the public surface — nothing to advertise.
@@ -300,6 +307,12 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                         response.headers.setdefault("Cache-Control", "no-cache")
                 else:
                     response.headers.setdefault("Cache-Control", "no-store")
+            if public_only:
+                # Cloudflare edge cache is opt-in per response (web/cdn_cache.py):
+                # anything under the eligible paths that set no edge policy is
+                # not stored at the edge.
+                from web import cdn_cache
+                cdn_cache.default_no_store(path, response.headers)
             return response
 
     app.add_middleware(CacheHeaderMiddleware)
@@ -374,6 +387,15 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 # login form (the root must not redirect).
                 "public_only": True,
             }, headers={"Cache-Control": "no-store"})
+
+        # Where Cloudflare's geoblock redirect rule sends a blocked country
+        # (cf_rules.py). The block happens at the edge, before the cache —
+        # GeoblockMiddleware alone can't stop the edge handing a blocked
+        # visitor a page it stored for someone else. Same page, same message.
+        @app.get("/blocked")
+        async def geoblocked_page(request: Request):
+            from web.services import geoblock
+            return geoblock.block_response(request)
     else:
         # Auth — must be added after CORS so CORS headers are still set on 401s
         from web.auth import configure_auth, AuthMiddleware, router as auth_router
@@ -776,6 +798,13 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                     "prev": prev_ch,
                     "next": next_ch,
                 })
+                # The newest published chapter counts as new whatever its age:
+                # its page gains a "next" link when the next chapter goes live.
+                edge = cdn_cache.edge_headers(
+                    cdn_cache.chapter_ttl(ch.get("translation_date"), ch.get("published_at"),
+                                          latest=next_ch is None),
+                    [cdn_cache.HTML_TAG, cdn_cache.book_tag(book_id),
+                     cdn_cache.chapter_tag(book_id, chapter)])
             else:
                 canonical_path = f"/library/book/{book_id}"
                 if public_only and (
@@ -793,6 +822,8 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                     "chapters": [{"chapter": c["chapter"], "title": c.get("title")}
                                  for c in chapters],
                 })
+                ttl, tags = public.book_edge(book)
+                edge = cdn_cache.edge_headers(ttl, [cdn_cache.HTML_TAG, *tags])
             site_tag = _inline_json("site-data", public.public_site_info())
             title = escape(f"{book.get('title', 'Book')} — New Chapters", quote=True)
             # One feed URL per book, on its book page and every chapter page.
@@ -808,7 +839,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             html = _with_head_tags(html, [_canonical_tag(_canonical_url(kind, book_id, chapter))])
             html = seo_html.splice(html, page)
             html = html.replace("</body>", site_tag + inline_tag + "</body>", 1)
-            return HTMLResponse(_public_page(html))
+            return HTMLResponse(_public_page(html), headers=edge if public_only else None)
 
         def _index_for_about(request: Request | None = None):
             """index.html for /library/about with static SSR content and canonical."""
@@ -833,7 +864,8 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             )
             html = seo_html.splice(html, page)
             html = html.replace("</body>", _inline_json("site-data", site_info) + "</body>", 1)
-            return HTMLResponse(_public_page(html))
+            return HTMLResponse(_public_page(html), headers=cdn_cache.edge_headers(
+                cdn_cache.ABOUT_TTL, [cdn_cache.HTML_TAG]) if public_only else None)
 
         # The Library's default sort (useLocalStorage('library.sort', …) in
         # Library.jsx). Only a reader on this sort gets the inlined payload.
@@ -874,7 +906,9 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 + _inline_json("library-data", payload)
             )
             html = html.replace("</body>", inlines + "</body>", 1)
-            return HTMLResponse(_public_page(html))
+            return HTMLResponse(_public_page(html), headers=cdn_cache.edge_headers(
+                cdn_cache.LIBRARY_TTL, [cdn_cache.HTML_TAG, cdn_cache.LIBRARY_TAG])
+                if public_only else None)
 
         static_root = os.path.realpath(static_dir)
 
@@ -894,7 +928,9 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             etag = 'W/"%s"' % hashlib.md5(_volatile_re.sub(b"", response.body)).hexdigest()
             if public.etag_matches(request.headers.get("if-none-match", ""), etag):
                 from starlette.responses import Response
-                return Response(status_code=304, headers={"ETag": etag})
+                not_modified = Response(status_code=304, headers={"ETag": etag})
+                cdn_cache.copy_edge_headers(response.headers, not_modified.headers)
+                return not_modified
             response.headers["ETag"] = etag
             return response
 

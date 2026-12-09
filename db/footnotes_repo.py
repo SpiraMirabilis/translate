@@ -296,7 +296,13 @@ class FootnotesRepo:
                     )
                     wrote = True
             if wrote:
-                self.invalidate_epub_cache(chapter['book_id'])
+                self.invalidate_epub_cache(chapter['book_id'], cdn=None)
+                n = chapter.get('chapter') or chapter.get('chapter_number')
+                if n is not None:
+                    from web.cdn_cache import chapter_tag
+                    self.enqueue_cdn_purge([chapter_tag(chapter['book_id'], n)])
+                else:
+                    self.enqueue_book_purge(chapter['book_id'])
             return True
         except Exception as e:
             self.logger.error(f"Error rerendering footnotes for chapter {chapter_id}: {e}")

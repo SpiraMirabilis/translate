@@ -1247,6 +1247,75 @@ S3-compatible bucket: **DigitalOcean Spaces** (`OBJECT_STORE=spaces`, the defaul
   `CF_API_EMAIL`/`CF_API_KEY`, best effort, never raises. A no-op on Spaces.
 - Tests: `tests/test_object_store.py` (stubbed boto3/httpx).
 
+### Cloudflare edge cache for reader pages and `/api/public` (`web/cdn_cache.py`, added 2026-12-09)
+Until 2026-12-09 Cloudflare cached only by file extension; every chapter, book page and
+Library request reached the origin (`cf-cache-status: DYNAMIC`). Reader HTML and JSON are
+now edge-cacheable, **switched by `cdn_edge_cache`** (settings.json, default off, read live;
+`disable_content_cache` also forces it off). Zone boonnovels.org is on the **Free** plan.
+- **The origin decides, per response.** The zone's Cache Rule (`cf_rules.py`, ref
+  `t9_reader_cache`: `/`, `/api/public/*`, `/library/*`, `/feed*` on the reader host) only
+  makes paths eligible, with Edge TTL "use cache-control header if present, bypass if not".
+  The edge TTL comes from **`Cloudflare-CDN-Cache-Control`**. Cloudflare reads it ahead of
+  `Cache-Control` and strips it, so browsers keep `max-age=60` + ETag. **`Cache-Tag`** names
+  what a purge can hit (also stripped).
+- ⚠️ **Opt-in by default.** In the public process `CacheHeaderMiddleware` stamps
+  `Cloudflare-CDN-Cache-Control: no-store` on any eligible response that set no policy
+  (`cdn_cache.default_no_store`). The EPUB/AZW3 redirects (they log a view per GET),
+  comments (per-reader), 404s, 301s and `/chapters/batch?nums=` never reach the edge. A new
+  endpoint must call `_cache(response, max_age, edge_ttl, tags)` to opt in.
+- **TTL by age** (`ttl_for_age`): newer of `translation_date` / `published_at`:
+  <1 h → 2 min, <1 d → 15 min, <1 wk → 2 h, older → **`cdn_edge_ceiling_seconds`**
+  (86400; raise it once purges have proven themselves). The book's newest published chapter
+  always counts as new (its page gains a "next" link). Book meta (book JSON, chapter list,
+  book page) ages by `books.modified_date`. Fixed TTLs: Library list and `/` 60 s, feeds
+  5 min, terms ≤1 h, site_info/nu-tags 5 min, About 1 h. Every edge value carries
+  `stale-while-revalidate=86400, stale-if-error=604800` and never `must-revalidate`/`s-maxage`,
+  which switch stale serving off at Cloudflare. That keeps reader pages up through the ~20 s
+  of 503s after a public restart. A 304 copies the 200's edge headers
+  (`copy_edge_headers`); without them the no-store default would evict the edge entry on
+  revalidation.
+- **Tags:** `b{id}` (everything for a book), `b{id}-c{n}` (chapter JSON, chapter page,
+  terms), `b{id}-meta` (book JSON, chapter list, book page, book feed), `lib` (Library list,
+  `/`, site feed), `html` (every SPA shell; purge it after a frontend deploy).
+- **Purges are queued, then sent by one process** (`cdn_purge_queue`, migration 41,
+  `db/cdn_repo.py`). Anything may enqueue: scripts, the MCP server, the scrape worker, both
+  apps. Only the admin process sends (`web/services/cdn_purge.py`, a thread started in the
+  lifespan): every 15 s, one request of ≤100 distinct tags, which fits the Free plan's
+  5 tag purges a minute. A 429 or any failure holds the queue for 60 s. Rows are deleted
+  only after a 2xx. With no credentials (`CF_API_EMAIL`/`CF_API_KEY`, zone `CF_ZONE_ID` else
+  `R2_ZONE_ID`) the queue is discarded so it can't grow. The same thread enqueues scheduled
+  chapters whose publish time just passed, which no write announces.
+- **Hooks:**
+  - `save_chapter` queues `c{n}`, `c{n-1}` and `meta`, not the whole book: it calls
+    `invalidate_epub_cache(..., cdn=None)`, and so does the footnote re-render (`c{n}` only).
+  - Every other `invalidate_epub_cache` caller (replace-all, substitutions, modules,
+    renumber, publish changes, delete, fix scripts) queues `b{id}` + `lib` through its
+    default `cdn="book"`.
+  - `update_book` queues `b{id}` + `lib` for any public field, `is_public` above all.
+  - ⚠️ A script that UPDATEs chapters without calling `invalidate_epub_cache` is stale at
+    the edge for up to the ceiling. Run `purge_cdn.py --book N` afterwards
+    (`--chapter B:N`, `--tag html`, `--host`; queued unless `--now`).
+- **Views:** book views are a POST beacon (`/api/public/books/{id}/view`, BookDetail on
+  mount), like chapter views, because the book GET is edge-cached and usually inlined. The
+  Reader prefetches the next chapters through their **own URLs** rather than `batch?nums=`,
+  so a prefetch warms the same edge entry a direct visit uses. A landing with inlined
+  `#chapter-data` prefetches its `next` without waiting for the chapter list.
+- ⚠️ **The geoblock moves to the edge.** Cloudflare ignores `Vary: CF-IPCountry` for
+  HTML/JSON, so once pages are edge-cached `GeoblockMiddleware` alone would let a blocked
+  country receive a page stored for someone else. The Single Redirect `t9_geoblock`
+  (`cf_rules.py`, built from `geoblock_countries`) sends those countries to **`/blocked`**
+  (the same message page, `no-store`) before the cache. It exempts health, unsubscribe,
+  `/blocked` and images. The middleware stays as the backstop. **After changing
+  `geoblock_countries`, run `python3 cf_rules.py apply --yes`.** `cf_rules.py check` exits 1
+  on drift.
+- **`cf_rules.py show|check|apply [--yes]`** keeps the zone's geoblock redirect, the reader
+  Cache Rule and Smart Tiered Cache in code. It finds its rules by `ref`, leaves the
+  existing "Assets" cache rule alone, and `apply` without `--yes` is a dry run.
+- **Apache's `mod_cache_disk`** goes in the same step that turns `cdn_edge_cache` on. A purge
+  refetch that hits Apache's still-fresh copy would re-seed the edge with stale text for the
+  full TTL, and `htcacheclean` never ran.
+- Tests: `tests/test_cdn_cache.py` (stubbed sender, no Cloudflare calls).
+
 ### Sitemap (`sitemap.py`)
 A Google-compliant XML sitemap of the public reader, rebuilt by cron and served
 as a **static file** — generating one walks every published chapter of every

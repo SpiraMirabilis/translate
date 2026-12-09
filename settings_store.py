@@ -118,6 +118,14 @@ SCHEMA = {
     "jev_unit_confidence":     ("JEV_UNIT_CONFIDENCE",     0.9,                       float),
     "disable_content_cache":   ("DISABLE_CONTENT_CACHE",   False,                     bool),
     "disable_media_cache":     ("DISABLE_MEDIA_CACHE",     False,                     bool),
+    # Cloudflare edge caching of reader pages and /api/public JSON
+    # (web/cdn_cache.py). Off: responses carry Cloudflare-CDN-Cache-Control:
+    # no-store and nothing is stored at the edge. On: age-based edge TTLs plus
+    # Cache-Tag purges (db/cdn_repo.py). disable_content_cache also forces it off.
+    "cdn_edge_cache":          ("CDN_EDGE_CACHE",          False,                     bool),
+    # Longest edge TTL (seconds) for content not changed in a week — the most
+    # a missed purge can serve stale text.
+    "cdn_edge_ceiling_seconds": ("CDN_EDGE_CEILING_SECONDS", 86400,               int),
     "wp_url":                  ("WP_URL",                  "",                        str),
     "wp_username":             ("WP_USERNAME",             "",                        str),
     "grammar_check_enabled":   ("GRAMMAR_CHECK_ENABLED",   False,                     bool),

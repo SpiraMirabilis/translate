@@ -306,26 +306,32 @@ export default function Reader({ isPublic = false }) {
 
   // Prefetch the next two chapters into the query cache so that tap-next is
   // instant. Deferred briefly so short bounces and crawler renders don't
-  // trigger speculative batch fetches.
+  // trigger speculative fetches. One request per chapter, at the chapter's
+  // own URL — the same URL a direct visit uses, so the Cloudflare edge copy
+  // is shared (a /chapters/batch?nums= key never is). On a landing whose
+  // chapter list hasn't loaded yet, the inlined `next` is enough for one.
+  const inlineNext = matchedInlineCh ? inlineChapter.data?.next?.chapter : null
   useEffect(() => {
     if (currentNum == null || !chapterQuery.data || isCrawlerClient()) return
+    let targets
     const idx = chapters.findIndex(c => c.chapter === currentNum)
-    if (idx < 0) return
-    const targets = chapters.slice(idx + 1, idx + 3).map(c => c.chapter)
+    if (idx >= 0) targets = chapters.slice(idx + 1, idx + 3).map(c => c.chapter)
+    else if (inlineNext != null) targets = [inlineNext]
+    else return
     const missing = targets.filter(n => !queryClient.getQueryData([scope, 'chapter', bookId, n]))
     if (missing.length === 0) return
     const timer = setTimeout(() => {
-      readerApi.getChaptersBatch(bookId, missing)
-        .then(data => {
-          for (const ch of data?.chapters || []) {
-            queryClient.setQueryData([scope, 'chapter', bookId, ch.chapter],
-                                     isPublic ? ch : stripHeadingLines(ch))
-          }
-        })
-        .catch(() => { /* ignore — prefetch is best-effort */ })
+      for (const n of missing) {
+        readerApi.getChapter(bookId, n)
+          .then(ch => {
+            if (ch) queryClient.setQueryData([scope, 'chapter', bookId, n],
+                                             isPublic ? ch : stripHeadingLines(ch))
+          })
+          .catch(() => { /* ignore — prefetch is best-effort */ })
+      }
     }, 1500)
     return () => clearTimeout(timer)
-  }, [bookId, currentNum, chapterQuery.data, chapters, readerApi, queryClient, scope, isPublic])
+  }, [bookId, currentNum, chapterQuery.data, chapters, inlineNext, readerApi, queryClient, scope, isPublic])
 
   // Count a view once the reader has actually settled on a visible chapter.
   // Deliberately decoupled from fetching: the prefetch above pulls chapters

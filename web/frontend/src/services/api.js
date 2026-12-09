@@ -375,6 +375,9 @@ export const publicApi = {
   // Fired by the Reader after a dwell, NOT on fetch — prefetched chapters and
   // cache hits must not count as views. See record_chapter_view in public.py.
   recordChapterView: (bookId, num) => post(`/api/public/books/${bookId}/chapters/${num}/view`),
+  // A visit to the book page — beaconed by BookDetail, because the book JSON
+  // is edge-cached and usually arrives inlined, so no GET reaches us.
+  recordBookView:   (bookId)       => post(`/api/public/books/${bookId}/view`),
   searchBook:       (bookId, body) => post(`/api/public/books/${bookId}/search`, body),
   // Is the current AZW3 already in the CDN (fast) or generated on demand (slow)?
   getAzw3Status:    (bookId)       => get(`/api/public/books/${bookId}/azw3/status`),

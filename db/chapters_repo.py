@@ -147,7 +147,10 @@ class ChaptersRepo:
 
                     self.logger.info(f"Added chapter {chapter_number} to book ID {book_id}")
 
-            self.invalidate_epub_cache(book_id)
+            self.invalidate_epub_cache(book_id, cdn=None)
+            # This chapter's pages, the one before it (its "next" link) and the
+            # book's chapter list/feed — not the whole book.
+            self.enqueue_chapter_purge(book_id, chapter_number)
 
             # Link any illustration rows referenced by this chapter's content
             # (markers in the saved source array) to this chapter_id.

@@ -31,7 +31,7 @@ def book(db):
 @pytest.fixture
 def epub_calls(db, monkeypatch):
     calls = []
-    monkeypatch.setattr(db, "invalidate_epub_cache", lambda book_id: calls.append(book_id))
+    monkeypatch.setattr(db, "invalidate_epub_cache", lambda book_id, **kw: calls.append(book_id))
     return calls
 
 
