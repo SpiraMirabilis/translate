@@ -1311,9 +1311,12 @@ now edge-cacheable, **switched by `cdn_edge_cache`** (settings.json, default off
 - **`cf_rules.py show|check|apply [--yes]`** keeps the zone's geoblock redirect, the reader
   Cache Rule and Smart Tiered Cache in code. It finds its rules by `ref`, leaves the
   existing "Assets" cache rule alone, and `apply` without `--yes` is a dry run.
-- **Apache's `mod_cache_disk`** goes in the same step that turns `cdn_edge_cache` on. A purge
-  refetch that hits Apache's still-fresh copy would re-seed the edge with stale text for the
-  full TTL, and `htcacheclean` never ran.
+- **Apache has no cache in front of the app** (removed 2026-12-09, with the `cache`/`cache_disk`
+  modules and htcacheclean disabled). A purge refetch that hit Apache's still-fresh copy
+  would re-seed the edge with stale text for the full TTL. Don't add a disk cache back.
+- **Live since 2026-12-09**: geoblock redirect, reader Cache Rule, Smart Tiered Cache, and
+  `cdn_edge_cache` on, at the 1-day ceiling. After a week of purges landing, raise the
+  ceiling to 7 days.
 - Tests: `tests/test_cdn_cache.py` (stubbed sender, no Cloudflare calls).
 
 ### Sitemap (`sitemap.py`)
