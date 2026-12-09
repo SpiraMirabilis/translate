@@ -25,7 +25,7 @@ from html import escape
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.datastructures import MutableHeaders
 from starlette.responses import RedirectResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
 import sitemap as sitemap_builder
@@ -238,82 +238,109 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     _WP_LISTING_PARAMS = frozenset(("post_type", "orderby", "order", "ago"))
     _library_home = "/" if public_only else "/library"
 
-    class FeedRedirectMiddleware(BaseHTTPMiddleware):
-        async def dispatch(self, request: Request, call_next):
-            path = request.url.path
+    class FeedRedirectMiddleware:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] != "http":
+                await self.app(scope, receive, send)
+                return
+            path = scope.get("path", "")
             if not path.startswith("/api/"):
                 if path == "/feed" or path.startswith("/feed/"):
-                    return RedirectResponse("/api/public/feed.rss", status_code=301)
-                feed = request.query_params.get("feed", "").lower()
-                if feed in ("rss", "rss2", "atom", "rdf"):
-                    return RedirectResponse("/api/public/feed.rss", status_code=302)
-                if path == "/" or (not public_only and path in ("/library", "/library/")):
-                    params = request.query_params
-                    if _WP_LISTING_PARAMS.intersection(params.keys()):
-                        from urllib.parse import urlencode
-                        kept = [(k, v) for k, v in params.multi_items()
-                                if k not in _WP_LISTING_PARAMS]
-                        target = _library_home + (f"?{urlencode(kept)}" if kept else "")
-                        return RedirectResponse(target, status_code=301)
-            return await call_next(request)
+                    resp = RedirectResponse("/api/public/feed.rss", status_code=301)
+                    await resp(scope, receive, send)
+                    return
+                qs = scope.get("query_string", b"")
+                if qs:
+                    request = Request(scope)
+                    feed = request.query_params.get("feed", "").lower()
+                    if feed in ("rss", "rss2", "atom", "rdf"):
+                        resp = RedirectResponse("/api/public/feed.rss", status_code=302)
+                        await resp(scope, receive, send)
+                        return
+                    if path == "/" or (not public_only and path in ("/library", "/library/")):
+                        params = request.query_params
+                        if _WP_LISTING_PARAMS.intersection(params.keys()):
+                            from urllib.parse import urlencode
+                            kept = [(k, v) for k, v in params.multi_items()
+                                    if k not in _WP_LISTING_PARAMS]
+                            target = _library_home + (f"?{urlencode(kept)}" if kept else "")
+                            resp = RedirectResponse(target, status_code=301)
+                            await resp(scope, receive, send)
+                            return
+            await self.app(scope, receive, send)
 
     app.add_middleware(FeedRedirectMiddleware)
 
     # Static asset & page cache headers — added AFTER FeedRedirectMiddleware
     # so it wraps around it and stamps Cache-Control on its /feed and listing 301s.
-    class CacheHeaderMiddleware(BaseHTTPMiddleware):
-        async def dispatch(self, request: Request, call_next):
-            response = await call_next(request)
-            path = request.url.path
-            # A 304 revalidates a stored 200 and its headers replace the stored
-            # ones, so it must carry the 200's policy — never the error one.
-            ok = response.status_code in (200, 304)
-            if path.startswith("/api/"):
-                # Googlebot fetches these while rendering and would otherwise
-                # index the JSON URLs themselves as thin duplicates of the
-                # pages. noindex (unlike a robots.txt Disallow) leaves them
-                # fetchable for rendering. Feeds and images are left alone.
-                if response.headers.get("content-type", "").startswith("application/json"):
-                    response.headers.setdefault("X-Robots-Tag", "noindex")
-            elif path.startswith("/assets/") and ok:
-                # Vite-built assets have content hashes — cache for 1 year
-                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-            elif path.startswith("/assets/"):
-                # Never let a failed asset fetch inherit the immutable header.
-                # A deploy that serves index.html before its hashed chunks land
-                # would otherwise pin the 404 in Cloudflare and mod_cache_disk
-                # for a year, and no purge of either could be trusted to stick.
-                response.headers["Cache-Control"] = "no-store"
-            elif response.status_code == 301 and not path.startswith(("/api/", "/ws")):
-                response.headers.setdefault("Cache-Control", "public, max-age=3600")
-            elif not path.startswith("/api/") and path.endswith((".ico", ".png", ".jpg", ".svg", ".webp", ".woff2", ".woff")):
-                # Other static files — cache for 1 day
-                response.headers["Cache-Control"] = "public, max-age=86400" if ok else "no-store"
-            elif path == "/" or (not path.startswith("/api/") and not path.startswith("/ws") and "." not in path.split("/")[-1]):
-                # SPA HTML pages — short public caching on the reader host to
-                # absorb crawler/traffic bursts (Vite keeps old hashed chunks
-                # for 30 days, and disable_content_cache turns it off live);
-                # admin host always revalidates; errors stay no-store.
-                if ok:
-                    if public_only:
-                        import settings_store
-                        if settings_store.get("disable_content_cache", False):
-                            response.headers.setdefault("Cache-Control", "no-store, max-age=0")
+    class CacheHeaderMiddleware:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] != "http":
+                await self.app(scope, receive, send)
+                return
+            path = scope.get("path", "")
+
+            async def send_with_cache_headers(message):
+                if message["type"] == "http.response.start":
+                    status = message["status"]
+                    headers = MutableHeaders(scope=message)
+                    # A 304 revalidates a stored 200 and its headers replace the stored
+                    # ones, so it must carry the 200's policy — never the error one.
+                    ok = status in (200, 304)
+                    if path.startswith("/api/"):
+                        # Googlebot fetches these while rendering and would otherwise
+                        # index the JSON URLs themselves as thin duplicates of the
+                        # pages. noindex (unlike a robots.txt Disallow) leaves them
+                        # fetchable for rendering. Feeds and images are left alone.
+                        if headers.get("content-type", "").startswith("application/json"):
+                            headers.setdefault("X-Robots-Tag", "noindex")
+                    elif path.startswith("/assets/") and ok:
+                        # Vite-built assets have content hashes — cache for 1 year
+                        headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                    elif path.startswith("/assets/"):
+                        # Never let a failed asset fetch inherit the immutable header.
+                        # A deploy that serves index.html before its hashed chunks land
+                        # would otherwise pin the 404 in Cloudflare and mod_cache_disk
+                        # for a year, and no purge of either could be trusted to stick.
+                        headers["Cache-Control"] = "no-store"
+                    elif status == 301 and not path.startswith(("/api/", "/ws")):
+                        headers.setdefault("Cache-Control", "public, max-age=3600")
+                    elif not path.startswith("/api/") and path.endswith((".ico", ".png", ".jpg", ".svg", ".webp", ".woff2", ".woff")):
+                        # Other static files — cache for 1 day
+                        headers["Cache-Control"] = "public, max-age=86400" if ok else "no-store"
+                    elif path == "/" or (not path.startswith("/api/") and not path.startswith("/ws") and "." not in path.split("/")[-1]):
+                        # SPA HTML pages — short public caching on the reader host to
+                        # absorb crawler/traffic bursts (Vite keeps old hashed chunks
+                        # for 30 days, and disable_content_cache turns it off live);
+                        # admin host always revalidates; errors stay no-store.
+                        if ok:
+                            if public_only:
+                                import settings_store
+                                if settings_store.get("disable_content_cache", False):
+                                    headers.setdefault("Cache-Control", "no-store, max-age=0")
+                                else:
+                                    headers.setdefault(
+                                        "Cache-Control", "public, max-age=60, stale-while-revalidate=300"
+                                    )
+                            else:
+                                headers.setdefault("Cache-Control", "no-cache")
                         else:
-                            response.headers.setdefault(
-                                "Cache-Control", "public, max-age=60, stale-while-revalidate=300"
-                            )
-                    else:
-                        response.headers.setdefault("Cache-Control", "no-cache")
-                else:
-                    response.headers.setdefault("Cache-Control", "no-store")
-            if public_only:
-                # Cloudflare edge cache is opt-in per response (web/cdn_cache.py):
-                # anything under the eligible paths that set no edge policy is
-                # not stored at the edge.
-                from web import cdn_cache
-                cdn_cache.default_no_store(path, response.headers)
-            return response
+                            headers.setdefault("Cache-Control", "no-store")
+                    if public_only:
+                        # Cloudflare edge cache is opt-in per response (web/cdn_cache.py):
+                        # anything under the eligible paths that set no edge policy is
+                        # not stored at the edge.
+                        from web import cdn_cache
+                        cdn_cache.default_no_store(path, headers)
+                await send(message)
+
+            await self.app(scope, receive, send_with_cache_headers)
 
     app.add_middleware(CacheHeaderMiddleware)
 
@@ -332,41 +359,62 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         # setting is read live (settings_store reloads settings.json on
         # mtime change), so the admin process flipping it takes effect here
         # without a restart. /api/health stays open for the watchdog.
-        class PublicGateMiddleware(BaseHTTPMiddleware):
-            async def dispatch(self, request: Request, call_next):
-                path = request.url.path
-                if path.startswith("/api/public/") or path == "/simple":
-                    import settings_store
-                    if not settings_store.get("public_library", True):
-                        return JSONResponse({"detail": "Not found"}, status_code=404)
-                return await call_next(request)
+        class PublicGateMiddleware:
+            def __init__(self, app):
+                self.app = app
+
+            async def __call__(self, scope, receive, send):
+                if scope["type"] == "http":
+                    path = scope.get("path", "")
+                    if path.startswith("/api/public/") or path == "/simple":
+                        import settings_store
+                        if not settings_store.get("public_library", True):
+                            resp = JSONResponse({"detail": "Not found"}, status_code=404)
+                            await resp(scope, receive, send)
+                            return
+                await self.app(scope, receive, send)
 
         app.add_middleware(PublicGateMiddleware)
 
         # Country geoblock (Settings → Public reader). Added after the gate so
         # it is the outer layer: a blocked visitor gets the block page for
         # every path, and nothing inside rewrites its no-store header.
-        class GeoblockMiddleware(BaseHTTPMiddleware):
-            async def dispatch(self, request: Request, call_next):
+        class GeoblockMiddleware:
+            def __init__(self, app):
+                self.app = app
+
+            async def __call__(self, scope, receive, send):
+                if scope["type"] != "http":
+                    await self.app(scope, receive, send)
+                    return
                 from web.services import geoblock
                 blocked = geoblock.blocked_countries()
                 if not blocked:
-                    return await call_next(request)
-                path = request.url.path
+                    await self.app(scope, receive, send)
+                    return
+                path = scope.get("path", "")
+                request = Request(scope)
                 if (geoblock.request_country(request) in blocked
                         and not geoblock.is_exempt(path)):
-                    return geoblock.block_response(request)
-                response = await call_next(request)
-                cc = (response.headers.get("Cache-Control") or "").lower()
-                if (path.startswith("/api/public/")
-                        or (not geoblock.is_exempt(path)
-                            and "no-store" not in cc and "private" not in cc)):
-                    # Keep Apache's disk cache / proxies from answering a blocked
-                    # country with a response stored for an allowed one.
-                    vary = response.headers.get("Vary")
-                    if not vary or "cf-ipcountry" not in vary.lower():
-                        response.headers["Vary"] = f"{vary}, CF-IPCountry" if vary else "CF-IPCountry"
-                return response
+                    resp = geoblock.block_response(request)
+                    await resp(scope, receive, send)
+                    return
+
+                async def send_with_vary(message):
+                    if message["type"] == "http.response.start":
+                        headers = MutableHeaders(scope=message)
+                        cc = (headers.get("Cache-Control") or "").lower()
+                        if (path.startswith("/api/public/")
+                                or (not geoblock.is_exempt(path)
+                                    and "no-store" not in cc and "private" not in cc)):
+                            # Keep Apache's disk cache / proxies from answering a blocked
+                            # country with a response stored for an allowed one.
+                            vary = headers.get("Vary")
+                            if not vary or "cf-ipcountry" not in vary.lower():
+                                headers["Vary"] = f"{vary}, CF-IPCountry" if vary else "CF-IPCountry"
+                    await send(message)
+
+                await self.app(scope, receive, send_with_vary)
 
         app.add_middleware(GeoblockMiddleware)
 
@@ -849,7 +897,11 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                     or (request and request.url.path != canonical_path)
                 ):
                     return _redirect_with_query(canonical_path, request)
-                chapters = entity_manager.list_chapters(book_id, published_only=True)
+                chapters = (
+                    entity_manager.list_chapter_titles(book_id, published_only=True)
+                    if hasattr(entity_manager, "list_chapter_titles")
+                    else entity_manager.list_chapters(book_id, published_only=True)
+                )
                 page = seo_html.book_page(
                     book, chapters, site_name, base_url=base, cover_url=cover_url
                 )

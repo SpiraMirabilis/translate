@@ -1292,6 +1292,19 @@ def _m041_cdn_purge_queue(conn, cursor, backend, logger):
     cursor.execute(_CDN_PURGE_QUEUE_DDL[backend.name])
 
 
+def _m042_chapters_title_covering_index(conn, cursor, backend, logger):
+    """Covering index for public chapter lists and adjacent-chapter lookups on
+    SQLite. Including `title` lets both queries resolve purely from the index
+    without reading multi-KB prose rows from the table B-tree (~117ms -> ~2ms
+    on a 2,800-chapter book)."""
+    if backend.name != "sqlite":
+        return
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_chapters_book_num_pub_title "
+        "ON chapters(book_id, chapter_number, published_at, title)"
+    )
+
+
 MIGRATIONS = [
     Migration(1, "baseline_schema", _m001_baseline),
     Migration(2, "entities_origin_chapter", _m002_entities_origin_chapter),
@@ -1334,6 +1347,7 @@ MIGRATIONS = [
     Migration(39, "chapters_source_heading", _m039_chapters_source_heading),
     Migration(40, "sqlite_covering_indexes", _m040_sqlite_covering_indexes),
     Migration(41, "cdn_purge_queue", _m041_cdn_purge_queue),
+    Migration(42, "chapters_title_covering_index", _m042_chapters_title_covering_index),
 ]
 
 

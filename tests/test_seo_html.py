@@ -251,7 +251,7 @@ class TestServedHtml:
         inlined = self._inline_json(resp.text, "book-data")
         assert inlined is not None
         assert inlined["bookId"] == seo_book
-        assert [c["chapter"] for c in inlined["chapters"]] == [1, 2]
+        assert [c[0] if isinstance(c, list) else c["chapter"] for c in inlined["chapters"]] == [1, 2]
 
     def test_library_route_links_the_book(self, pub_client, seo_book):
         resp = pub_client.get("/")

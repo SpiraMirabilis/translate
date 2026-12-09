@@ -489,6 +489,10 @@ def list_chapters(book_id: int, request: Request, response: Response,
     _cache(response, _CACHE_SHORT, *book_edge(book))
     if limit is not None:
         limit = max(1, min(int(limit), 5000))
+    if hasattr(_db, "list_chapter_titles"):
+        chapters = _db.list_chapter_titles(book_id, limit=limit, offset=max(0, int(offset)),
+                                           published_only=True)
+        return {"chapters": chapters}
     chapters = _db.list_chapters(book_id, limit=limit, offset=max(0, int(offset)),
                                  published_only=True)
     return {"chapters": [

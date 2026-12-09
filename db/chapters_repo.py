@@ -439,6 +439,33 @@ class ChaptersRepo:
             self.logger.error(f"Error listing chapters: {e}")
             return []
 
+    def list_chapter_titles(self, book_id, limit=None, offset=0, published_only=False):
+        """Lightweight (chapter, title) list for public book pages and API.
+
+        Avoids the redundant get_book() check and selects only columns present
+        in idx_chapters_book_num_pub_title so SQLite answers purely from the
+        covering index without touching prose pages."""
+        try:
+            pub_clause, pub_param = self._published_filter()
+            with self._conn() as conn:
+                cursor = conn.cursor()
+                query = f'''
+            SELECT chapter_number, title
+            FROM chapters
+            WHERE book_id = ?{f" AND {pub_clause}" if published_only else ""}
+            ORDER BY chapter_number
+            '''
+                params = [book_id] + ([pub_param] if published_only else [])
+                if limit is not None:
+                    query += ' LIMIT ? OFFSET ?'
+                    params.extend([int(limit), int(offset)])
+                cursor.execute(query, params)
+                rows = cursor.fetchall()
+            return [{"chapter": num, "title": title} for num, title in rows]
+        except Exception as e:
+            self.logger.error(f"Error listing chapter titles: {e}")
+            return []
+
     def get_adjacent_chapters(self, book_id, chapter_number, published_only=False):
         """Return (prev_ch, next_ch) metadata dicts around ``chapter_number``.
 
