@@ -13,7 +13,9 @@ export default function BookCover({
   const [imgFailed, setImgFailed] = useState(false)
   const preferredUrl = size === 'thumb'
     ? (book?.cover_thumb_url || book?.cover_medium_url || `/api/public/books/${book?.id}/cover/thumb`)
-    : (book?.cover_medium_url || `/api/public/books/${book?.id}/cover/medium`)
+    : size === 'high'
+      ? (book?.cover_high_url || book?.cover_medium_url || `/api/public/books/${book?.id}/cover/high`)
+      : (book?.cover_medium_url || `/api/public/books/${book?.id}/cover/medium`)
   const src = book?.cover_image ? bustUrl(preferredUrl) : ''
 
   useEffect(() => { setImgFailed(false) }, [book?.id, src])

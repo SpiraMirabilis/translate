@@ -177,6 +177,10 @@ def _cover_urls(book):
     return media_urls.cover_urls(_db, book)
 
 
+def _cover_high_url(book):
+    return media_urls.cover_high_url(_db, book)
+
+
 def _illustration_map(book_id, *line_lists):
     return media_urls.illustration_map(_db, book_id, *line_lists)
 
@@ -388,6 +392,7 @@ def public_book_list(sort: str = 'popular') -> dict:
         if not b.get("is_public", True):
             continue
         cover_url, cover_medium_url, cover_thumb_url = _cover_urls(b)
+        cover_high_url = _cover_high_url(b)
         latest_ch = latest.get(b["id"])
         out.append({
             "id": b["id"],
@@ -400,6 +405,7 @@ def public_book_list(sort: str = 'popular') -> dict:
             "description": _truncate_blurb(b.get("description")),
             "cover_image": b.get("cover_image"),
             "cover_url": cover_url,
+            "cover_high_url": cover_high_url,
             "cover_medium_url": cover_medium_url,
             "cover_thumb_url": cover_thumb_url,
             # Public counts/dates exclude drafts and not-yet-due scheduled chapters
@@ -431,6 +437,7 @@ def shape_public_book(book: dict) -> dict:
     """Public book detail payload, shared by GET /api/public/books/{id} and
     inlined shell data (#book-data / #chapter-data)."""
     cover_url, cover_medium_url, cover_thumb_url = _cover_urls(book)
+    cover_high_url = _cover_high_url(book)
     return {
         "id": book["id"],
         "title": book["title"],
@@ -441,6 +448,7 @@ def shape_public_book(book: dict) -> dict:
         "description": book.get("description"),
         "cover_image": book.get("cover_image"),
         "cover_url": cover_url,
+        "cover_high_url": cover_high_url,
         "cover_medium_url": cover_medium_url,
         "cover_thumb_url": cover_thumb_url,
         "source_language": book.get("source_language"),
@@ -667,6 +675,12 @@ def get_cover_thumb(book_id: int, request: Request):
 def get_cover_medium(book_id: int, request: Request):
     _guard_open(request)
     return _serve_cover_derivative(book_id, "medium")
+
+
+@router.get("/books/{book_id}/cover/high")
+def get_cover_high(book_id: int, request: Request):
+    _guard_open(request)
+    return _serve_cover_derivative(book_id, "high")
 
 
 @router.get("/books/{book_id}/illustration/{marker_id}")

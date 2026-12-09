@@ -535,7 +535,8 @@ def _remove_cover_files(book, book_id):
         except HTTPException:
             pass
         _spaces_delete(book["cover_image"])
-    for kind in ("thumb", "medium"):
+    import cover_images
+    for kind in cover_images.SIZES:
         rel = f"covers/{book_id}_{kind}.webp"
         local = os.path.join(_entity_manager.config.script_dir, rel)
         if os.path.exists(local):
@@ -634,8 +635,14 @@ def get_cover_thumb(book_id: int):
 
 @router.get("/{book_id}/cover/medium")
 def get_cover_medium(book_id: int):
-    """Serve the medium webp derivative (Library grid / detail hero)."""
+    """Serve the medium webp derivative (Library grid cards)."""
     return _serve_cover_derivative(book_id, "medium")
+
+
+@router.get("/{book_id}/cover/high")
+def get_cover_high(book_id: int):
+    """Serve the high-res webp derivative (BookDetail hero / Spotlight)."""
+    return _serve_cover_derivative(book_id, "high")
 
 
 @router.delete("/{book_id}/cover")

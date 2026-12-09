@@ -657,16 +657,20 @@ class OutputFormatter:
             if book_description:
                 book.add_metadata('DC', 'description', book_description)
 
-            # Add cover image if available
+            # Add cover image if available (resized to 512x768 JPEG for fast,
+            # universal e-reader compatibility; falls back to raw original).
             cover_file_name = None
             cover_path = book_info.get('cover_image')
             if cover_path and os.path.exists(cover_path):
-                import mimetypes
-                mime = mimetypes.guess_type(cover_path)[0] or 'image/jpeg'
-                with open(cover_path, 'rb') as cf:
-                    cover_data = cf.read()
-                ext = os.path.splitext(cover_path)[1] or '.jpg'
-                cover_file_name = f"cover{ext}"
+                import cover_images
+                cover_data = cover_images.epub_cover_jpeg(cover_path)
+                if cover_data:
+                    cover_file_name = "cover.jpg"
+                else:
+                    with open(cover_path, 'rb') as cf:
+                        cover_data = cf.read()
+                    ext = os.path.splitext(cover_path)[1] or '.jpg'
+                    cover_file_name = f"cover{ext}"
                 book.set_cover(cover_file_name, cover_data, create_page=True)
 
             # Add default CSS

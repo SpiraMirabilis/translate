@@ -849,7 +849,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             site_name = _site_name()
             base = sitemap_builder.resolve_base_url(config) or None
             shaped_book = public.shape_public_book(book)
-            cover_url = shaped_book.get("cover_medium_url") or shaped_book.get("cover_url")
+            cover_url = shaped_book.get("cover_high_url") or shaped_book.get("cover_medium_url") or shaped_book.get("cover_url")
             if chapter is not None:
                 ch = entity_manager.get_chapter(book_id=book_id, chapter_number=chapter,
                                                 published_only=True)

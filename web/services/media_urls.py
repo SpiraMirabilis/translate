@@ -36,11 +36,19 @@ def cover_urls(db, book):
     )
 
 
+def cover_high_url(db, book):
+    """High-res (512x768) cover CDN URL, or None when Spaces is disabled."""
+    if not book.get("cover_image"):
+        return None
+    return cdn_url(db, f"covers/{book['id']}_high.webp")
+
+
 def attach_cover_urls(db, book):
-    """Add cover_url / cover_medium_url / cover_thumb_url CDN fields in place."""
+    """Add cover_url / cover_high_url / cover_medium_url / cover_thumb_url CDN fields in place."""
     if isinstance(book, dict) and book.get("cover_image"):
         book["cover_url"], book["cover_medium_url"], book["cover_thumb_url"] = \
             cover_urls(db, book)
+        book["cover_high_url"] = cover_high_url(db, book)
     return book
 
 

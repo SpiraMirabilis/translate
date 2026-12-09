@@ -1,15 +1,17 @@
 """
-Cover image derivatives (thumb / medium) generation + Spaces mirroring.
+Cover image derivatives (thumb / medium / high) generation + Spaces mirroring.
 
-Three tiers per book cover:
-  - original : as uploaded (covers/<id>.<ext>) — EPUB embedding + master copy
-  - medium   : covers/<id>_medium.webp (~512px) — Library grid + book detail hero
-  - thumb    : covers/<id>_thumb.webp  (~80px)  — admin list rows, Reader TOC
+Four tiers per book cover:
+  - original : as uploaded (covers/<id>.<ext>) — master copy for regeneration
+  - high     : covers/<id>_high.webp   (512x768) — BookDetail hero, Spotlight, og:image
+  - medium   : covers/<id>_medium.webp (256x384) — Library grid + shelf cards (~12-18 KB)
+  - thumb    : covers/<id>_thumb.webp  (80x112)  — admin list rows, Reader TOC, backdrops
 
 Derivatives are WebP, generated from the original with Pillow, and uploaded to
 Spaces when enabled. Shared by web/api/books.py, web/api/public.py, and
 backfill_spaces.py so the logic lives in exactly one place.
 """
+import io
 import os
 import logging
 
@@ -17,9 +19,36 @@ _logger = logging.getLogger("cover_images")
 
 # (max_width, max_height) — thumbnail() preserves aspect ratio within the box.
 SIZES = {
-    "thumb":  (80, 112),    # 2x the 32x44 admin/TOC row
-    "medium": (512, 768),   # crisp on grid cards + detail hero at 2x retina
+    "thumb":  (80, 112),    # low:    2x the 32x44 admin/TOC row & blurred backdrops
+    "medium": (256, 384),   # medium: Library grid/shelf cards (~12-18 KB WebP)
+    "high":   (512, 768),   # high:   BookDetail hero, Spotlight cover, og:image
 }
+
+
+def epub_cover_jpeg(src_path, max_size=None, quality=85):
+    """Resize a cover image to e-reader-friendly JPEG bytes (512x768 by default).
+
+    EPUB/AZW3 readers have spotty WebP support, so we always emit JPEG rather
+    than embedding the WebP derivative directly. Returns None on failure so the
+    caller can fall back to the raw original file."""
+    max_size = max_size or SIZES["high"]
+    try:
+        from PIL import Image
+        with Image.open(src_path) as img:
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                img = bg
+            elif img.mode != "RGB":
+                img = img.convert("RGB")
+            img.thumbnail(max_size, Image.LANCZOS)
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=quality, optimize=True)
+            return buf.getvalue()
+    except Exception as e:
+        _logger.warning(f"EPUB cover resize failed for {src_path}: {e}")
+        return None
 
 
 def derivative_relpath(book_id, kind):

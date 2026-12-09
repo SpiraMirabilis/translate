@@ -319,7 +319,7 @@ export default function BookDetail() {
         <div className="flex flex-col sm:flex-row gap-6 sm:gap-8">
           {/* Cover */}
           <div className="w-44 sm:w-56 flex-shrink-0 mx-auto sm:mx-0">
-            <BookCover book={book} t={t} themeName={prefs.theme} priority className="shadow-lg" lift={false} />
+            <BookCover book={book} t={t} themeName={prefs.theme} size="high" priority className="shadow-lg" lift={false} />
           </div>
 
           {/* Metadata */}
