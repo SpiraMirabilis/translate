@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, lazy, Suspense } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { BookOpen, Loader2, ArrowLeft, Download, ChevronRight, Sun, Moon, Sunset, BookText, Rss, MessageCircle, X, Flag, ArrowUpDown, Search } from 'lucide-react'
@@ -9,8 +9,8 @@ import { useBookFeedLink } from '../hooks/useBookFeedLink'
 import { useUrlModal } from '../hooks/useUrlState'
 import { useSite } from '../App'
 import { publicApi } from '../services/api'
-import ReaderComments from '../components/ReaderComments'
-import ReportErrorModal from '../components/ReportErrorModal'
+const ReaderComments = lazy(() => import('../components/ReaderComments'))
+const ReportErrorModal = lazy(() => import('../components/ReportErrorModal'))
 import ErrorState from '../components/ErrorState'
 import PublicFooter from '../components/library/PublicFooter'
 import BookCover from '../components/library/BookCover'
@@ -312,7 +312,7 @@ export default function BookDetail() {
         <div className="flex flex-col sm:flex-row gap-6 sm:gap-8">
           {/* Cover */}
           <div className="w-44 sm:w-56 flex-shrink-0 mx-auto sm:mx-0">
-            <BookCover book={book} t={t} themeName={prefs.theme} className="shadow-lg" lift={false} />
+            <BookCover book={book} t={t} themeName={prefs.theme} priority className="shadow-lg" lift={false} />
           </div>
 
           {/* Metadata */}
@@ -597,23 +597,31 @@ export default function BookDetail() {
 
       {/* Defaults to "Book-wide issue" — a reader on this page hasn't got a
           chapter in front of them, so the picker starts unset. */}
-      <ReportErrorModal
-        open={reportsEnabled && reportModal.isOpen}
-        onClose={reportModal.close}
-        bookId={Number(bookId)}
-        bookTitle={book?.title}
-        chapters={chapters}
-        defaultChapter={null}
-        theme={prefs.theme}
-      />
+      {reportsEnabled && reportModal.isOpen && (
+        <Suspense fallback={null}>
+          <ReportErrorModal
+            open
+            onClose={reportModal.close}
+            bookId={Number(bookId)}
+            bookTitle={book?.title}
+            chapters={chapters}
+            defaultChapter={null}
+            theme={prefs.theme}
+          />
+        </Suspense>
+      )}
 
-      <ReaderComments
-        open={commentsOpen}
-        onClose={() => { commentsModal.close(); refreshCommentCount() }}
-        bookId={Number(bookId)}
-        chapterNumber={BOOK_DISCUSSION_CH}
-        themeMode={prefs.theme}
-      />
+      {commentsOpen && (
+        <Suspense fallback={null}>
+          <ReaderComments
+            open
+            onClose={() => { commentsModal.close(); refreshCommentCount() }}
+            bookId={Number(bookId)}
+            chapterNumber={BOOK_DISCUSSION_CH}
+            themeMode={prefs.theme}
+          />
+        </Suspense>
+      )}
 
       {kindleToast && (
         <div

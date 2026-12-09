@@ -18,13 +18,13 @@ export default function Spotlight({ book, chapter, t, themeName }) {
   return (
     <section aria-label="Editor's choice" className="relative isolate mb-10 overflow-hidden rounded-xl bg-slate-950 shadow-lg">
       {backdrop && (
-        <img src={backdrop} alt="" aria-hidden="true" decoding="async"
+        <img src={book.cover_thumb_url ? bustUrl(book.cover_thumb_url) : backdrop} alt="" aria-hidden="true" decoding="async"
           className="absolute inset-0 -z-10 h-full w-full scale-125 object-cover opacity-90 blur-2xl" />
       )}
       <div aria-hidden="true" className="absolute inset-0 -z-10 bg-gradient-to-r from-slate-950/85 via-slate-950/60 to-slate-950/30" />
       <div className="flex items-center gap-4 p-4 sm:gap-7 sm:p-7">
         <Link to={bookUrl} className="group w-24 shrink-0 sm:w-36" tabIndex={-1} aria-hidden="true">
-          <BookCover book={book} t={t} themeName={themeName} className="shadow-2xl ring-white/15" />
+          <BookCover book={book} t={t} themeName={themeName} priority className="shadow-2xl ring-white/15" />
         </Link>
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-amber-300">

@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, lazy, Suspense } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { BookOpen, BookText, Sun, Moon, Sunset, MessageSquarePlus, Rss, Sparkles, Clock, Star, BookMarked, LibraryBig, ChevronLeft } from 'lucide-react'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useLocalStorage } from '../hooks/useLocalStorage'
-import RecommendModal from '../components/RecommendModal'
-import ReportErrorModal from '../components/ReportErrorModal'
+const RecommendModal = lazy(() => import('../components/RecommendModal'))
+const ReportErrorModal = lazy(() => import('../components/ReportErrorModal'))
 import { useErrorReportsEnabled } from '../hooks/useErrorReportsEnabled'
 import ErrorState from '../components/ErrorState'
 import { useUrlModal } from '../hooks/useUrlState'
@@ -272,14 +272,22 @@ export default function Library() {
       <PublicFooter t={t} siteName={public_site_name} onRecommend={() => recommendModal.open()}
         onReport={reportsEnabled ? () => reportModal.open() : undefined} />
 
-      {recommendModal.isOpen && <RecommendModal onClose={recommendModal.close} theme={t} />}
+      {recommendModal.isOpen && (
+        <Suspense fallback={null}>
+          <RecommendModal onClose={recommendModal.close} theme={t} />
+        </Suspense>
+      )}
       {/* No book is open here, so the modal asks which one. */}
-      <ReportErrorModal
-        open={reportsEnabled && reportModal.isOpen}
-        onClose={reportModal.close}
-        books={books}
-        theme={prefs.theme}
-      />
+      {reportsEnabled && reportModal.isOpen && (
+        <Suspense fallback={null}>
+          <ReportErrorModal
+            open
+            onClose={reportModal.close}
+            books={books}
+            theme={prefs.theme}
+          />
+        </Suspense>
+      )}
     </div>
   )
 }

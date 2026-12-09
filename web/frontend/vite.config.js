@@ -19,6 +19,7 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    manifest: true,
     // Keep previous builds' hashed assets. Google renders a page hours or
     // days after crawling its HTML; with the default (true) every build
     // deleted the chunks that HTML referenced and the render came back
@@ -30,6 +31,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           'react-vendor': ['react', 'react-dom', 'react-router-dom'],
+          'markdown-vendor': ['markdown-it', 'dompurify'],
         },
       },
     },

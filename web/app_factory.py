@@ -686,6 +686,43 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         with open(index_html, "r", encoding="utf-8") as fh:
             _index_html_text = fh.read()
 
+        # Route-chunk <link rel="modulepreload"> hints from Vite's manifest so
+        # lazy-split public pages (Library, BookDetail, Reader, About) download
+        # in parallel with the entry chunk instead of adding a waterfall hop.
+        _manifest_path = os.path.join(static_dir, ".vite", "manifest.json")
+        _vite_manifest = {}
+        if os.path.isfile(_manifest_path):
+            try:
+                with open(_manifest_path, "r", encoding="utf-8") as fh:
+                    _vite_manifest = json.load(fh)
+            except Exception:
+                _vite_manifest = {}
+
+        def _route_preload_tags(entry_key: str) -> list[str]:
+            seen = set()
+            tags = []
+
+            def visit(key):
+                if key in seen or key not in _vite_manifest:
+                    return
+                seen.add(key)
+                info = _vite_manifest[key]
+                f = info.get("file")
+                if f:
+                    href = f"/{f.lstrip('/')}"
+                    if href not in _index_html_text:
+                        tags.append(f'<link rel="modulepreload" crossorigin href="{escape(href, quote=True)}" />')
+                for imp in info.get("imports") or ():
+                    visit(imp)
+
+            visit(entry_key)
+            return tags
+
+        _PRELOAD_LIBRARY = _route_preload_tags("src/pages/Library.jsx")
+        _PRELOAD_BOOK = _route_preload_tags("src/pages/BookDetail.jsx")
+        _PRELOAD_READER = _route_preload_tags("src/pages/Reader.jsx")
+        _PRELOAD_ABOUT = _route_preload_tags("src/pages/About.jsx")
+
         def _canonical_url(kind: str, book_id: int, chapter: int | None) -> str | None:
             """Absolute canonical URL for a reader route, or None if unknown.
 
@@ -836,7 +873,16 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             html, n = _global_feed_re.subn(tag.replace("\\", "\\\\"), _index_html_text, count=1)
             if n == 0:  # index.html lost its global tag — just add ours
                 html = _with_head_tags(_index_html_text, [tag])
-            html = _with_head_tags(html, [_canonical_tag(_canonical_url(kind, book_id, chapter))])
+            head_tags = [_canonical_tag(_canonical_url(kind, book_id, chapter))]
+            if chapter is not None:
+                head_tags.extend(_PRELOAD_READER)
+            else:
+                head_tags.extend(_PRELOAD_BOOK)
+                if cover_url:
+                    head_tags.append(
+                        f'<link rel="preload" as="image" href="{escape(cover_url, quote=True)}" fetchpriority="high" />'
+                    )
+            html = _with_head_tags(html, head_tags)
             html = seo_html.splice(html, page)
             html = html.replace("</body>", site_tag + inline_tag + "</body>", 1)
             return HTMLResponse(_public_page(html), headers=edge if public_only else None)
@@ -860,7 +906,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             )
             html = _with_head_tags(
                 _index_html_text,
-                [_canonical_tag(f"{base}/library/about")] if base else [],
+                ([_canonical_tag(f"{base}/library/about")] if base else []) + _PRELOAD_ABOUT,
             )
             html = seo_html.splice(html, page)
             html = html.replace("</body>", _inline_json("site-data", site_info) + "</body>", 1)
@@ -898,8 +944,10 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             import settings_store
             page = seo_html.library_page(payload["books"], _site_name(), base_url=base,
                                          title=settings_store.get("library_title", "") or "")
-            html = _with_head_tags(_index_html_text,
-                                   [_canonical_tag(f"{base}/")] if base else [])
+            html = _with_head_tags(
+                _index_html_text,
+                ([_canonical_tag(f"{base}/")] if base else []) + _PRELOAD_LIBRARY,
+            )
             html = seo_html.splice(html, page)
             inlines = (
                 _inline_json("site-data", public.public_site_info())

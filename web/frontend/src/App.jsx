@@ -9,21 +9,24 @@ import {
 import { QueryClientProvider } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 import { queryClient } from './lib/queryClient'
-import Layout from './components/Layout'
-import WsQueryBridge from './components/WsQueryBridge'
-import { JobsProvider } from './hooks/useJobs'
 import { useReaderPrefs } from './hooks/useReaderPrefs'
-// Public first-paint paths stay eager — readers should never wait on a
-// second round trip for the shell they landed on.
-import Reader from './pages/Reader'
-import Library from './pages/Library'
-import BookDetail from './pages/BookDetail'
-import About from './pages/About'
-import Login from './pages/Login'
-import NotFound from './pages/NotFound'
 import { api } from './services/api'
 import { libraryHome, setPublicOnly, isPublicOnly } from './lib/libraryHome'
 import { takeInlineJson } from './lib/inlineData'
+
+// Route-split both public and admin pages so each landing only parses the code
+// it needs (e.g. Library never downloads markdown-it/DOMPurify/Reader, and the
+// public host never downloads the admin shell). web/app_factory.py emits
+// <link rel="modulepreload"> for the matched public route chunk so direct
+// landings incur no extra waterfall round trip.
+const Reader          = lazy(() => import('./pages/Reader'))
+const Library         = lazy(() => import('./pages/Library'))
+const BookDetail      = lazy(() => import('./pages/BookDetail'))
+const About           = lazy(() => import('./pages/About'))
+const NotFound        = lazy(() => import('./pages/NotFound'))
+const Layout          = lazy(() => import('./components/Layout'))
+const AdminProviders  = lazy(() => import('./components/AdminProviders'))
+const Login           = lazy(() => import('./pages/Login'))
 
 // Admin pages are route-split: they (and their heavy deps) load on demand,
 // keeping the entry chunk lean for public readers.
@@ -56,6 +59,7 @@ function PageSpinner() {
 
 // Wrap a lazy route element in the shared Suspense fallback.
 const lazyEl = (el) => <Suspense fallback={<PageSpinner />}>{el}</Suspense>
+const pubEl  = (el) => <Suspense fallback={null}>{el}</Suspense>
 
 // ------------------------------------------------------------------
 // Site context — branding strings (site_name, public_site_name) shared app-wide
@@ -214,26 +218,25 @@ function AdminGate() {
   // Library immediately from its inlined #library-data instead of blocking.
   if (!authState) {
     if (pathname === '/' && INITIAL_HAS_INLINE_LIBRARY) {
-      return <Library />
+      return pubEl(<Library />)
     }
     return <PageSpinner />
   }
   if (authState.public_only) {
     if (authState.public_library && pathname === '/') {
-      return <Library />
+      return pubEl(<Library />)
     }
-    return <NotFound publicLibrary={!!authState.public_library} />
+    return pubEl(<NotFound publicLibrary={!!authState.public_library} />)
   }
   const needsLogin = authState.auth_required && !authState.authenticated
   if (needsLogin) {
-    return <Login onSuccess={onLoginSuccess} />
+    return lazyEl(<Login onSuccess={onLoginSuccess} />)
   }
   return (
     <WsProvider>
-      <WsQueryBridge />
-      <JobsProvider>
-        <Outlet />
-      </JobsProvider>
+      <Suspense fallback={<PageSpinner />}>
+        <AdminProviders />
+      </Suspense>
     </WsProvider>
   )
 }
@@ -250,7 +253,7 @@ function UnknownRoute() {
   if (needsLogin && authState.public_library && !authState.public_only) {
     return <Navigate to={libraryHome()} replace />
   }
-  return <NotFound publicLibrary={authState.public_library} />
+  return pubEl(<NotFound publicLibrary={authState.public_library} />)
 }
 
 // ------------------------------------------------------------------
@@ -264,13 +267,13 @@ const router = createBrowserRouter(createRoutesFromElements(
   <Route errorElement={<RouteErrorFallback />}>
     {/* Public routes — gated server-side via auth middleware when public library is off */}
     {/* The public host retired /library (its Library is "/"); only the admin host keeps it. */}
-    {!isPublicOnly() && <Route path="/library" element={<Library />} />}
-    <Route path="/library/about" element={<About />} />
-    <Route path="/library/book/:bookId" element={<BookDetail />} />
-    <Route path="/library/read/:bookId/:chapterNum" element={<Reader isPublic />} />
-    <Route path="/library/read/:bookId" element={<BookDetail />} />
-    <Route path="/read/:bookId/:chapterNum" element={<Reader isPublic />} />
-    <Route path="/read/:bookId" element={<Reader isPublic />} />
+    {!isPublicOnly() && <Route path="/library" element={pubEl(<Library />)} />}
+    <Route path="/library/about" element={pubEl(<About />)} />
+    <Route path="/library/book/:bookId" element={pubEl(<BookDetail />)} />
+    <Route path="/library/read/:bookId/:chapterNum" element={pubEl(<Reader isPublic />)} />
+    <Route path="/library/read/:bookId" element={pubEl(<BookDetail />)} />
+    <Route path="/read/:bookId/:chapterNum" element={pubEl(<Reader isPublic />)} />
+    <Route path="/read/:bookId" element={pubEl(<Reader isPublic />)} />
     {/* Admin routes — auth gated. Only specific paths are listed, so
         unknown URIs fall through to the catch-all below rather than
         resolving to the Dashboard. */}
@@ -278,9 +281,9 @@ const router = createBrowserRouter(createRoutesFromElements(
       {/* Admin reader — full-screen like the public one (outside Layout), but
           on the authenticated API, so private books and drafts are readable.
           The public /read routes only ever serve what a reader could see. */}
-      <Route path="/books/:bookId/read/:chapterNum" element={<Reader />} />
-      <Route path="/books/:bookId/read" element={<Reader />} />
-      <Route path="/" element={<Layout />}>
+      <Route path="/books/:bookId/read/:chapterNum" element={lazyEl(<Reader />)} />
+      <Route path="/books/:bookId/read" element={lazyEl(<Reader />)} />
+      <Route path="/" element={lazyEl(<Layout />)}>
         <Route index element={lazyEl(<Dashboard />)} />
         <Route path="books" element={lazyEl(<Books />)} />
         <Route path="books/:bookId" element={lazyEl(<Books />)} />

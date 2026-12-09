@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom'
 import { api, publicApi } from '../services/api'
@@ -8,14 +8,14 @@ import { useBookFeedLink } from '../hooks/useBookFeedLink'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useErrorReportsEnabled } from '../hooks/useErrorReportsEnabled'
 import { useUrlModal } from '../hooks/useUrlState'
-import ReaderTOC from '../components/ReaderTOC'
-import ReaderSettings from '../components/ReaderSettings'
-import ReaderSearch from '../components/ReaderSearch'
-import ReaderComments from '../components/ReaderComments'
-import ReaderTerms from '../components/ReaderTerms'
-import ReportErrorModal from '../components/ReportErrorModal'
+const ReaderTOC = lazy(() => import('../components/ReaderTOC'))
+const ReaderSettings = lazy(() => import('../components/ReaderSettings'))
+const ReaderSearch = lazy(() => import('../components/ReaderSearch'))
+const ReaderComments = lazy(() => import('../components/ReaderComments'))
+const ReaderTerms = lazy(() => import('../components/ReaderTerms'))
+const ReportErrorModal = lazy(() => import('../components/ReportErrorModal'))
 import SelectionReportButton from '../components/SelectionReportButton'
-import EntityFormModal from '../components/EntityFormModal'
+const EntityFormModal = lazy(() => import('../components/EntityFormModal'))
 import { loadIdentity } from '../components/CommentForm'
 import { CATEGORY_COLORS } from '../utils/categories'
 import { buildTermMatcher, applyTermHighlights, clearTermHighlights } from '../lib/readerHighlights'
@@ -1255,46 +1255,62 @@ export default function Reader({ isPublic = false }) {
         )}
       </div>
 
-      {/* Drawers */}
-      <ReaderTOC
-        open={tocOpen}
-        onClose={tocModal.close}
-        book={book}
-        chapters={chapters}
-        currentChapter={currentNum}
-        onSelect={selectChapter}
-        isPublic={isPublic}
-        theme={prefs.theme}
-      />
-      <ReaderSettings
-        open={settingsOpen}
-        onClose={settingsModal.close}
-        prefs={prefs}
-        setPrefs={setPrefs}
-        hasSource={hasSource}
-      />
-      <ReaderSearch
-        open={searchOpen}
-        onClose={searchModal.close}
-        bookId={bookId}
-        onNavigate={selectChapter}
-        theme={prefs.theme}
-        api={readerApi}
-      />
-      <ReaderTerms
-        open={termsOpen}
-        onClose={termsModal.close}
-        bookId={bookId}
-        chapterNumber={currentNum}
-        theme={prefs.theme}
-        api={readerApi}
-        scope={scope}
-        canEdit={canEdit}
-        // Opening another modal swaps the `modal` param, which closes this
-        // one on its own — an explicit close() first would navigate(-1) and
-        // race the push (see the ReaderTOC note). Back returns here.
-        onEditEntity={(id) => entityModal.open(id)}
-      />
+      {/* Drawers — lazy-loaded on demand so initial chapter paint stays lean */}
+      {tocOpen && (
+        <Suspense fallback={null}>
+          <ReaderTOC
+            open
+            onClose={tocModal.close}
+            book={book}
+            chapters={chapters}
+            currentChapter={currentNum}
+            onSelect={selectChapter}
+            isPublic={isPublic}
+            theme={prefs.theme}
+          />
+        </Suspense>
+      )}
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <ReaderSettings
+            open
+            onClose={settingsModal.close}
+            prefs={prefs}
+            setPrefs={setPrefs}
+            hasSource={hasSource}
+          />
+        </Suspense>
+      )}
+      {searchOpen && (
+        <Suspense fallback={null}>
+          <ReaderSearch
+            open
+            onClose={searchModal.close}
+            bookId={bookId}
+            onNavigate={selectChapter}
+            theme={prefs.theme}
+            api={readerApi}
+          />
+        </Suspense>
+      )}
+      {termsOpen && (
+        <Suspense fallback={null}>
+          <ReaderTerms
+            open
+            onClose={termsModal.close}
+            bookId={bookId}
+            chapterNumber={currentNum}
+            theme={prefs.theme}
+            api={readerApi}
+            scope={scope}
+            canEdit={canEdit}
+            // Opening another modal swaps the `modal` param, which closes this
+            // one on its own — an explicit close() first would navigate(-1) and
+            // race the push (see the ReaderTOC note). Back returns here.
+            onEditEntity={(id) => entityModal.open(id)}
+          />
+        </Suspense>
+      )}
       {/* Highlight prose → a "Report this" pill over the selection. The pill is
           fixed-positioned, so it lives here rather than inside the article. */}
       {reportsEnabled && !reportOpen && (
@@ -1304,23 +1320,31 @@ export default function Reader({ isPublic = false }) {
           onReport={(text) => { setReportQuote(text); reportModal.open() }}
         />
       )}
-      <ReportErrorModal
-        open={reportOpen}
-        onClose={reportModal.close}
-        bookId={Number(bookId)}
-        bookTitle={book?.title}
-        chapters={chapters}
-        defaultChapter={currentNum}
-        initialQuote={reportQuote}
-        theme={prefs.theme}
-      />
-      <ReaderComments
-        open={commentsOpen}
-        onClose={() => { commentsModal.close(); refreshCommentCount() }}
-        bookId={Number(bookId)}
-        chapterNumber={currentNum}
-        themeMode={prefs.theme}
-      />
+      {reportOpen && (
+        <Suspense fallback={null}>
+          <ReportErrorModal
+            open
+            onClose={reportModal.close}
+            bookId={Number(bookId)}
+            bookTitle={book?.title}
+            chapters={chapters}
+            defaultChapter={currentNum}
+            initialQuote={reportQuote}
+            theme={prefs.theme}
+          />
+        </Suspense>
+      )}
+      {commentsOpen && (
+        <Suspense fallback={null}>
+          <ReaderComments
+            open
+            onClose={() => { commentsModal.close(); refreshCommentCount() }}
+            bookId={Number(bookId)}
+            chapterNumber={currentNum}
+            themeMode={prefs.theme}
+          />
+        </Suspense>
+      )}
 
       {/* Footnote popover (modeless, non-blocking) */}
       <FootnotePopover
@@ -1340,11 +1364,13 @@ export default function Reader({ isPublic = false }) {
 
       {/* Entity edit modal */}
       {editingEntity && (
-        <EntityFormModal
-          entity={editingEntity}
-          onClose={entityModal.close}
-          onSaved={() => { entityModal.close(); reloadEntities() }}
-        />
+        <Suspense fallback={null}>
+          <EntityFormModal
+            entity={editingEntity}
+            onClose={entityModal.close}
+            onSaved={() => { entityModal.close(); reloadEntities() }}
+          />
+        </Suspense>
       )}
     </div>
   )

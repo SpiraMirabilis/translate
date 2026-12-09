@@ -6,11 +6,15 @@ import { placeholderStyle } from './theme'
 // The 2:3 cover block shared by every card. The cover is the artwork: children
 // overlaid on it (a corner mark, the progress hairline, hover panes) should
 // stay small. Inside a `group` it lifts slightly on hover.
-export default function BookCover({ book, t, themeName, className = '', imgClassName = '', lift = true, children }) {
+export default function BookCover({
+  book, t, themeName, className = '', imgClassName = '', lift = true,
+  priority = false, size = 'medium', children,
+}) {
   const [imgFailed, setImgFailed] = useState(false)
-  const src = book?.cover_image
-    ? bustUrl(book.cover_medium_url || `/api/public/books/${book.id}/cover/medium`)
-    : ''
+  const preferredUrl = size === 'thumb'
+    ? (book?.cover_thumb_url || book?.cover_medium_url || `/api/public/books/${book?.id}/cover/thumb`)
+    : (book?.cover_medium_url || `/api/public/books/${book?.id}/cover/medium`)
+  const src = book?.cover_image ? bustUrl(preferredUrl) : ''
 
   useEffect(() => { setImgFailed(false) }, [book?.id, src])
 
@@ -20,7 +24,8 @@ export default function BookCover({ book, t, themeName, className = '', imgClass
         <img
           src={src}
           alt={book.title}
-          loading="lazy"
+          loading={priority ? 'eager' : 'lazy'}
+          fetchPriority={priority ? 'high' : undefined}
           decoding="async"
           onError={() => setImgFailed(true)}
           className={`w-full h-full object-cover ${imgClassName}`}
