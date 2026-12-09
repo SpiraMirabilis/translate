@@ -29,9 +29,19 @@ export default defineConfig({
     emptyOutDir: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          'react-vendor': ['react', 'react-dom', 'react-router-dom'],
-          'markdown-vendor': ['markdown-it', 'dompurify'],
+        manualChunks(id) {
+          if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/') || id.includes('node_modules/react-router')) {
+            return 'react-vendor'
+          }
+          if (id.includes('node_modules/markdown-it') || id.includes('node_modules/dompurify')) {
+            return 'markdown-vendor'
+          }
+          if (id.includes('node_modules/lucide-react/')) {
+            return 'icons'
+          }
+          if (id.includes('node_modules/@tanstack/')) {
+            return 'query-vendor'
+          }
         },
       },
     },
