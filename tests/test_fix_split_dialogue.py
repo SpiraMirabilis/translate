@@ -48,3 +48,32 @@ def test_splice_removes_blank_separators_and_keeps_rest():
     lines = ["a", '"x"', "", "y.", "", '"p"', "", "q.", "z"]
     out = splice(lines, [([1, 3], '"x" y.'), ([5, 7], '"p" q.')])
     assert out == ["a", '"x" y.', "", '"p" q.', "z"]
+
+
+def test_default_ends_ignore_unpunctuated_lines():
+    lines = ["The sight of it", "", "left everyone frozen."]
+    assert find_split_runs(lines) == []
+
+
+def test_word_and_comma_endings_opt_in():
+    lines = ["Text first.", "The sight of it", "left everyone frozen.",
+             "Just as he turned to leave,", "the voice sounded again."]
+    assert find_split_runs(lines, ("word",)) == [[1, 2]]
+    assert find_split_runs(lines, ("comma",)) == [[3, 4]]
+    assert find_split_runs(lines, ("word", "comma")) == [[1, 2], [3, 4]]
+
+
+def test_dash_and_ellipsis_endings_never_split():
+    lines = ["Then—", "who decreed it?", "It was just…", "what frustrated her."]
+    assert find_split_runs(lines, ("quote", "word", "comma")) == []
+
+
+def test_word_ending_ignores_footnote_marker_and_mixed_chain():
+    lines = ['He said "go"', "and the wind[3]", "carried it,", "away."]
+    assert find_split_runs(lines, ("word", "comma")) == [[1, 2, 3]]
+    assert find_split_runs(lines, ("quote", "word", "comma")) == [[0, 1, 2, 3]]
+
+
+def test_heading_line_zero_is_not_a_split():
+    lines = ["Chapter 12 The Gate", "the wind rose."]
+    assert find_split_runs(lines, ("word",)) == []

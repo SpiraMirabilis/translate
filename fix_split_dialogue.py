@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find and repair dialogue split across two paragraphs.
+"""Find and repair sentences split across two paragraphs.
 
 The translator sometimes breaks one sentence into two paragraphs right after a
 quotation, so a paragraph ends on a closing quote and the next one carries on
@@ -12,18 +12,32 @@ the same sentence, starting lowercase:
 It isn't only speech tags. Quoted terms split the same way
 (`With a "thump,"` / `the shell closed…`).
 
-DETECTION (no model). A non-blank line ending on a closing quote
-(" ” ' ’ 」 』, optionally followed by footnote markers like [2]) whose next
-non-blank line starts with a lowercase ASCII letter. Markdown structure (table
+It isn't only dialogue either. A narration sentence breaks the same way,
+mid-clause, with no punctuation at all, or on a comma:
+
+    Just as Xiang Wuji thought he was about to leave,
+
+    the mechanical voice sounded once again.
+
+DETECTION (no model). A non-blank line whose ending is one of the `--ends`
+kinds, ignoring trailing footnote markers like [2]:
+  quote  a closing quote (" ” ' ’ 」 』). The default, and the 2026-12-03 sweep.
+  word   a letter or digit: no punctuation at all.
+  comma  a comma (, ，).
+Its next non-blank line must start with a lowercase ASCII letter. Endings on
+— or … are deliberately not kinds: those are mostly suspense breaks carried
+over from the source ("Then—" / "who has decreed…"). A chapter's line 0 that
+reads as a heading is never a candidate. Markdown structure (table
 rows, headings, list items, blockquotes, ⟦…⟧ sentinel lines, images, code
 fences) is never a candidate on either side. A chain such as A / B / C, where B
-also ends on a quote, becomes one candidate.
+also ends on a selected kind, becomes one candidate.
 
 REPAIR (model). Each candidate gets one of three actions:
   merge  the parts are one paragraph; the model returns it rebuilt.
          It may change punctuation at the junction, capitalisation and clause
          order, so `"…" / the two said.` can become `The two said, "…"`.
-  keep   the next line is genuinely separate (an author's PS, an emoticon…).
+  keep   the next line is genuinely separate (an author's PS, an emoticon,
+         a list entry, verse laid out line by line…).
   flag   it is a continuation, but joining alone won't fix it (e.g. a verb with
          no subject: words were lost). Left for a human.
 A merge is accepted only if it is LOSSLESS. It needs the same words as the
@@ -44,6 +58,7 @@ not by line index, so removing the blank separator between the halves is safe.
 Usage:
     python3 fix_split_dialogue.py scan --all --out /tmp/cands.jsonl
     python3 fix_split_dialogue.py scan --book 29 --book 115 --out cands.jsonl
+    python3 fix_split_dialogue.py scan --all --ends quote,word,comma --out cands.jsonl
     python3 fix_split_dialogue.py propose --in cands.jsonl --out props.jsonl \\
         [--model claudecode:claude-opus-5-5] [--workers 4] [--limit N]
     python3 fix_split_dialogue.py report --in props.jsonl [--show flag,rejected]
@@ -72,6 +87,24 @@ DEFAULT_MODEL = "claudecode:claude-opus-5-5"
 
 CLOSE_QUOTES = "\"”'’」』"
 QUOTE_END_RE = re.compile(r"[" + re.escape(CLOSE_QUOTES) + r"](?:\[\d+\])*\s*$")
+TRAILING_MARKERS_RE = re.compile(r"(?:\[\d+\])*\s*$")
+END_KINDS = ("quote", "word", "comma")
+
+
+def ending_kind(line):
+    """'quote', 'word', 'comma' or None for how a line ends (footnote markers
+    and trailing space ignored)."""
+    if QUOTE_END_RE.search(line):
+        return "quote"
+    body = TRAILING_MARKERS_RE.sub("", line.rstrip())
+    if not body:
+        return None
+    last = body[-1]
+    if last.isalnum():
+        return "word"
+    if last in ",，":
+        return "comma"
+    return None
 STARTS_LOWER_RE = re.compile(r"^\s*[a-z]")
 # Lines that are Markdown structure, not prose paragraphs.
 STRUCTURAL_RE = re.compile(r"^\s*(?:\||#{1,6}\s|>|[-*+]\s|\d+[.)]\s|⟦|!\[|```|~~~)")
@@ -81,13 +114,21 @@ def _is_prose(line):
     return isinstance(line, str) and line.strip() and not STRUCTURAL_RE.match(line)
 
 
-def find_split_runs(lines):
+def _is_heading(idx, line):
+    if idx != 0:
+        return False
+    from footnotes import is_heading_line
+    return is_heading_line(line)
+
+
+def find_split_runs(lines, ends=("quote",)):
     """Return runs of line indices, e.g. [[12, 14], [30, 32, 34]].
 
     Each run is a sequence of non-blank lines where every line but the last
-    ends on a closing quote and every line but the first starts lowercase.
-    Only blank lines may sit between members of a run.
+    ends on one of the `ends` kinds (see ending_kind) and every line but the
+    first starts lowercase. Only blank lines may sit between members of a run.
     """
+    ends = set(ends)
     nonblank = [i for i, l in enumerate(lines) if isinstance(l, str) and l.strip()]
     runs = []
     current = None
@@ -95,7 +136,9 @@ def find_split_runs(lines):
         a, b = nonblank[k], nonblank[k + 1]
         la, lb = lines[a], lines[b]
         is_split = (_is_prose(la) and _is_prose(lb)
-                    and QUOTE_END_RE.search(la) and STARTS_LOWER_RE.match(lb))
+                    and STARTS_LOWER_RE.match(lb)
+                    and ending_kind(la) in ends
+                    and not _is_heading(a, la))
         if is_split:
             if current and current[-1] == a:
                 current.append(b)
@@ -157,12 +200,12 @@ def _decode_lines(raw):
         return str(raw).split("\n")
 
 
-def candidates_for_chapter(row):
+def candidates_for_chapter(row, ends=("quote",)):
     """Build candidate records for one chapter row (dict with id, book_id,
     chapter_number, translated_content, untranslated_content)."""
     raw = row["translated_content"]
     lines = _decode_lines(raw)
-    runs = find_split_runs(lines)
+    runs = find_split_runs(lines, ends)
     if not runs:
         return []
     src = _decode_lines(row.get("untranslated_content"))
@@ -178,6 +221,7 @@ def candidates_for_chapter(row):
             "content_sha": sha,
             "lines": run,
             "parts": [lines[i] for i in run],
+            "ends": [ending_kind(lines[i]) for i in run[:-1]],
             "before": _nonblank_neighbours(lines, run[0], -1, 2),
             "after": _nonblank_neighbours(lines, run[-1], +1, 2),
             "source": hint,
@@ -233,11 +277,11 @@ def splice(lines, merges):
 # Model step
 # ---------------------------------------------------------------------------
 
-SYSTEM_PROMPT = """You repair one formatting defect in English translations of web novels: a sentence was broken across two paragraphs right after a quotation. One paragraph ends on a closing quote and the next paragraph continues the same sentence, starting with a lowercase letter.
+SYSTEM_PROMPT = """You repair one formatting defect in English translations of web novels: a sentence was broken across two paragraphs. One paragraph stops mid-sentence (on a closing quote, on a comma, or with no punctuation at all) and the next paragraph continues the same sentence, starting with a lowercase letter.
 
 For each numbered item, choose an action:
 - "merge": the parts belong to one paragraph. Return the rebuilt paragraph in "text".
-- "keep": the lowercase part is genuinely separate and must stay its own paragraph (an author's note or "ps:", an emoticon, a watermark, a list entry...).
+- "keep": the lowercase part is genuinely separate and must stay its own paragraph (an author's note or "ps:", an emoticon, a watermark, a username, a list or quiz entry such as "b) rational", verse or lyrics laid out line by line, a chat log or forum post...).
 - "flag": it is a continuation, but joining cannot fix it, e.g. words seem to be missing (a verb with no subject), or the parts don't fit together. Say why in "reason".
 
 Rules for "text":
@@ -246,6 +290,8 @@ Rules for "text":
     "Wait!" + "he shouted." -> "Wait!" he shouted.
     "All right." + "he said." -> "All right," he said.
     With a "thump," + "the shell closed." -> With a "thump," the shell closed.
+    Just as he thought he was about to leave, + the voice sounded again. -> Just as he thought he was about to leave, the voice sounded again.
+    The sight of it + left everyone frozen. -> The sight of it left everyone frozen.
 - You may instead put the speaker first when it reads better, for example when it introduces a long or multi-sentence quote:
     "This is worlds apart from what you were before. You need to appreciate it." + "the two said."
     -> The two said, "This is worlds apart from what you were before. You need to appreciate it."
@@ -352,6 +398,10 @@ def _read_jsonl(path):
 
 
 def cmd_scan(args):
+    ends = tuple(e.strip() for e in args.ends.split(",") if e.strip())
+    bad = [e for e in ends if e not in END_KINDS]
+    if bad:
+        sys.exit(f"unknown --ends kind(s): {bad}; choose from {END_KINDS}")
     db = _db()
     with db._conn(dict_rows=True) as conn:
         cur = conn.cursor()
@@ -370,9 +420,9 @@ def cmd_scan(args):
                     "SELECT id, book_id, chapter_number, translated_content, untranslated_content "
                     "FROM chapters WHERE book_id = ? AND translated_content IS NOT NULL "
                     "ORDER BY chapter_number", (b,))
-                rows = cur.fetchall()
+                rows = [dict(r) for r in cur.fetchall()]
             for row in rows:
-                for c in candidates_for_chapter(row):
+                for c in candidates_for_chapter(row, ends):
                     out.write(json.dumps(c, ensure_ascii=False) + "\n")
                     total += 1
                     per_book[b] += 1
@@ -541,6 +591,9 @@ def main(argv=None):
     g.add_argument("--all", action="store_true")
     g.add_argument("--book", type=int, action="append")
     s.add_argument("--out", required=True)
+    s.add_argument("--ends", default="quote",
+                   help="comma list of line endings to treat as a split: "
+                        f"{','.join(END_KINDS)} (default: quote)")
     s.set_defaults(func=cmd_scan)
 
     p = sub.add_parser("propose", help="ask the model; resumable")
