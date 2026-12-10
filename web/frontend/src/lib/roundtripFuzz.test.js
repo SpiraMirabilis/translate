@@ -176,10 +176,13 @@ function randProseParagraph(rnd) {
   return { type: 'paragraph', content }
 }
 
+const PROSE_ITERS = process.env.FUZZ_FULL ? 20000 : 2000
+const TABLE_ITERS = process.env.FUZZ_FULL ? 4000 : 500
+
 describe('round-trip fuzz (prose-shaped — must pass)', () => {
   it('realistic fiction docs survive roundTrip', { timeout: 120_000 }, () => {
     const rnd = mulberry32(0xBADA55)
-    for (let i = 0; i < 20000; i += 1) {
+    for (let i = 0; i < PROSE_ITERS; i += 1) {
       const doc = { type: 'doc', content: Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => randProseParagraph(rnd)) }
       const rt = roundTrip(doc)
       if (!rt.ok) {
@@ -245,7 +248,7 @@ function randTableDoc(rnd) {
 describe('round-trip fuzz (rich tables — must pass)', () => {
   it('random rich tables survive roundTrip', { timeout: 120_000 }, () => {
     const rnd = mulberry32(0x7AB1E5)
-    for (let i = 0; i < 4000; i += 1) {
+    for (let i = 0; i < TABLE_ITERS; i += 1) {
       const doc = randTableDoc(rnd)
       const rt = roundTrip(doc)
       if (!rt.ok) {

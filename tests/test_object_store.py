@@ -8,7 +8,6 @@ import pytest
 
 import backup_spaces
 import config as config_mod
-import copy_object_store
 import ebook_build
 import spaces
 
@@ -318,18 +317,6 @@ def test_backup_r2_refuses_the_public_media_key(monkeypatch):
                              "BUCKET_ACCESS_ID": "dk", "BUCKET_SECRET": "ds"})
     with pytest.raises(SystemExit):
         backup_spaces._conf()
-
-
-# ---------------------------------------------------------------- copy script
-
-@pytest.mark.parametrize("key,match", [
-    ("t9/epub/12/12-abc.epub", ("epub", "12")),
-    ("t9/azw3/3/3-abc.azw3", ("azw3", "3")),
-    ("t9/covers/12.jpg", None),
-])
-def test_copy_script_spots_ebooks(key, match):
-    m = copy_object_store.EBOOK_KEY_RE.search(key)
-    assert (m.groups() if m else None) == match
 
 
 # ---------------------------------------------------------------- mirror_relpath

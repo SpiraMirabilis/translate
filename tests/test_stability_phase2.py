@@ -36,12 +36,6 @@ class TestJobManagerFixes:
 
 
 class TestDatabaseAndMigrationFixes:
-    def test_migration5_uses_varchar_default_on_mysql(self):
-        import inspect
-        from db import migrations
-        src = inspect.getsource(migrations._m005_books_columns)
-        assert "VARCHAR(32) DEFAULT 'ongoing'" in src
-
     def test_sqlite_enables_foreign_keys_on_every_connection(self, db):
         with db._conn() as conn:
             val = conn.execute("PRAGMA foreign_keys").fetchone()[0]

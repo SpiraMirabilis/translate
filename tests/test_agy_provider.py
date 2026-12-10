@@ -548,6 +548,8 @@ def test_refresh_is_not_saved_while_the_sign_in_is_locked(fake_agy, monkeypatch)
     """An interactive `agy` (the Docker wrapper) holds the lock; a call must
     neither block on it nor save over the sign-in."""
     import fcntl
+    import providers.agy_provider as ap
+    monkeypatch.setattr(ap, "_LOCK_WAIT_SECONDS", 0.05)
     bin_path, _, real = fake_agy
     monkeypatch.setenv("FAKE_AGY_MODE", "refresh")
     lock = real / ".gemini" / "antigravity-cli" / ".t9-login.lock"
@@ -632,6 +634,8 @@ def test_call_waits_out_a_sign_in_in_progress(fake_agy, monkeypatch):
     """A direct `agy` run holds the lock exclusively while it rewrites the
     token. A call times out acquiring the lock without copying it or starting agy."""
     import fcntl
+    import providers.agy_provider as ap
+    monkeypatch.setattr(ap, "_LOCK_WAIT_SECONDS", 0.05)
     bin_path, log, real = fake_agy
     lock = real / ".gemini" / "antigravity-cli" / ".t9-login.lock"
     with open(lock, "w") as held:

@@ -7,6 +7,8 @@ export default defineConfig({
     // Pure-lib tests run under node; DOM-dependent test files opt into
     // jsdom via a `@vitest-environment jsdom` docblock at the top.
     environment: 'node',
+    pool: 'threads',
+    isolate: false,
   },
   server: {
     proxy: {

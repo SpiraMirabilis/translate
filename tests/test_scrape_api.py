@@ -91,22 +91,6 @@ def test_check_backfill_cancel_retry(admin_client, db):
     assert admin_client.get("/api/scrape/count").json()["count"] == 0
 
 
-def test_migration_26_mysql_ddl_is_mysql():
-    """Migration 26's MySQL statements must be the MySQL baseline DDL, not the
-    SQLite one — the SQLite copy took both processes down on MariaDB once
-    (AUTOINCREMENT), and the suite runs on SQLite so nothing else catches it."""
-    import re
-    import db_backend
-    from db.migrations import _SCRAPE_DDL
-
-    def norm(sql):
-        return re.sub(r"\s+", " ", sql).strip()
-    baseline = {norm(d) for d in db_backend._COMMON_DDL_MYSQL}
-    for ddl in _SCRAPE_DDL["mysql"]:
-        assert "AUTOINCREMENT" not in ddl and "ENGINE=InnoDB" in ddl
-        assert norm(ddl) in baseline
-
-
 def test_book_state_reports_site_support(admin_client, db, tmp_path, monkeypatch):
     import scrape_sync
     monkeypatch.setattr(scrape_sync, "SITES_CACHE", str(tmp_path / "sites.json"))

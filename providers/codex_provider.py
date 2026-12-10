@@ -33,6 +33,8 @@ import signal
 import subprocess
 import tempfile
 import threading
+
+_SHUTDOWN_WAIT_SECONDS = 5
 from collections import deque
 from typing import Any, Dict, List, Optional, Union
 
@@ -392,9 +394,12 @@ class CodexProvider(ModelProvider):
                     # Let the CLI finish its normal shutdown, including any
                     # refreshed subscription credentials, before group cleanup.
                     try:
-                        proc.wait(timeout=5)
+                        proc.wait(timeout=_SHUTDOWN_WAIT_SECONDS)
                     except subprocess.TimeoutExpired:
-                        logger.warning("codex CLI did not exit within 5s after success; terminating")
+                        logger.warning(
+                            "codex CLI did not exit within %gs after success; terminating",
+                            _SHUTDOWN_WAIT_SECONDS,
+                        )
                     break
                 elif etype in ("turn.failed", "error"):
                     message = (event.get("error") or {}).get("message") or event.get("message") or ""

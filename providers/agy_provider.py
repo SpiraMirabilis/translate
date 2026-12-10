@@ -218,10 +218,15 @@ def _own_like(fd: int, ref_path: str) -> None:
     os.fchown(fd, st.st_uid, st.st_gid)
 
 
-def _try_lock(fd: int, seconds: float = 2.0, shared: bool = False) -> bool:
+_LOCK_WAIT_SECONDS = 2.0
+
+
+def _try_lock(fd: int, seconds: Optional[float] = None, shared: bool = False) -> bool:
     """flock (exclusive, or shared), waiting at most `seconds`: an interactive
     sign-in can hold the lock for minutes and a translation must never block
     on it."""
+    if seconds is None:
+        seconds = _LOCK_WAIT_SECONDS
     op = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     deadline = time.monotonic() + seconds
     while True:

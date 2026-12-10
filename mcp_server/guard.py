@@ -100,7 +100,7 @@ RESUME_KEYS = ("translation_model", "advice_model", "cleaning_model", "no_review
 
 
 def pause_book(admin, book_id: int, *, wait: bool = True, timeout_seconds: float = 900,
-               poll_seconds: float = 10, sleep: Callable[[float], None] = time.sleep,
+               poll_seconds: float = 10, sleep: Optional[Callable[[float], None]] = None,
                progress: Optional[Callable[[float, str], None]] = None,
                db=None) -> dict:
     """Stop auto-process for one book and (optionally) wait for it to drain.
@@ -178,7 +178,7 @@ def pause_book(admin, book_id: int, *, wait: bool = True, timeout_seconds: float
                           last_chapter=last.get("chapter_number"),
                           message=f"Still running after {round(elapsed)}s; call again to keep waiting.")
             return _with_resume_hint(result)
-        sleep(poll_seconds)
+        (sleep or time.sleep)(poll_seconds)
         waited += poll_seconds
         current = book_job(admin.status(), book_id)
         if current is None:

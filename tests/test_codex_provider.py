@@ -94,6 +94,11 @@ elif mode == "hanging":
 
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
+    import tempfile
+    tmp_dir = tmp_path / "tmp"
+    tmp_dir.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_dir))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_dir))
     path = tmp_path / "codex"
     path.write_text(FAKE)
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
@@ -357,8 +362,10 @@ def test_success_allows_auth_persistence_after_turn_completed(fake, monkeypatch,
         os.kill(fake.log()["pid"], 0)
 
 
-def test_success_shutdown_timeout_still_reaps_process(fake, caplog):
+def test_success_shutdown_timeout_still_reaps_process(fake, caplog, monkeypatch):
+    import providers.codex_provider as cp
+    monkeypatch.setattr(cp, "_SHUTDOWN_WAIT_SECONDS", 0.05)
     fake("success_hanging")
-    assert "did not exit within 5s after success" in caplog.text
+    assert "did not exit within" in caplog.text and "after success; terminating" in caplog.text
     with pytest.raises(ProcessLookupError):
         os.kill(fake.log()["pid"], 0)

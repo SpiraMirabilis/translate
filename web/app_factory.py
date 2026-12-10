@@ -81,7 +81,9 @@ class HeadAsGetMiddleware:
 # Application setup
 # ------------------------------------------------------------------
 
-def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
+def _bind_app_services(ctx: dict, config=None, logger=None):
+    """Initialize (or rebind, in tests) DB, services, and API routers for an app."""
+    public_only = ctx["public_only"]
     config = config or TranslationConfig()
     logger = logger or Logger(config)
     entity_manager = DatabaseManager(config, logger, strict_writes=True)
@@ -177,33 +179,59 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         scrape_api.init(entity_manager, job_hub)
         nu_api.init(entity_manager)
 
+        from web.auth import configure_auth
+        configure_auth()
+
+    ctx["config"] = config
+    ctx["logger"] = logger
+    ctx["entity_manager"] = entity_manager
+    ctx["view_logger"] = view_logger
+    ctx["sitemap_dir"] = sitemap_builder.resolve_output_dir(config)
+
+
+def rebind_app(app: FastAPI, config=None, logger=None) -> FastAPI:
+    """Rebind an existing FastAPI app (from create_app) to a fresh DB/config.
+
+    Used by the test suite to avoid rebuilding 244 FastAPI routes and Pydantic
+    TypeAdapters on every HTTP test while keeping full per-test isolation.
+    """
+    _bind_app_services(app.state._t9_ctx, config=config, logger=logger)
+    return app
+
+
+def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
+    ctx = {"public_only": public_only}
+    _bind_app_services(ctx, config=config, logger=logger)
+
     # Flush buffered reader views on clean shutdown (best-effort; up to a few
     # seconds of views are accepted-lost on a hard kill).
     @asynccontextmanager
     async def lifespan(app):
-        view_logger.start()
+        ctx["view_logger"].start()
         if not public_only:
             # Dispatcher thread for starts waiting on a slot (admin only).
+            from web.services.job_manager import start_queue
             start_queue.start()
             # Sends queued Cloudflare Cache-Tag purges — one sender per zone,
             # because the Free plan allows 5 tag purges a minute.
             from web.services import cdn_purge
-            cdn_purge.start(entity_manager)
+            cdn_purge.start(ctx["entity_manager"])
         yield
-        view_logger.stop()
+        ctx["view_logger"].stop()
         if not public_only:
             from web.services import cdn_purge
             cdn_purge.stop()
 
     if public_only:
         # No docs/openapi on the public surface — nothing to advertise.
-        site = getattr(config, "public_site_name", None) or "Public"
+        site = getattr(ctx["config"], "public_site_name", None) or "Public"
         app = FastAPI(title=f"{site} Reader", version="1.0.0",
                       docs_url=None, redoc_url=None, openapi_url=None,
                       lifespan=lifespan)
     else:
-        app = FastAPI(title=f"{config.site_name} Translation GUI", version="1.0.0",
+        app = FastAPI(title=f"{ctx['config'].site_name} Translation GUI", version="1.0.0",
                       lifespan=lifespan)
+    app.state._t9_ctx = ctx
 
     if not public_only:
         app.add_middleware(
@@ -345,7 +373,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     app.add_middleware(CacheHeaderMiddleware)
 
     if not os.getenv("CF_TURNSTILE_SECRET_KEY", "").strip():
-        logger.warning(
+        ctx["logger"].warning(
             "=" * 62 + "\n"
             "TURNSTILE DISABLED — CF_TURNSTILE_SECRET_KEY is not set.\n"
             "Comment/recommendation spam protection is limited to rate\n"
@@ -446,8 +474,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             return geoblock.block_response(request)
     else:
         # Auth — must be added after CORS so CORS headers are still set on 401s
-        from web.auth import configure_auth, AuthMiddleware, router as auth_router
-        configure_auth()
+        from web.auth import AuthMiddleware, router as auth_router
         app.add_middleware(AuthMiddleware)
 
         # Auth routes (login/logout/status) — before other API routes
@@ -537,8 +564,8 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         # Advertise the sitemap only once one exists on disk: a Sitemap: line
         # pointing at a 404 is a standing error in Search Console. The cron
         # rebuild (python3 sitemap.py) is what makes it appear.
-        base = sitemap_builder.resolve_base_url(config)
-        if base and os.path.isfile(os.path.join(_sitemap_dir, "sitemap.xml")):
+        base = sitemap_builder.resolve_base_url(ctx["config"])
+        if base and os.path.isfile(os.path.join(ctx["sitemap_dir"], "sitemap.xml")):
             body += f"\nSitemap: {base}/sitemap.xml\n"
         return PlainTextResponse(body, headers={"Cache-Control": "public, max-age=300"})
 
@@ -553,7 +580,6 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     # Registered before the SPA catch-all so /sitemap.xml isn't swallowed by
     # index.html, and before /simple for the same reason.
     # ------------------------------------------------------------------
-    _sitemap_dir = sitemap_builder.resolve_output_dir(config)
     _sitemap_name_re = re.compile(r"^sitemap(?:-(?:core(?:-\d{1,4})?|chapters-\d{1,4}|\d{1,4}))?\.xml$")
 
     @app.get("/sitemap.xml", include_in_schema=False)
@@ -567,7 +593,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             return PlainTextResponse("Not found", status_code=404)
         if not _public_catalog_allowed():
             return PlainTextResponse("Not found", status_code=404)
-        path = os.path.join(_sitemap_dir, name)
+        path = os.path.join(ctx["sitemap_dir"], name)
         if not os.path.isfile(path):
             return PlainTextResponse("Not found", status_code=404)
         return FileResponse(path, media_type="application/xml",
@@ -621,7 +647,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             target = site_transfer.transfer_target(
                 request.headers.get("host", ""),
                 settings_store.get("previous_site_url", "") or "",
-                sitemap_builder.resolve_base_url(config) or "",
+                sitemap_builder.resolve_base_url(ctx["config"]) or "",
             )
             if not target:
                 return HTMLResponse("<!DOCTYPE html><title>Not found</title><p>Not found.</p>",
@@ -642,12 +668,12 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
 
         import azw3
         import settings_store
-        default_site = getattr(config, "public_site_name", None) or "Library"
+        default_site = getattr(ctx["config"], "public_site_name", None) or "Library"
         site = settings_store.get("public_site_name", default_site) or default_site
         azw3_on = azw3.is_available()  # only show the AZW3 column when we can build them
 
         rows = []
-        for b in entity_manager.list_books(order_by="popular"):
+        for b in ctx["entity_manager"].list_books(order_by="popular"):
             if not b.get("is_public", True):
                 continue
             if not b.get("published_chapter_count", 0):
@@ -785,7 +811,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             tag points Google at the reader host either way. With no
             SITE_BASE_URL configured we emit nothing rather than guess.
             """
-            base = sitemap_builder.resolve_base_url(config)
+            base = sitemap_builder.resolve_base_url(ctx["config"])
             if not base:
                 return None
             if kind == "library/book" or chapter is None:
@@ -843,25 +869,26 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             """
             if not _public_catalog_allowed():
                 return _not_found()
-            book = entity_manager.get_book(book_id=book_id)
+            em = ctx["entity_manager"]
+            book = em.get_book(book_id=book_id)
             if not book or not book.get("is_public", True):
                 return _not_found()
             site_name = _site_name()
-            base = sitemap_builder.resolve_base_url(config) or None
+            base = sitemap_builder.resolve_base_url(ctx["config"]) or None
             shaped_book = public.shape_public_book(book)
             cover_url = shaped_book.get("cover_high_url") or shaped_book.get("cover_medium_url") or shaped_book.get("cover_url")
             if chapter is not None:
-                ch = entity_manager.get_chapter(book_id=book_id, chapter_number=chapter,
-                                                published_only=True)
+                ch = em.get_chapter(book_id=book_id, chapter_number=chapter,
+                                    published_only=True)
                 if not ch:
                     return _not_found()
                 canonical_path = f"/library/read/{book_id}/{chapter}"
                 if public_only and (kind == "read" or (request and request.url.path != canonical_path)):
                     return _redirect_with_query(canonical_path, request)
-                prev_ch, next_ch = entity_manager.get_adjacent_chapters(
+                prev_ch, next_ch = em.get_adjacent_chapters(
                     book_id, chapter, published_only=True
                 )
-                illustrations = media_urls.illustration_map(entity_manager, book_id,
+                illustrations = media_urls.illustration_map(em, book_id,
                                                             ch.get("content"),
                                                             fallback_local=True)
                 page = seo_html.chapter_page(
@@ -898,9 +925,9 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 ):
                     return _redirect_with_query(canonical_path, request)
                 chapters = (
-                    entity_manager.list_chapter_titles(book_id, published_only=True)
-                    if hasattr(entity_manager, "list_chapter_titles")
-                    else entity_manager.list_chapters(book_id, published_only=True)
+                    em.list_chapter_titles(book_id, published_only=True)
+                    if hasattr(em, "list_chapter_titles")
+                    else em.list_chapters(book_id, published_only=True)
                 )
                 page = seo_html.book_page(
                     book, chapters, site_name, base_url=base, cover_url=cover_url
@@ -949,7 +976,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             if public_only and request and request.url.path != "/library/about":
                 return _redirect_with_query("/library/about", request)
             site_info = public.public_site_info()
-            base = sitemap_builder.resolve_base_url(config) or None
+            base = sitemap_builder.resolve_base_url(ctx["config"]) or None
             page = seo_html.about_page(
                 _site_name(),
                 site_info.get("nu_forum_username", ""),
@@ -993,7 +1020,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 return HTMLResponse(_public_page(_index_html_text))
             payload = public.public_book_list(_LIBRARY_DEFAULT_SORT)
             payload["sort"] = _LIBRARY_DEFAULT_SORT
-            base = sitemap_builder.resolve_base_url(config) or None
+            base = sitemap_builder.resolve_base_url(ctx["config"]) or None
             import settings_store
             page = seo_html.library_page(payload["books"], _site_name(), base_url=base,
                                          title=settings_store.get("library_title", "") or "")

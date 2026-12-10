@@ -214,3 +214,22 @@ def test_persist_env_and_save_follow_symlinks_from_readonly_app_dir(tmp_path, mo
         assert json.loads(settings_target.read_text(encoding="utf-8"))["site_name"] == "DockerSite"
     finally:
         app_dir.chmod(0o755)
+
+
+class TestJsonFixRequest:
+    def test_frontend_alias_json(self):
+        """The frontend posts the edited JSON under the key 'json'."""
+        from web.api.translation import JsonFixRequest
+        req = JsonFixRequest(**{"action": "fix", "json": '{"ok": 1}'})
+        assert req.fixed_json == '{"ok": 1}'
+
+    def test_field_name_also_accepted(self):
+        from web.api.translation import JsonFixRequest
+        req = JsonFixRequest(action="fix", fixed_json='{"ok": 2}')
+        assert req.fixed_json == '{"ok": 2}'
+
+    def test_retry_without_json(self):
+        from web.api.translation import JsonFixRequest
+        req = JsonFixRequest(**{"action": "retry"})
+        assert req.action == "retry"
+        assert req.fixed_json is None

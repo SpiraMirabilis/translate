@@ -129,3 +129,13 @@ def test_trailing_junk_is_off_by_default():
     line = "让人目不暇接。♚♞  🐻💝"
     assert strip([line]) == [line]
     assert strip_with_junk(["前一行。", line, " 𝟨𝟫sɥnx˙ɔoɯ"]) == ["前一行。", "让人目不暇接。"]
+
+
+def test_filter_lines_pure_behavior():
+    from strip_queue_confusable_lines import filter_lines
+
+    content = "keep this line\ntwkan.com spam here\nkeep this too"
+    new_content, removed = filter_lines(content, lambda line: "twkan" in line)
+    assert removed == ["twkan.com spam here"]
+    assert "twkan" not in new_content
+    assert "keep this line" in new_content and "keep this too" in new_content

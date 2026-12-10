@@ -4,8 +4,11 @@ All database tests run against a throwaway SQLite file inside pytest's
 tmp_path — the real /home/mdm/t9/database.db, settings.json and .env are
 never touched.
 """
-import sys
 import os
+import shutil
+import sqlite3
+import sys
+import threading
 
 import pytest
 
@@ -107,34 +110,244 @@ def no_live_jev(monkeypatch):
     monkeypatch.setenv("JEV_MODEL", "jev-latest")
 
 
+class _PooledSQLiteConnection:
+    """Thin proxy around a real sqlite3.Connection that returns it to a
+    per-thread idle pool on .close() instead of tearing down and re-opening
+    SQLite on every DatabaseManager._conn() call."""
+
+    __slots__ = ("_real", "_bucket", "_closed")
+
+    def __init__(self, real: sqlite3.Connection, bucket: list):
+        self._real = real
+        self._bucket = bucket
+        self._closed = False
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    @property
+    def row_factory(self):
+        return self._real.row_factory
+
+    @row_factory.setter
+    def row_factory(self, value):
+        self._real.row_factory = value
+
+    def __enter__(self):
+        self._real.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return self._real.__exit__(exc_type, exc_val, exc_tb)
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._real.in_transaction:
+                self._real.rollback()
+            self._real.row_factory = None
+        except sqlite3.Error:
+            try:
+                self._real.close()
+            except sqlite3.Error:
+                pass
+            return
+        self._bucket.append(self._real)
+
+
+@pytest.fixture(autouse=True)
+def fast_sqlite_pool(monkeypatch):
+    """Accelerate throwaway SQLite test DBs with a per-test thread-local
+    connection pool and PRAGMA journal_mode=MEMORY / synchronous=OFF.
+
+    Nested _conn() calls on the same thread pop distinct connections from the
+    idle stack so transactions and row_factory never collide. All connections
+    are closed at test teardown.
+    """
+    import db_backend
+
+    tls = threading.local()
+    all_conns = []
+    lock = threading.Lock()
+
+    def _pooled_get_connection(self):
+        pools = getattr(tls, "pools", None)
+        if pools is None:
+            pools = {}
+            tls.pools = pools
+        bucket = pools.get(self.db_path)
+        if bucket is None:
+            bucket = []
+            pools[self.db_path] = bucket
+        if bucket:
+            real = bucket.pop()
+        else:
+            real = sqlite3.connect(self.db_path, timeout=30.0)
+            try:
+                real.execute("PRAGMA journal_mode=MEMORY")
+                real.execute("PRAGMA busy_timeout=30000")
+                real.execute("PRAGMA synchronous=OFF")
+                real.execute("PRAGMA foreign_keys=ON")
+            except sqlite3.Error:
+                pass
+            with lock:
+                all_conns.append(real)
+        return _PooledSQLiteConnection(real, bucket)
+
+    monkeypatch.setattr(db_backend.SQLiteBackend, "get_connection", _pooled_get_connection)
+    yield
+    with lock:
+        for conn in all_conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        all_conns.clear()
+
+
+@pytest.fixture(scope="session")
+def _db_template_path(tmp_path_factory):
+    """Build one pre-migrated SQLite database per worker session.
+
+    Copying this file (~1ms) instead of re-running 43 migrations per test
+    cuts DatabaseManager.__init__ from ~105ms to ~12ms.
+    """
+    from db_backend import SQLiteBackend
+    from db.migrations import run_migrations
+
+    tpl_dir = tmp_path_factory.mktemp("db_template")
+    tpl_path = tpl_dir / "database.db"
+    backend = SQLiteBackend(str(tpl_path))
+    # Use a plain non-WAL connection so the template is a single self-contained
+    # file with no -wal/-shm sidecars.
+    conn = sqlite3.connect(str(tpl_path), timeout=30.0)
+    conn.execute("PRAGMA journal_mode=DELETE")
+    conn.execute("PRAGMA synchronous=OFF")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.close()
+
+    orig_get = backend.get_connection
+
+    def _template_conn():
+        c = sqlite3.connect(str(tpl_path), timeout=30.0)
+        c.execute("PRAGMA journal_mode=MEMORY")
+        c.execute("PRAGMA synchronous=OFF")
+        c.execute("PRAGMA foreign_keys=ON")
+        return c
+
+    backend.get_connection = _template_conn
+    try:
+        run_migrations(backend, FakeLogger())
+    finally:
+        backend.get_connection = orig_get
+    return tpl_path
+
+
+def _seed_tmp_db(tmp_path, template_path):
+    """Copy the pre-migrated template DB into tmp_path if not already present."""
+    dst = tmp_path / "database.db"
+    if not dst.exists():
+        shutil.copy2(template_path, dst)
+
+
 @pytest.fixture
 def fake_logger():
     return FakeLogger()
 
 
 @pytest.fixture
-def db(tmp_path):
+def db(tmp_path, _db_template_path):
     """DatabaseManager backed by a fresh SQLite DB in tmp_path."""
     from database import DatabaseManager
 
+    _seed_tmp_db(tmp_path, _db_template_path)
     return DatabaseManager(FakeConfig(tmp_path), FakeLogger())
 
 
+@pytest.fixture(scope="session")
+def _base_web_app(tmp_path_factory, _db_template_path):
+    """Build the admin FastAPI app (244 routes + Pydantic schemas) once per worker."""
+    init_dir = tmp_path_factory.mktemp("web_app_init")
+    _seed_tmp_db(init_dir, _db_template_path)
+
+    prev_pw = os.environ.get("T9_PASSWORD")
+    prev_pub = os.environ.get("T9_PUBLIC_LIBRARY")
+    os.environ["T9_PASSWORD"] = TEST_PASSWORD
+    os.environ["T9_PUBLIC_LIBRARY"] = "1"
+
+    from web.services.view_logger import ViewLogger
+    orig_start = ViewLogger.start
+    ViewLogger.start = lambda self: None
+
+    config = FakeWebConfig(init_dir)
+    logger = FakeLogger()
+
+    orig_cfg = orig_log = orig_fcfg = orig_flog = None
+    if "web.app" not in sys.modules:
+        import config as config_module
+        import logger as logger_module
+        orig_cfg = config_module.TranslationConfig
+        orig_log = logger_module.Logger
+        config_module.TranslationConfig = lambda: config
+        logger_module.Logger = lambda cfg: logger
+        if "web.app_factory" in sys.modules:
+            import web.app_factory as factory_module
+            orig_fcfg = factory_module.TranslationConfig
+            orig_flog = factory_module.Logger
+            factory_module.TranslationConfig = lambda: config
+            factory_module.Logger = lambda cfg: logger
+
+    try:
+        import web.app as app_module
+        return app_module.create_app(config=config, logger=logger)
+    finally:
+        ViewLogger.start = orig_start
+        if orig_cfg is not None:
+            import config as config_module
+            import logger as logger_module
+            config_module.TranslationConfig = orig_cfg
+            logger_module.Logger = orig_log
+        if orig_fcfg is not None:
+            import web.app_factory as factory_module
+            factory_module.TranslationConfig = orig_fcfg
+            factory_module.Logger = orig_flog
+        if prev_pw is None:
+            os.environ.pop("T9_PASSWORD", None)
+        else:
+            os.environ["T9_PASSWORD"] = prev_pw
+        if prev_pub is None:
+            os.environ.pop("T9_PUBLIC_LIBRARY", None)
+        else:
+            os.environ["T9_PUBLIC_LIBRARY"] = prev_pub
+
+
+@pytest.fixture(scope="session")
+def _base_public_web_app(tmp_path_factory, _db_template_path):
+    """Build the public-only FastAPI app once per worker."""
+    init_dir = tmp_path_factory.mktemp("public_web_app_init")
+    _seed_tmp_db(init_dir, _db_template_path)
+
+    from web.services.view_logger import ViewLogger
+    orig_start = ViewLogger.start
+    ViewLogger.start = lambda self: None
+    try:
+        from web.app_factory import create_app
+        return create_app(config=FakeWebConfig(init_dir), logger=FakeLogger(),
+                          public_only=True)
+    finally:
+        ViewLogger.start = orig_start
+
+
 @pytest.fixture
-def web_app(tmp_path, monkeypatch):
+def web_app(tmp_path, monkeypatch, _db_template_path, _base_web_app):
     """FastAPI app from web.app.create_app wired to a tmp SQLite DB.
 
     Shares tmp_path with the `db` fixture, so chapters saved through `db`
-    are visible to the app.
-
-    Monkeypatching notes:
-    - T9_PASSWORD / T9_PUBLIC_LIBRARY are set BEFORE create_app so
-      configure_auth() picks them up (auth enabled, public library open).
-    - ViewLogger.start is a no-op so no daemon flush thread leaks per test.
-    - The first `import web.app` executes the module-bottom
-      `app = create_app()`; config.TranslationConfig / logger.Logger are
-      patched around that first import so it builds against this fixture's
-      fakes instead of the production .env config (DB_BACKEND=mysql).
+    are visible to the app. Reuses the session-scoped FastAPI route table
+    via rebind_app() so each test gets fresh DB/config/auth state without
+    rebuilding 244 routes and Pydantic TypeAdapters.
     """
     monkeypatch.setenv("T9_PASSWORD", TEST_PASSWORD)
     monkeypatch.setenv("T9_PUBLIC_LIBRARY", "1")
@@ -143,26 +356,13 @@ def web_app(tmp_path, monkeypatch):
     from web.services.view_logger import ViewLogger
     monkeypatch.setattr(ViewLogger, "start", lambda self: None)
 
-    config = FakeWebConfig(tmp_path)
-    logger = FakeLogger()
-
-    if "web.app" not in sys.modules:
-        import config as config_module
-        import logger as logger_module
-        monkeypatch.setattr(config_module, "TranslationConfig", lambda: config)
-        monkeypatch.setattr(logger_module, "Logger", lambda cfg: logger)
-        if "web.app_factory" in sys.modules:
-            import web.app_factory as factory_module
-            monkeypatch.setattr(factory_module, "TranslationConfig", lambda: config)
-            monkeypatch.setattr(factory_module, "Logger", lambda cfg: logger)
-
-    import web.app as app_module
-
-    return app_module.create_app(config=config, logger=logger)
+    _seed_tmp_db(tmp_path, _db_template_path)
+    from web.app_factory import rebind_app
+    return rebind_app(_base_web_app, config=FakeWebConfig(tmp_path), logger=FakeLogger())
 
 
 @pytest.fixture
-def public_web_app(tmp_path, monkeypatch):
+def public_web_app(tmp_path, monkeypatch, _db_template_path, _base_public_web_app):
     """Public-only app (the web/public_app.py surface) on a tmp SQLite DB.
 
     Shares tmp_path with the `db` fixture like web_app does. settings_store
@@ -179,10 +379,9 @@ def public_web_app(tmp_path, monkeypatch):
     from web.services.view_logger import ViewLogger
     monkeypatch.setattr(ViewLogger, "start", lambda self: None)
 
-    from web.app_factory import create_app
-
-    return create_app(config=FakeWebConfig(tmp_path), logger=FakeLogger(),
-                      public_only=True)
+    _seed_tmp_db(tmp_path, _db_template_path)
+    from web.app_factory import rebind_app
+    return rebind_app(_base_public_web_app, config=FakeWebConfig(tmp_path), logger=FakeLogger())
 
 
 @pytest.fixture

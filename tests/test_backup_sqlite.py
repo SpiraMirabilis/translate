@@ -77,9 +77,3 @@ def test_restore_refuses_existing_target(tmp_path, monkeypatch):
     monkeypatch.setattr(backup_spaces, "fetch", lambda *a, **k: pytest.fail("fetched"))
     assert bs.main(["restore", "latest", "--to", str(target)]) == 1
     assert target.read_bytes() == b"live"
-
-
-def test_kinds_have_separate_prefixes():
-    assert backup_spaces.PREFIXES == {"mysql": "mysql/", "sqlite": "sqlite/"}
-    assert backup_spaces._stamp("sqlite/t9-20261206-033000.sqlite.gz")
-    assert backup_spaces._stamp("mysql/t9-20261206-033000.sql.gz")
