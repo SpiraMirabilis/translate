@@ -293,6 +293,8 @@ GUIPlan.md
 
 # Deployment- and site-specific: one VM, one domain, one source site.
 deploy/novels-redirects.conf
+deploy/novels-redirect-rules.conf
+deploy/novels-http.conf
 deploy/resource_monitor.sh
 harvest_wp_redirects.py
 /scraping_utilities/
