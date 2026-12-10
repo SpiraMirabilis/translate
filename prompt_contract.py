@@ -565,3 +565,30 @@ def legacy_in_notes(prompt):
     should go."""
     _, tail = split_at_notes(prompt or "")
     return [name for name, p in LEGACY_PATTERNS if tail and p.search(tail)]
+
+
+# ── static prefix / per-chapter tail ─────────────────────────────────────────
+#
+# generate_system_prompt puts everything that is the same for every chapter of
+# a book first, and starts the per-chapter part with this exact separator.
+# Providers split here so the static part can be served from the prompt cache:
+# the Anthropic API puts a cache breakpoint on it, and the CLI providers send
+# only the static part as the system prompt (a system prompt that changes by
+# one byte is billed in full, at the cache-write rate, on every chapter).
+DYNAMIC_SECTION_BOUNDARY = "\n\n---\n\nPRE-TRANSLATED ENTITIES:"
+
+
+def split_static_prefix(system_prompt):
+    """``(static, dynamic)`` halves of an assembled system prompt.
+
+    ``dynamic`` starts at the PRE-TRANSLATED ENTITIES header and is empty when
+    the prompt has no per-chapter part (utility prompts), in which case
+    ``static`` is the prompt unchanged.
+    """
+    text = system_prompt or ""
+    if DYNAMIC_SECTION_BOUNDARY not in text:
+        return text, ""
+    static, tail = text.split(DYNAMIC_SECTION_BOUNDARY, 1)
+    if not static.strip():
+        return text, ""
+    return static, "PRE-TRANSLATED ENTITIES:" + tail

@@ -134,7 +134,8 @@ def _sys_tempfiles():
 def test_returns_last_agent_message_with_fences_stripped_and_usage(fake):
     text, resp = fake("ok")
     assert json.loads(text)["content"] == ["Zhang San entered the city gate."]
-    assert resp["usage"] == {"prompt_tokens": 4100, "completion_tokens": 52, "total_tokens": 4152}
+    assert resp["usage"] == {"prompt_tokens": 4100, "completion_tokens": 52, "total_tokens": 4152,
+                             "cached_tokens": 3000}
 
 
 def test_streaming_yields_the_answer_then_done(fake):

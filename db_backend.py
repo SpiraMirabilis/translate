@@ -542,6 +542,9 @@ _COMMON_DDL_SQLITE = [
         success INTEGER DEFAULT 1,
         attempt INTEGER DEFAULT 0,
         created_at TEXT NOT NULL,
+        cached_tokens INTEGER,
+        cache_creation_tokens INTEGER,
+        thinking_tokens INTEGER,
         FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
     )''',
     'CREATE INDEX IF NOT EXISTS idx_api_calls_book ON api_calls(book_id)',
@@ -1100,6 +1103,9 @@ _COMMON_DDL_MYSQL = [
         success INTEGER DEFAULT 1,
         attempt INTEGER DEFAULT 0,
         created_at VARCHAR(50) NOT NULL,
+        cached_tokens INTEGER,
+        cache_creation_tokens INTEGER,
+        thinking_tokens INTEGER,
         FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci''',
     'CREATE INDEX idx_api_calls_book ON api_calls(book_id)',

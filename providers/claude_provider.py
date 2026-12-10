@@ -6,6 +6,7 @@ through the official Anthropic API.
 """
 from typing import Dict, List, Optional, Any, Union
 from .base import ModelProvider, StreamingResponse, OverloadedError
+from prompt_contract import DYNAMIC_SECTION_BOUNDARY
 
 try:
     import anthropic
@@ -185,7 +186,7 @@ class ClaudeProvider(ModelProvider):
             # cache breakpoint on the static prefix lets Anthropic reuse it at
             # ~0.1x across consecutive chapters even though the dynamic suffix
             # changes every chapter.
-            cache_boundary = "\n\n---\n\nPRE-TRANSLATED ENTITIES:"
+            cache_boundary = DYNAMIC_SECTION_BOUNDARY
             if cache_boundary in system_message:
                 static_part, dynamic_tail = system_message.split(cache_boundary, 1)
                 if static_part.strip():

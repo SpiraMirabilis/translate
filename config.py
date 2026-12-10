@@ -140,6 +140,8 @@ class TranslationConfig:
         # Books follow this default on Auto; On/Off per book win.
         self.claude_code_mcp_tools = os.getenv("CLAUDE_CODE_MCP_TOOLS", "0").lower() in ("1", "true", "yes")
         self.claude_code_mcp_url = os.getenv("CLAUDE_CODE_MCP_URL", "http://127.0.0.1:8766/mcp")
+        # With working research tools, omit the glossary's "similar" bucket.
+        self.research_replaces_similar = os.getenv("RESEARCH_REPLACES_SIMILAR", "1").lower() in ("1", "true", "yes")
 
         # Traditional → Simplified Chinese preprocessing (global default; per-book overrides via books.trad_to_simp)
         self.trad_to_simp = os.getenv("TRAD_TO_SIMP", "0").lower() in ("1", "true", "yes")

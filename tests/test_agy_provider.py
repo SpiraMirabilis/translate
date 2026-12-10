@@ -394,6 +394,7 @@ def test_usage_dict_handles_full_cache_hit_and_cache_write():
         "completion_tokens": 50,
         "total_tokens": 1050,
         "cached_tokens": 300,
+        "cache_creation_input_tokens": 600,
     }
     assert AgyProvider._usage_dict({"input_tokens": -5, "output_tokens": -1}) == {
         "prompt_tokens": 0,

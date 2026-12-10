@@ -1305,6 +1305,16 @@ def _m042_chapters_title_covering_index(conn, cursor, backend, logger):
     )
 
 
+def _m043_api_calls_cache_and_thinking_tokens(conn, cursor, backend, logger):
+    """What a call's prompt actually cost: tokens read from the provider's
+    prompt cache, tokens written to it, and thinking tokens (already counted
+    inside completion_tokens). NULL = the provider did not report it, which is
+    not the same as zero; rows from before this migration are all NULL."""
+    for col in ("cached_tokens", "cache_creation_tokens", "thinking_tokens"):
+        add_column_if_missing(conn, cursor, backend, "api_calls", col,
+                              f"ALTER TABLE api_calls ADD COLUMN {col} INTEGER")
+
+
 MIGRATIONS = [
     Migration(1, "baseline_schema", _m001_baseline),
     Migration(2, "entities_origin_chapter", _m002_entities_origin_chapter),
@@ -1348,6 +1358,7 @@ MIGRATIONS = [
     Migration(40, "sqlite_covering_indexes", _m040_sqlite_covering_indexes),
     Migration(41, "cdn_purge_queue", _m041_cdn_purge_queue),
     Migration(42, "chapters_title_covering_index", _m042_chapters_title_covering_index),
+    Migration(43, "api_calls_cache_and_thinking_tokens", _m043_api_calls_cache_and_thinking_tokens),
 ]
 
 

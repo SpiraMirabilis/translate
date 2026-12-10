@@ -21,6 +21,7 @@ import logging
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -37,7 +38,8 @@ from .base import (
     looks_session_limited,
 )
 
-from research_tools import (MCP_SERVER_NAME, _mcp_reachable, mcp_tools_section,
+from research_tools import (MCP_SERVER_NAME, _mcp_reachable, cli_prompt_parts,
+                            mcp_tools_section,
                             valid_research_config)
 
 logger = logging.getLogger(__name__)
@@ -99,6 +101,37 @@ class _Chunk:
         self.done = done
 
 
+# The CLI loads CLAUDE.md files (from the working directory upwards) and the
+# project's auto-memory index into every call. Run from the repo, that was
+# ~13.5k tokens of developer notes in front of every chapter — measured
+# 2026-12-10: 14,461 input tokens for a trivial call from the repo, 976 from an
+# empty directory. Both switches matter: the variables drop the files, and the
+# fixed empty directory keeps the CLI's environment block identical from call
+# to call, whatever directory the service runs in.
+_CALL_ENV_OFF = {
+    "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+}
+
+
+def _call_env() -> Dict[str, str]:
+    return {**os.environ, **_CALL_ENV_OFF}
+
+
+def _call_cwd() -> Optional[str]:
+    """A directory of our own, outside any project, for the CLI to run in; None
+    (inherit) when one cannot be had."""
+    path = os.path.join(tempfile.gettempdir(), f"t9-claude-cli-{os.getuid()}")
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            return None
+    except OSError:
+        return None
+    return path
+
+
 class ClaudeCodeProvider(ModelProvider):
     """Provider that invokes the local `claude` CLI in print mode."""
 
@@ -157,8 +190,10 @@ class ClaudeCodeProvider(ModelProvider):
             mcp_tools = None
 
         system_prompt, user_prompt = self._split_messages(messages)
-        if mcp_tools:
-            system_prompt += mcp_tools_section(mcp_tools)
+        # Only the part that is the same for every chapter of the book stays in
+        # the system prompt; the per-chapter tail travels in the user message
+        # so the system prompt is read from the prompt cache.
+        system_prompt, user_prompt = cli_prompt_parts(system_prompt, user_prompt, mcp_tools)
         if json_mode:
             user_prompt += (
                 "\n\nIMPORTANT: You must respond with valid JSON only. "
@@ -233,6 +268,8 @@ class ClaudeCodeProvider(ModelProvider):
                     text=True,
                     bufsize=1,
                     start_new_session=os.name == "posix",
+                    cwd=_call_cwd(),
+                    env=_call_env(),
                 )
                 # Drain stderr in a thread to prevent pipe-buffer deadlock.
                 # `--verbose` (required by stream-json) can emit substantial
@@ -268,6 +305,8 @@ class ClaudeCodeProvider(ModelProvider):
                 cc_stream.usage = usage_out
                 return cc_stream
 
+            # JSON output wraps the answer with the call's token usage.
+            cmd += ["--output-format", "json"]
             try:
                 try:
                     result = subprocess.run(
@@ -276,6 +315,8 @@ class ClaudeCodeProvider(ModelProvider):
                         capture_output=True,
                         text=True,
                         timeout=self.timeout,
+                        cwd=_call_cwd(),
+                        env=_call_env(),
                     )
                 except subprocess.TimeoutExpired as e:
                     captured = (e.stderr or b"").decode("utf-8", errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
@@ -286,12 +327,24 @@ class ClaudeCodeProvider(ModelProvider):
             finally:
                 self._unlink(sys_path)
 
+            # With --output-format json a notice arrives wrapped in the result
+            # object, which the strict checks below refuse (it starts with
+            # "{"): unwrap it first. An error result is judged on its text the
+            # way the streaming path judges its result event.
+            content, usage, is_error = self._parse_json_result(result.stdout)
+            if is_error:
+                if looks_session_limited(content, strict=False):
+                    raise SessionLimitError(content.strip()[:300], reset_text=content)
+                if looks_overloaded(content, strict=False):
+                    raise OverloadedError(content.strip()[:200])
+                raise RuntimeError(f"claude CLI error: {content.strip()[:2000] or 'unknown error'}")
+
             # A usage-limit notice (session or weekly) can arrive on stdout
             # (typically exit 0) or stderr; surface it as a SessionLimitError
             # so the engine pauses until the reset time rather than failing
             # the chunk.
-            if looks_session_limited(result.stdout) or looks_session_limited(result.stderr):
-                notice = result.stdout.strip() or result.stderr.strip()
+            if looks_session_limited(content) or looks_session_limited(result.stderr):
+                notice = content.strip() or result.stderr.strip()
                 raise SessionLimitError(notice[:300], reset_text=notice)
 
             if result.returncode != 0:
@@ -302,7 +355,6 @@ class ClaudeCodeProvider(ModelProvider):
                 raise RuntimeError(
                     f"claude CLI failed (exit {result.returncode}): {stderr_tail}"
                 )
-            content = result.stdout
             # When the API is saturated the CLI prints "API Error: 529
             # Overloaded" to stdout and exits 0; surface it as a retryable
             # overload rather than letting it fail downstream JSON parsing.
@@ -311,7 +363,7 @@ class ClaudeCodeProvider(ModelProvider):
             if json_mode:
                 content = self._strip_markdown_fences(content)
             self._schedule_orphan_cleanup()
-            return self._wrap_response(content, model)
+            return self._wrap_response(content, model, usage)
         except Exception:
             # If anything blew up before we handed sys_path to the iterator,
             # clean up — including a Popen that failed to start in stream mode
@@ -543,7 +595,7 @@ class ClaudeCodeProvider(ModelProvider):
         """
         if os.environ.get("CLAUDE_CODE_KEEP_SESSIONS"):
             return
-        cwd = os.getcwd()
+        cwd = os.path.realpath(_call_cwd() or os.getcwd())
         encoded = "-" + cwd.lstrip("/").replace("/", "-")
         proj_dir = os.path.expanduser(f"~/.claude/projects/{encoded}")
         if not os.path.isdir(proj_dir):
@@ -616,7 +668,7 @@ class ClaudeCodeProvider(ModelProvider):
         completion = n("output_tokens")
         if not (prompt or completion):
             return {}
-        return {
+        out = {
             "prompt_tokens": prompt,
             "completion_tokens": completion,
             "total_tokens": prompt + completion,
@@ -624,8 +676,32 @@ class ClaudeCodeProvider(ModelProvider):
             "cache_read_input_tokens": cache_read,
             "cache_creation_input_tokens": cache_write,
         }
+        # Only when reported: an absent key logs NULL ("not reported"), not 0.
+        details = usage.get("output_tokens_details")
+        if isinstance(details, dict) and details.get("thinking_tokens") is not None:
+            try:
+                out["thinking_tokens"] = int(details["thinking_tokens"])
+            except (TypeError, ValueError):
+                pass
+        return out
 
-    def _wrap_response(self, content: str, model: str) -> Dict[str, Any]:
+    @classmethod
+    def _parse_json_result(cls, stdout: str) -> tuple:
+        """``(text, usage, is_error)`` from `--output-format json`. Anything
+        that is not the result object (a bare notice the CLI printed instead)
+        is returned as text with no usage and no error flag, so the caller's
+        notice checks still see it."""
+        try:
+            data = json.loads(stdout)
+        except (TypeError, ValueError):
+            return stdout, {}, False
+        if not isinstance(data, dict) or "result" not in data:
+            return stdout, {}, False
+        return (str(data.get("result") or ""), cls._usage_dict(data.get("usage")),
+                bool(data.get("is_error")))
+
+    def _wrap_response(self, content: str, model: str,
+                       usage: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
         return {
             "choices": [
                 {
@@ -633,7 +709,7 @@ class ClaudeCodeProvider(ModelProvider):
                     "finish_reason": "stop",
                 }
             ],
-            "usage": {
+            "usage": usage or {
                 "prompt_tokens": 0,
                 "completion_tokens": 0,
                 "total_tokens": 0,

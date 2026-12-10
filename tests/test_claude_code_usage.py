@@ -2,10 +2,12 @@
 call's usage (summed over every turn), and the stream exposes it as
 OpenAI-shaped `usage` for the engine to log in api_calls."""
 import json
+import types
 
 import pytest
 
-from providers.base import StreamingResponse
+import providers.claude_code_provider as mod
+from providers.base import OverloadedError, SessionLimitError, StreamingResponse
 from providers.claude_code_provider import ClaudeCodeProvider
 
 
@@ -62,9 +64,11 @@ def test_result_usage_reaches_the_stream_before_done(provider):
         "prompt_tokens": 2 + 16741 + 11980,
         "completion_tokens": 46,
         "total_tokens": 2 + 16741 + 11980 + 46,
+        "thinking_tokens": 42,
         "cached_tokens": 11980,
         "cache_read_input_tokens": 11980,
         "cache_creation_input_tokens": 16741,
+        "thinking_tokens": 42,
     }
 
 
@@ -83,3 +87,82 @@ def test_usage_dict_tolerates_bad_values():
     got = ClaudeCodeProvider._usage_dict({"input_tokens": "x", "output_tokens": "7"})
     assert got["prompt_tokens"] == 0 and got["completion_tokens"] == 7 and got["total_tokens"] == 7
 
+
+def test_thinking_tokens_absent_when_not_reported():
+    """No output_tokens_details → no key, so api_calls logs NULL, not 0."""
+    got = ClaudeCodeProvider._usage_dict({"input_tokens": 5, "output_tokens": 7})
+    assert "thinking_tokens" not in got
+
+
+# --- non-streamed path: `--output-format json` -------------------------------
+
+@pytest.fixture
+def run_returns(provider, monkeypatch):
+    """Make the non-streamed call see a given stdout/returncode."""
+    monkeypatch.delenv("CLAUDE_CODE_DEBUG", raising=False)
+
+    def set_(stdout, returncode=0, stderr=""):
+        monkeypatch.setattr(mod.subprocess, "run", lambda cmd, **kw: types.SimpleNamespace(
+            returncode=returncode, stdout=stdout, stderr=stderr))
+    return set_
+
+
+def _call(provider):
+    return provider.chat_completion(
+        messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+        model="m", stream=False)
+
+
+def _result(text, is_error=False, usage=None):
+    out = {"type": "result", "result": text, "is_error": is_error}
+    if usage is not None:
+        out["usage"] = usage
+    return json.dumps(out)
+
+
+def test_non_stream_returns_text_and_usage(provider, run_returns):
+    run_returns(_result("translated", usage=RESULT_USAGE))
+    resp = _call(provider)
+    assert provider.get_response_content(resp) == "translated"
+    assert resp["usage"]["total_tokens"] == 2 + 16741 + 11980 + 46
+    assert resp["usage"]["thinking_tokens"] == 42
+
+
+def test_non_stream_without_usage_reports_zeroes(provider, run_returns):
+    run_returns(_result("translated"))
+    assert _call(provider)["usage"]["total_tokens"] == 0
+
+
+NOTICE = "You've hit your session limit · resets 3:45pm (UTC)"
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_non_stream_wrapped_session_limit_pauses(provider, run_returns, returncode):
+    """The notice inside the JSON result must still raise SessionLimitError,
+    not a plain failure (the raw stdout starts with "{" and the strict check
+    refuses it)."""
+    run_returns(_result(NOTICE, is_error=True), returncode=returncode)
+    with pytest.raises(SessionLimitError):
+        _call(provider)
+
+
+def test_non_stream_wrapped_session_limit_without_error_flag(provider, run_returns):
+    run_returns(_result(NOTICE))
+    with pytest.raises(SessionLimitError):
+        _call(provider)
+
+
+def test_non_stream_error_result_is_not_returned_as_text(provider, run_returns):
+    run_returns(_result("API Error: 529 Overloaded", is_error=True))
+    with pytest.raises(OverloadedError):
+        _call(provider)
+    run_returns(_result("something broke", is_error=True))
+    with pytest.raises(RuntimeError, match="something broke"):
+        _call(provider)
+
+
+def test_non_stream_bare_notice_still_detected(provider, run_returns):
+    """If the CLI prints a bare notice instead of JSON, nothing changes."""
+    run_returns(NOTICE)
+    with pytest.raises(SessionLimitError):
+        _call(provider)

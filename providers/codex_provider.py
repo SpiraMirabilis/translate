@@ -48,7 +48,7 @@ from .base import (
 )
 from .claude_code_provider import _Chunk, _drain_stderr
 from research_tools import (MCP_SERVER_NAME, RESEARCH_TOOLS, _mcp_reachable,
-                            mcp_tools_section, valid_research_config)
+                            cli_prompt_parts, mcp_tools_section, valid_research_config)
 
 logger = logging.getLogger(__name__)
 
@@ -235,14 +235,16 @@ class CodexProvider(ModelProvider):
             mcp_tools = {**mcp_tools, "max_turns": max_turns}
             lookup_budget = max_turns - 1
         system_prompt, user_prompt = self._split_messages(messages)
-        if mcp_tools:
-            system_prompt += mcp_tools_section(mcp_tools)
-            system_prompt += (
+        # Static book instructions stay in the system prompt; the per-chapter
+        # tail travels in the user message so the prefix is cacheable.
+        system_prompt, user_prompt = cli_prompt_parts(
+            system_prompt, user_prompt, mcp_tools,
+            tools_suffix=(
                 "\n- Call the t9_* tools directly; do not use `exec` / Code Mode "
                 "(unavailable in this environment). Prefer combining multiple terms "
                 "into one regex in a single t9_search_entities (with regex=true) "
                 "or t9_grep_book call."
-            )
+            ))
         if json_mode:
             user_prompt += (
                 "\n\nIMPORTANT: You must respond with valid JSON only. "
@@ -468,6 +470,8 @@ class CodexProvider(ModelProvider):
                     "total_tokens": prompt + completion,
                     "cached_tokens": cached,
                 })
+                if usage.get("reasoning_output_tokens") is not None:
+                    usage_out["thinking_tokens"] = int(usage.get("reasoning_output_tokens") or 0)
                 if prompt > 0:
                     logger.info(
                         "codex CLI usage: input=%d cached=%d (%.0f%%) output=%d",
@@ -491,6 +495,15 @@ class CodexProvider(ModelProvider):
     def _wrap_response(self, content: str, model: str, usage: Dict[str, Any]) -> Dict[str, Any]:
         prompt = int(usage.get("input_tokens") or 0)
         completion = int(usage.get("output_tokens") or 0)
+        out_usage = {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": prompt + completion,
+        }
+        for src, dst in (("cached_input_tokens", "cached_tokens"),
+                         ("reasoning_output_tokens", "thinking_tokens")):
+            if usage.get(src) is not None:
+                out_usage[dst] = int(usage.get(src) or 0)
         return {
             "choices": [
                 {
@@ -498,11 +511,7 @@ class CodexProvider(ModelProvider):
                     "finish_reason": "stop",
                 }
             ],
-            "usage": {
-                "prompt_tokens": prompt,
-                "completion_tokens": completion,
-                "total_tokens": prompt + completion,
-            },
+            "usage": out_usage,
             "model": model,
         }
 

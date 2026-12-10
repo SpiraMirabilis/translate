@@ -10,6 +10,7 @@ import uuid
 from database import DEFAULT_CATEGORIES
 from modules import apply_system_prompt, apply_source_module
 from prompt_contract import (
+    DYNAMIC_SECTION_BOUNDARY,
     genre_example, response_contract_section, strip_legacy_contract,
 )
 from providers.base import (
@@ -27,6 +28,30 @@ from providers.base import (
 # here as a literal rather than imported so the engine's validation does not
 # depend on a database module (it is exercised with entity_manager=None).
 GENDER_VALUES = frozenset({"male", "female", "neutral"})
+
+
+def usage_extras(usage):
+    """log_api_call's cache/thinking columns from a provider usage dict.
+
+    Providers name these differently; a key the provider did not report stays
+    None so the log can tell "not reported" from zero."""
+    usage = usage if isinstance(usage, dict) else {}
+
+    def pick(*keys):
+        for key in keys:
+            value = usage.get(key)
+            if value is not None:
+                try:
+                    return int(value)
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    return {
+        "cached_tokens": pick("cached_tokens", "cache_read_input_tokens"),
+        "cache_creation_tokens": pick("cache_creation_input_tokens"),
+        "thinking_tokens": pick("thinking_tokens"),
+    }
 
 
 class TranslationCancelled(Exception):
@@ -640,7 +665,7 @@ class TranslationEngine:
             })
         return cleaned
 
-    def generate_system_prompt(self, pretext, entities, do_count=True, book_prompt_template=None, provider=None, chapter_number=None, source_language='zh', retranslation_reason=None, mode='full', chapter_title=None, gendered_categories=None, book=None, chunk_index=None, total_chunks=None, previous_summary=None, footnote_section=None, chapter_instructions=None, recent_summaries=None):
+    def generate_system_prompt(self, pretext, entities, do_count=True, book_prompt_template=None, provider=None, chapter_number=None, source_language='zh', retranslation_reason=None, mode='full', chapter_title=None, gendered_categories=None, book=None, chunk_index=None, total_chunks=None, previous_summary=None, footnote_section=None, chapter_instructions=None, recent_summaries=None, omit_similar=False):
         """
         Generate the system (instruction) prompt for translation, incorporating any discovered entities.
 
@@ -688,6 +713,10 @@ class TranslationEngine:
         for category in entities:
             chapter_label = str(chapter_number) if chapter_number and isinstance(chapter_number, int) and chapter_number > 0 else "THIS CHAPTER"
             end_entities[category] = self.entity_manager.entities_inside_text(match_text, entities[category], chapter_label, do_count)
+            # The caller has confirmed working research tools for this call:
+            # the model looks up a new name's relatives itself.
+            if omit_similar and isinstance(end_entities[category], dict):
+                end_entities[category].pop("similar", None)
 
         entities_json = self._serialize_pre_translated_entities(end_entities)
 
@@ -875,8 +904,13 @@ class TranslationEngine:
         # Use a stable example chapter number (3, matching "Chapter 3 - ...") so
         # the worked example stays byte-identical across chapters for prefix caching.
         is_gemini = bool(provider and 'Gemini' in (getattr(provider, 'provider_name', '') or ''))
+        # Every category appears in the example (a category missing from it is
+        # one the model stops filing new entities under), but with the genre
+        # template's examples or a placeholder, never entries sampled from the
+        # glossary: those changed whenever a sampled entity was edited or a
+        # category got its first entries, and each change re-bills the prefix.
         dynamic_template = self._build_response_template(
-            list(entities.keys()), entities, 3,
+            list(entities.keys()), {}, 3,
             base_template=base_template, source_language=source_language,
             mode=mode, gendered_categories=gendered_categories,
             note_updates_enabled=getattr(self.config, 'entity_note_updates', True),
@@ -894,7 +928,7 @@ class TranslationEngine:
 
         # ── Per-chapter dynamic suffix (after the static cacheable prefix) ──
         if move_entities_to_end:
-            prompt = prompt.rstrip() + "\n\n---\n\nPRE-TRANSLATED ENTITIES:\n\n" + entities_json + "\n"
+            prompt = prompt.rstrip() + DYNAMIC_SECTION_BOUNDARY + "\n\n" + entities_json + "\n"
 
         if covered_footnotes_block:
             prompt = prompt.rstrip() + "\n\n---\n\n" + covered_footnotes_block + "\n"
@@ -1334,6 +1368,28 @@ class TranslationEngine:
             "max_turns": max_turns,
         }}
 
+    def _research_replaces_similar(self, mcp_kwargs):
+        """Whether this call's research tools are verified working, so the
+        "similar" bucket can be left out of the glossary. Marks the tools config
+        so the research addendum tells the model the search is now its job.
+
+        Checked here, before the prompt is built, because the provider only
+        learns the server is down after the prompt is written. The probe is the
+        provider's own (cached for 30s), so the two agree unless the server
+        dies in between -- then that one call has neither, as any call does
+        for a provider without tools and with the setting off."""
+        tools = (mcp_kwargs or {}).get("mcp_tools")
+        if not tools or not getattr(self.config, "research_replaces_similar", True):
+            return False
+        from research_tools import _mcp_reachable, valid_research_config
+        try:
+            ready = bool(valid_research_config(tools) and _mcp_reachable(tools.get("url", "")))
+        except Exception:  # noqa: BLE001 - an incompatible server is the provider's to report
+            ready = False
+        if ready:
+            tools["similar_omitted"] = True
+        return ready
+
     def _inline_footnote_section(self, book_info, chapter_text, chapter_number):
         """FOOTNOTE CANDIDATES prompt block for this chapter, or "".
 
@@ -1720,6 +1776,7 @@ class TranslationEngine:
 
         provider, model_name = self.config.get_client(self.config.translation_model)
         mcp_kwargs = self._mcp_tools_kwargs(provider, book_info, chapter_number)
+        omit_similar = self._research_replaces_similar(mcp_kwargs)
         self.logger.debug(f"extract_entities: using {provider.provider_name}/{model_name}")
 
         # Per-run entity snapshot, scoped to this book (see translate_chapter).
@@ -1753,6 +1810,7 @@ class TranslationEngine:
             footnote_section=footnote_section,
             chapter_instructions=chapter_instructions,
             recent_summaries=recent_summaries,
+            omit_similar=omit_similar,
         )
 
         # Save the pass-1 prompt for debugging (mirrors translate_chapter's behavior)
@@ -1805,6 +1863,7 @@ class TranslationEngine:
                     total_tokens=usage.get("total_tokens", 0),
                     duration_ms=int((time.time() - call_start_time) * 1000),
                     success=1, attempt=attempt,
+                    **usage_extras(usage),
                 )
                 parsed = provider.validate_json_response(response_content)
                 break
@@ -1916,6 +1975,7 @@ class TranslationEngine:
 
         provider, model_name = self.config.get_client(self.config.translation_model)
         mcp_kwargs = self._mcp_tools_kwargs(provider, book_info, chapter_number)
+        omit_similar = self._research_replaces_similar(mcp_kwargs)
         self.logger.debug(f"Using translation model: {self.config.translation_model}")
         self.logger.debug(f"Provider initialized: {provider.provider_name}")
         self.logger.debug(f"translate_chapter called with text of {len(chapter_text)} lines")
@@ -1993,7 +2053,8 @@ class TranslationEngine:
                                                book=book_info, chunk_index=1, total_chunks=len(split_text),
                                                footnote_section=footnote_section,
                                                chapter_instructions=chapter_instructions,
-                                               recent_summaries=recent_summaries)
+                                               recent_summaries=recent_summaries,
+                                               omit_similar=omit_similar)
 
         if len(split_text) > 1:
             self.logger.info(f"Input text is {total_char_count} characters. Splitting text into {len(split_text)} chunks.")
@@ -2251,6 +2312,7 @@ class TranslationEngine:
                         duration_ms=int((time.time() - call_start_time) * 1000),
                         success=0 if (repetition_detected or not response_text.strip()) else 1,
                         attempt=attempt,
+                        **usage_extras(stream_usage),
                     )
 
                     if repetition_detected and attempt < max_attempt:
@@ -2374,6 +2436,7 @@ class TranslationEngine:
                             total_tokens=usage.get("total_tokens", 0),
                             duration_ms=int((time.time() - call_start_time) * 1000),
                             success=1, attempt=attempt,
+                            **usage_extras(usage),
                         )
                         parsed_chunk = provider.validate_json_response(response_content)
                         break
@@ -2499,7 +2562,8 @@ class TranslationEngine:
                                                            footnote_section=footnote_section,
                                                            retranslation_reason=retranslation_reason,
                                                            chapter_instructions=chapter_instructions,
-                                                           recent_summaries=recent_summaries)
+                                                           recent_summaries=recent_summaries,
+                                                           omit_similar=omit_similar)
         
         self.logger.debug("Finished processing all chunks")
 

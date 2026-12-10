@@ -319,13 +319,20 @@ def test_reachable_server_adds_tools(cli_call, monkeypatch, stream):
     assert "-p" in cmd and "--no-session-persistence" in cmd and "--strict-mcp-config" in cmd
     assert cmd[cmd.index("--model") + 1] == "m"
     assert cmd[cmd.index("--effort") + 1] == "high"
-    assert ("--output-format" in cmd) is stream
     if stream:
         assert cmd[cmd.index("--output-format") + 1] == "stream-json"
         assert "--verbose" in cmd and "--include-partial-messages" in cmd
     else:
+        assert cmd[cmd.index("--output-format") + 1] == "json"  # carries token usage
         assert seen["kwargs"]["timeout"] == 1800
-    assert "env" not in seen["kwargs"]  # inherit the user's CLI authentication
+    # Inherit the user's CLI authentication, minus CLAUDE.md and auto-memory,
+    # and never run in the repo (its CLAUDE.md would ride along on every call).
+    env = seen["kwargs"]["env"]
+    assert env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
+    assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+    assert {k: v for k, v in env.items() if k not in mod._CALL_ENV_OFF} == \
+        {k: v for k, v in os.environ.items() if k not in mod._CALL_ENV_OFF}
+    assert seen["kwargs"]["cwd"] == mod._call_cwd() != os.getcwd()
     assert json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"]["t9"] == {
         "type": "http", "url": tools["url"], "headers": {
             "X-T9-Caller": "translation", "X-T9-Book": "7", "X-T9-Chapter": "3"}}

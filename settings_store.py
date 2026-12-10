@@ -104,6 +104,11 @@ SCHEMA = {
     # The URL is the t9-mcp-readonly.service endpoint.
     "claude_code_mcp_tools":   ("CLAUDE_CODE_MCP_TOOLS",   False,                     bool),
     "claude_code_mcp_url":     ("CLAUDE_CODE_MCP_URL",     "http://127.0.0.1:8766/mcp", str),
+    # While a call has working research tools, leave the "similar" bucket out of
+    # PRE-TRANSLATED ENTITIES (35-50% of the glossary block): the model searches
+    # the glossary itself for a new name's relatives. Calls without tools --
+    # other providers, the module off, the server down -- keep the bucket.
+    "research_replaces_similar": ("RESEARCH_REPLACES_SIMILAR", True,                  bool),
     # Jev (TypeSafe System One) -- cheap classification, never translation.
     # The key is a secret and lives in .env as TYPESAFE_KEY. Chapter-conflict
     # triage: off | suggest (show Jev's verdict in the panel) | auto (resolve

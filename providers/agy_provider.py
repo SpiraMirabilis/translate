@@ -79,7 +79,7 @@ from .base import (
 )
 from .claude_code_provider import _Chunk, _drain_stderr
 from research_tools import (MCP_SERVER_NAME, RESEARCH_TOOLS, _mcp_reachable,
-                            mcp_tools_section, valid_research_config)
+                            cli_prompt_parts, mcp_tools_section, valid_research_config)
 
 logger = logging.getLogger(__name__)
 
@@ -595,8 +595,9 @@ class AgyProvider(ModelProvider):
             lookup_budget = max_turns - 1
         json_mode = bool(response_format and response_format.get("type") == "json_object")
         system_prompt, user_prompt = self._split_messages(messages)
-        if mcp_tools:
-            system_prompt += mcp_tools_section(mcp_tools)
+        # Static book instructions stay in the agent body; the per-chapter tail
+        # travels in the user message so the prefix is cacheable.
+        system_prompt, user_prompt = cli_prompt_parts(system_prompt, user_prompt, mcp_tools)
         if json_mode:
             user_prompt += (
                 "\n\nIMPORTANT: You must respond with valid JSON only. "
@@ -919,6 +920,8 @@ class AgyProvider(ModelProvider):
         }
         if cached > 0:
             out["cached_tokens"] = cached
+        if cache_write > 0:
+            out["cache_creation_input_tokens"] = cache_write
         return out
 
     @classmethod

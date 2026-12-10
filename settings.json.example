@@ -137,6 +137,13 @@
   // env: CLAUDE_CODE_MCP_URL
   "claude_code_mcp_url": "http://127.0.0.1:8766/mcp",
 
+  // While a call has working research tools, leave the "similar" bucket out of
+  // PRE-TRANSLATED ENTITIES (35-50% of the glossary block): the model searches
+  // the glossary itself for a new name's relatives. Calls without tools --
+  // other providers, the module off, the server down -- keep the bucket.
+  // env: RESEARCH_REPLACES_SIMILAR
+  "research_replaces_similar": true,
+
   // Jev (TypeSafe System One) -- cheap classification, never translation.
   // The key is a secret and lives in .env as TYPESAFE_KEY. Chapter-conflict
   // triage: off | suggest (show Jev's verdict in the panel) | auto (resolve

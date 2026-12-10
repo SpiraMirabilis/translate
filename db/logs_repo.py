@@ -161,8 +161,13 @@ class LogsRepo:
     def log_api_call(self, session_id, book_id, chapter_number, chunk_index,
                      total_chunks, system_prompt, user_prompt, response_text,
                      model_name, provider, prompt_tokens=0, completion_tokens=0,
-                     total_tokens=0, duration_ms=0, success=1, attempt=0):
-        """Log an LLM API call. Returns the row id or None on failure."""
+                     total_tokens=0, duration_ms=0, success=1, attempt=0,
+                     cached_tokens=None, cache_creation_tokens=None, thinking_tokens=None):
+        """Log an LLM API call. Returns the row id or None on failure.
+
+        prompt_tokens is the whole prompt; cached_tokens (read from the
+        provider's cache) and cache_creation_tokens (written to it) are parts
+        of it. thinking_tokens is part of completion_tokens. None = not reported."""
         try:
             with self._conn() as conn:
                 cursor = conn.cursor()
@@ -170,12 +175,14 @@ class LogsRepo:
                 cursor.execute(
                     'INSERT INTO api_calls (session_id, book_id, chapter_number, chunk_index, '
                     'total_chunks, system_prompt, user_prompt, response_text, model_name, provider, '
-                    'prompt_tokens, completion_tokens, total_tokens, duration_ms, success, attempt, created_at) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    'prompt_tokens, completion_tokens, total_tokens, duration_ms, success, attempt, created_at, '
+                    'cached_tokens, cache_creation_tokens, thinking_tokens) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     (session_id, book_id, chapter_number, chunk_index, total_chunks,
                      system_prompt, user_prompt, response_text, model_name, provider,
                      prompt_tokens, completion_tokens, total_tokens, duration_ms,
-                     success, attempt, created_at),
+                     success, attempt, created_at,
+                     cached_tokens, cache_creation_tokens, thinking_tokens),
                 )
                 row_id = cursor.lastrowid
             return row_id
@@ -231,11 +238,13 @@ class LogsRepo:
     _API_CALL_META = ('ac.id, ac.session_id, ac.book_id, ac.chapter_number, ac.chunk_index, '
                       'ac.total_chunks, ac.model_name, ac.provider, ac.prompt_tokens, '
                       'ac.completion_tokens, ac.total_tokens, ac.duration_ms, ac.success, '
-                      'ac.attempt, ac.created_at, b.title')
+                      'ac.attempt, ac.created_at, ac.cached_tokens, ac.cache_creation_tokens, '
+                      'ac.thinking_tokens, b.title')
     _API_CALL_META_KEYS = ('id', 'session_id', 'book_id', 'chapter_number', 'chunk_index',
                            'total_chunks', 'model_name', 'provider', 'prompt_tokens',
                            'completion_tokens', 'total_tokens', 'duration_ms', 'success',
-                           'attempt', 'created_at', 'book_title')
+                           'attempt', 'created_at', 'cached_tokens', 'cache_creation_tokens',
+                           'thinking_tokens', 'book_title')
     _API_CALL_SCAN_BATCH = 500
 
     def list_api_call_sessions(self, book_id=None, chapter_number=None, before=None, limit=50):
@@ -366,7 +375,8 @@ class LogsRepo:
                 cursor.execute(
                     'SELECT id, session_id, book_id, chapter_number, chunk_index, total_chunks, '
                     'system_prompt, user_prompt, response_text, model_name, provider, '
-                    'prompt_tokens, completion_tokens, total_tokens, duration_ms, success, attempt, created_at '
+                    'prompt_tokens, completion_tokens, total_tokens, duration_ms, success, attempt, created_at, '
+                    'cached_tokens, cache_creation_tokens, thinking_tokens '
                     'FROM api_calls WHERE id = ?',
                     (call_id,),
                 )
@@ -381,6 +391,8 @@ class LogsRepo:
                 'prompt_tokens': r[11], 'completion_tokens': r[12], 'total_tokens': r[13],
                 'duration_ms': r[14], 'success': r[15], 'attempt': r[16],
                 'created_at': r[17],
+                'cached_tokens': r[18], 'cache_creation_tokens': r[19],
+                'thinking_tokens': r[20],
             }
         except Exception as e:
             self.logger.error(f"Error getting API call: {e}")
