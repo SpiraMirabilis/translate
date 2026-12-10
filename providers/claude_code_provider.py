@@ -259,10 +259,14 @@ class ClaudeCodeProvider(ModelProvider):
                     raise RuntimeError(f"claude CLI stdin closed unexpectedly: {e}")
                 # Ownership of sys_path passes to the iterator's finally block.
                 handed_off = True
-                return StreamingResponse(self._stream_iter(proc, sys_path, stderr_buf,
-                                                           tools=bool(mcp_tools),
-                                                           stderr_thread=stderr_thread,
-                                                           close_pipes=True))
+                usage_out: Dict[str, int] = {}
+                cc_stream = StreamingResponse(self._stream_iter(proc, sys_path, stderr_buf,
+                                                                tools=bool(mcp_tools),
+                                                                stderr_thread=stderr_thread,
+                                                                close_pipes=True,
+                                                                usage_out=usage_out))
+                cc_stream.usage = usage_out
+                return cc_stream
 
             try:
                 try:
@@ -335,7 +339,8 @@ class ClaudeCodeProvider(ModelProvider):
 
     def _stream_iter(self, proc: subprocess.Popen, sys_path: Optional[str],
                      stderr_buf: Optional[deque] = None, tools: bool = False,
-                     stderr_thread=None, close_pipes: bool = False):
+                     stderr_thread=None, close_pipes: bool = False,
+                     usage_out: Optional[Dict[str, int]] = None):
         got_partial = False
         got_result = False
         timed_out = threading.Event()
@@ -438,6 +443,11 @@ class ClaudeCodeProvider(ModelProvider):
                     self._unlink(sys_path)
                     sys_path = None
                     result_text = event.get("result", "")
+                    # The result event carries the whole call's usage, summed
+                    # over every turn (MCP lookup turns included). Fill it in
+                    # before yielding done: the consumer stops reading there.
+                    if usage_out is not None:
+                        usage_out.update(self._usage_dict(event.get("usage")))
                     if event.get("is_error"):
                         if looks_session_limited(result_text, strict=False):
                             raise SessionLimitError(str(result_text).strip()[:300], reset_text=str(result_text))
@@ -584,6 +594,36 @@ class ClaudeCodeProvider(ModelProvider):
         t = threading.Timer(35.0, self._sweep_orphan_session_files)
         t.daemon = True
         t.start()
+
+    @staticmethod
+    def _usage_dict(usage: Any) -> Dict[str, int]:
+        """OpenAI-shaped usage from the CLI's result event. As with the
+        Anthropic API, `input_tokens` is only the uncached remainder, so
+        prompt_tokens adds the cache reads and writes back in. Output tokens
+        include thinking. Empty when the event carries no usage."""
+        if not isinstance(usage, dict):
+            return {}
+
+        def n(key):
+            try:
+                return int(usage.get(key) or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        cache_read = n("cache_read_input_tokens")
+        cache_write = n("cache_creation_input_tokens")
+        prompt = n("input_tokens") + cache_read + cache_write
+        completion = n("output_tokens")
+        if not (prompt or completion):
+            return {}
+        return {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": prompt + completion,
+            "cached_tokens": cache_read,
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": cache_write,
+        }
 
     def _wrap_response(self, content: str, model: str) -> Dict[str, Any]:
         return {

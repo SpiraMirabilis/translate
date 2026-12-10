@@ -22,7 +22,7 @@ Each call is one non-interactive, ephemeral `codex exec --json` turn:
 
 `codex exec --json` reports the answer as a single completed item rather than
 token deltas, so "streaming" here yields the whole response at the end of the
-turn. Token usage, unlike the Claude Code CLI, is reported and passed through.
+turn. Token usage is reported and passed through.
 """
 import json
 import logging
