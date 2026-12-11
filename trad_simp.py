@@ -99,6 +99,10 @@ PROTECTED_TERMS = {
     "乾和坤": "乾和坤",
     "乾與坤": "乾与坤",
     "乾与坤": "乾与坤",
+    # Book 195 (Tang historical): Crown Prince 李承乾 came through as 李承干.
+    # Only the full name is masked: bare 承乾 can straddle (秉承乾淨), so the
+    # bare given name is swept per book.
+    "李承乾": "李承乾",
     # 徵 is zhǐ, the fourth note of the pentatonic scale, not 征 "levy". OpenCC
     # knows 宫商角徵羽 and 變徵 but not the scale written with 、, nor book 106's
     # 徵音/徵神音 or the names 八徵日轮 and 血徵.
