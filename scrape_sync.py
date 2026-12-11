@@ -463,7 +463,18 @@ def cursor_index(state, toc_chapters):
         return None
     if not state.get("cursor_url"):
         return -1
-    return toc_index(toc_chapters, state["cursor_url"])
+    hits = toc_indices(toc_chapters, state["cursor_url"])
+    if len(hits) > 1 and state.get("cursor_number") is not None:
+        # The source can list the cursor's page under a second, earlier entry
+        # (twkan pointed 第647章 at 第719章's URL — book 99, 2026-12-11). The
+        # first match would call everything after it new and re-queue it, so
+        # take the entry whose own number is the cursor's.
+        offset = state.get("number_offset") or 0
+        for i in hits:
+            n = parse_title_number(toc_chapters[i].get("title"))
+            if n is not None and n + offset == state["cursor_number"]:
+                return i
+    return hits[0] if hits else None
 
 
 def to_simplified(text):

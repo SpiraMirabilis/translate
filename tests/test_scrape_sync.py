@@ -1207,3 +1207,23 @@ def test_chapter_text_held_tolerates_split_paragraphs(db, book):
     assert scrape_sync.chapter_text_held(db, book, text, 5)
     assert not scrape_sync.chapter_text_held(db, book, "完全不同的一段足够长的文字。", 5)
     assert not scrape_sync.chapter_text_held(db, book, text, 30)   # outside the window
+
+
+def test_cursor_index_prefers_the_entry_matching_the_cursor_number():
+    # Book 99, 2026-12-11: the source listed 第647章 under 第719章's URL. The
+    # first match put the cursor 81 entries back and re-queued 648-719.
+    toc = [{"title": "第1章 a", "url": "https://s.example/1"},
+           {"title": "第2章 b", "url": "https://s.example/4"},   # mislinked
+           {"title": "第3章 c", "url": "https://s.example/3"},
+           {"title": "第4章 d", "url": "https://s.example/4"}]
+    state = {"linked": 1, "cursor_url": "https://s.example/4", "cursor_number": 4}
+    assert scrape_sync.cursor_index(state, toc) == 3
+    # The book's number_offset is part of the comparison.
+    assert scrape_sync.cursor_index({**state, "cursor_number": 14, "number_offset": 10}, toc) == 3
+    assert scrape_sync.cursor_index({**state, "cursor_number": 12, "number_offset": 10}, toc) == 1
+    # Nothing to tell the copies apart -> the first, as before.
+    assert scrape_sync.cursor_index({**state, "cursor_number": None}, toc) == 1
+    assert scrape_sync.cursor_index({**state, "cursor_number": 9}, toc) == 1
+    # A single listing never consults the number; a vanished cursor is None.
+    assert scrape_sync.cursor_index({**state, "cursor_url": "https://s.example/3"}, toc) == 2
+    assert scrape_sync.cursor_index({**state, "cursor_url": "https://s.example/9"}, toc) is None
