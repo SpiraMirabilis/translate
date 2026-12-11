@@ -232,6 +232,14 @@ What goes in:
 - **System panels:** exact layouts in fenced blocks with English labels; preserve 【】 and
   line breaks; preserve odd orderings (don't "fix" White < Blue < Green < Purple < Gold);
   specify tense/person for logs.
+- **Markdown module:** if the book features a system, or the chapters you read lean
+  heavily on bracketed notifications (【…】 / [...] panels, prompts, quest and reward
+  lines), enable the `markdown_notifications` module for the book so those blocks
+  render as tables. It is off unless switched on per book:
+  `d.update_book(BID, modules={**(d.get_book(BID).get('modules') or {}), 'markdown_notifications': True})`
+  (or book Actions → Modules in the admin UI). Do it now, before anything is
+  translated. A book with only the odd bracketed aside doesn't need it. Say in the
+  summary whether you turned it on.
 - **Glossaries:** `Chinese → **English**` with brief glosses. Fanfic: official English canon
   names are mandatory (map back from the Chinese localization; mark uncertain ones
   "verify"). Parody names stay in-world; never swap in real companies. Real people,
@@ -327,5 +335,6 @@ processing without asking.
 - [ ] Cover prompt from the chapters: original characters, exclusions, Chinese title, `Pen Name (中文)`
 - [ ] Blurb + short version; description and tags stored
 - [ ] Notes applied (header → sections → ENTITY CATEGORIES → Lastly); categories set
+- [ ] System or heavy bracket notifications → `markdown_notifications` module enabled
 - [ ] Metadata re-read; cover uploaded; public on the user's word; status row added
 - [ ] Whole download watched (`--until-idle`); queue compared to the TOC by URL; renumber plan approved and applied; status row updated
