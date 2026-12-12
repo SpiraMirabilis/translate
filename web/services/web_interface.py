@@ -210,6 +210,7 @@ class WebInterface(UserInterface):
 
         # Block until user submits (or timeout)
         result = self.job_manager.wait_for_review() or {}
+        self._check_cancelled()
 
         # Split the reply: entity edits are the return value (unchanged contract),
         # note decisions are left for the caller to apply.
@@ -482,15 +483,12 @@ class WebInterface(UserInterface):
 
     def _move_incoming(self, chapter_number):
         """Point this run (and its queue row) at ``chapter_number``."""
-        self.chapter_number = chapter_number
-        try:
-            self.job_manager.chapter_number = chapter_number
-        except Exception:
-            pass
         cqi = getattr(self, '_current_queue_item', None)
-        if isinstance(cqi, dict) and cqi.get('id') is not None:
-            self.entity_manager.update_queue_chapter_number(cqi['id'], chapter_number)
+        if cqi and cqi.get('id') is not None:
+            if not self.entity_manager.update_queue_chapter_number(cqi['id'], chapter_number):
+                raise RuntimeError("Could not renumber the incoming queue item")
             cqi['chapter_number'] = chapter_number
+        self.chapter_number = self.job_manager.chapter_number = chapter_number
 
     def _slide_incoming(self, book_id, book_title, chapter_number, target, why=None):
         """Renumber the in-flight queue item to ``target`` and say so."""
@@ -574,14 +572,9 @@ class WebInterface(UserInterface):
         error_message = None
 
         while True:
-            try:
-                existing = self.entity_manager.get_chapter(
-                    book_id=book_id, chapter_number=chapter_number
-                )
-            except Exception as e:
-                self.logger.error(f"Chapter conflict check — get_chapter failed: {e}")
-                return True
-
+            existing = self.entity_manager.get_chapter(
+                book_id=book_id, chapter_number=chapter_number)
+            self._expected_chapter = existing
             if not existing:
                 return True
 
@@ -681,6 +674,7 @@ class WebInterface(UserInterface):
             )
 
             result = self.job_manager.wait_for_chapter_conflict()
+            self._check_cancelled()
             decision = (result or {}).get("decision", "cancel")
             new_num = (result or {}).get("new_chapter_number")
 
@@ -699,7 +693,7 @@ class WebInterface(UserInterface):
                     continue
                 self._move_incoming(new_num)
                 chapter_number = new_num
-                existing = target
+                self._expected_chapter = existing = target
                 existing_untranslated = target.get('untranslated') or []
                 if isinstance(existing_untranslated, str):
                     existing_untranslated = existing_untranslated.splitlines()
@@ -785,18 +779,9 @@ class WebInterface(UserInterface):
 
             if decision == "insert_shift":
                 target = chapter_number + 1
-                # Exclude the in-flight queue row by id — at this point in the
-                # call (ui.py:95) the row is still in `queue`; it's only removed
-                # after the function returns. Without the exclusion the bulk
-                # UPDATE would also bump it and we'd lose the slot we opened.
-                current_qid = None
-                cqi = getattr(self, '_current_queue_item', None) or {}
-                if isinstance(cqi, dict):
-                    current_qid = cqi.get('id')
+                cqi = getattr(self, '_current_queue_item', None)
                 try:
-                    shifted = self.entity_manager.shift_queue_chapter_numbers(
-                        book_id, target, delta=1, exclude_queue_id=current_qid,
-                    )
+                    shifted = self.entity_manager.insert_queue_slot(book_id, target, cqi)
                 except Exception as e:
                     error_message = f"Could not shift queue: {e}"
                     continue
@@ -808,15 +793,9 @@ class WebInterface(UserInterface):
                     ),
                     book_id=book_id, chapter=chapter_number, book_name=book_title,
                 )
-                self.chapter_number = target
-                try:
-                    self.job_manager.chapter_number = target
-                except Exception:
-                    pass
-                if current_qid is not None:
-                    self.entity_manager.update_queue_chapter_number(current_qid, target)
-                    if isinstance(cqi, dict):
-                        cqi['chapter_number'] = target
+                self.chapter_number = self.job_manager.chapter_number = target
+                if cqi:
+                    cqi['chapter_number'] = target
                 chapter_number = target
                 continue
 
@@ -828,6 +807,7 @@ class WebInterface(UserInterface):
                     book_id, chapter_number, new_num
                 )
                 if ok:
+                    self._expected_chapter = None
                     # Existing chapter is out of the way; the queue item can
                     # proceed at the original chapter_number with no conflict.
                     return True
@@ -877,6 +857,7 @@ class WebInterface(UserInterface):
         )
 
         result = self.job_manager.wait_for_json_fix(timeout=timeout)
+        self._check_cancelled()
 
         if result.get("timed_out"):
             # No human acted in time — tell the frontend to dismiss the modal

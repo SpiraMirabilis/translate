@@ -1315,6 +1315,19 @@ def _m043_api_calls_cache_and_thinking_tokens(conn, cursor, backend, logger):
                               f"ALTER TABLE api_calls ADD COLUMN {col} INTEGER")
 
 
+def _m044_revision_identity(conn, cursor, backend, logger):
+    add_column_if_missing(conn, cursor, backend, "chapter_revisions", "chapter_id",
+                          "ALTER TABLE chapter_revisions ADD COLUMN chapter_id INTEGER")
+    # Keep unlinked history archived. Never attach it to a future occupant.
+    cursor.execute("""
+        UPDATE chapter_revisions SET chapter_id = COALESCE((
+            SELECT c.id FROM chapters c
+            WHERE c.book_id = chapter_revisions.book_id
+              AND c.chapter_number = chapter_revisions.chapter_number
+        ), 0) WHERE chapter_id IS NULL
+    """)
+
+
 MIGRATIONS = [
     Migration(1, "baseline_schema", _m001_baseline),
     Migration(2, "entities_origin_chapter", _m002_entities_origin_chapter),
@@ -1359,6 +1372,7 @@ MIGRATIONS = [
     Migration(41, "cdn_purge_queue", _m041_cdn_purge_queue),
     Migration(42, "chapters_title_covering_index", _m042_chapters_title_covering_index),
     Migration(43, "api_calls_cache_and_thinking_tokens", _m043_api_calls_cache_and_thinking_tokens),
+    Migration(44, "chapter_revision_identity", _m044_revision_identity),
 ]
 
 

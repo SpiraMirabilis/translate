@@ -61,8 +61,8 @@ export const api = {
   skipReview:    (bookId) => post('/api/translate/skip-review', { book_id: bookId ?? null }),
   submitJsonFix: (body)  => post('/api/translate/submit-json-fix', body),
   resolveChapterConflict: (body) => post('/api/translate/resolve-chapter-conflict', body),
-  // No bookId = cancel everything that is running.
-  cancelJob:     (bookId) => post('/api/translate/cancel', { book_id: bookId ?? null }),
+  // Target a single run. Explicit null selects a legacy bookless job.
+  cancelJob:     (bookId, jobId) => post('/api/translate/cancel', { book_id: bookId ?? null, job_id: jobId }),
   getJobStatus:  ()      => get('/api/translate/status'),
   listJobs:      ()      => get('/api/translate/jobs'),
   // Starts waiting for a free slot (the start queue).
@@ -85,8 +85,9 @@ export const api = {
 
   // Search & Replace
   searchBook:      (bookId, body) => post(`/api/books/${bookId}/search`, body),
+  previewReplace:  (bookId, body) => post(`/api/books/${bookId}/replace/preview`, body),
   replaceInBook:   (bookId, body) => post(`/api/books/${bookId}/replace`, body),
-  undoReplace:     (bookId)       => post(`/api/books/${bookId}/undo-replace`, {}),
+  undoReplace:     (bookId, operationId) => post(`/api/books/${bookId}/undo-replace?operation_id=${encodeURIComponent(operationId)}`, {}),
 
   // Chapters
   listChapters:        (bookId)       => get(`/api/books/${bookId}/chapters`),
@@ -177,7 +178,7 @@ export const api = {
   uploadJson:       (formData)   => postForm('/api/queue/upload-json', formData),
   processNext:      (body = {})  => post('/api/queue/process-next', body),
   processAllBooks:  (body = {})  => post('/api/queue/process-all', body),
-  stopAutoProcess:  (bookId)     => post('/api/queue/stop-auto', { book_id: bookId ?? null }),
+  stopAutoProcess:  (bookId, jobId) => post('/api/queue/stop-auto', { book_id: bookId ?? null, job_id: jobId }),
 
   // Site info (public, unauthenticated)
   getSiteInfo:      ()           => get('/api/public/site_info'),

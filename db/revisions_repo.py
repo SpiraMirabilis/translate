@@ -8,6 +8,12 @@ def _word_count(lines):
     return sum(len(line.split()) for line in lines if isinstance(line, str))
 
 
+# A deleted chapter's history stays archived even when its number is reused.
+_CURRENT = ("EXISTS (SELECT 1 FROM chapters c WHERE c.id = chapter_revisions.chapter_id "
+            "AND c.book_id = chapter_revisions.book_id "
+            "AND c.chapter_number = chapter_revisions.chapter_number)")
+
+
 class ChapterRevisionsRepo:
     """Saved-version history for chapters edited in the web editors.
 
@@ -30,11 +36,14 @@ class ChapterRevisionsRepo:
                 cursor = conn.cursor()
                 cursor.execute('''
                 INSERT INTO chapter_revisions
-                (book_id, chapter_number, title, content, word_count, kind, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (book_id, chapter_number, title, content, word_count, kind, created_at, chapter_id)
+                SELECT ?, ?, ?, ?, ?, ?, ?, id FROM chapters
+                WHERE book_id = ? AND chapter_number = ?
                 ''', (book_id, chapter_number, title,
                       json.dumps(content_lines, ensure_ascii=False),
-                      _word_count(content_lines), kind, timestamp))
+                      _word_count(content_lines), kind, timestamp, book_id, chapter_number))
+                if not cursor.rowcount:
+                    return None
                 revision_id = cursor.lastrowid
             self.prune_chapter_revisions(book_id, chapter_number)
             return revision_id
@@ -49,10 +58,10 @@ class ChapterRevisionsRepo:
         try:
             with self._conn() as conn:
                 cursor = conn.cursor()
-                cursor.execute('''
+                cursor.execute(f'''
                 SELECT id, kind, title, word_count, created_at
                 FROM chapter_revisions
-                WHERE book_id = ? AND chapter_number = ?
+                WHERE book_id = ? AND chapter_number = ? AND {_CURRENT}
                 ORDER BY id DESC LIMIT ?
                 ''', (book_id, chapter_number, int(limit)))
                 rows = cursor.fetchall()
@@ -70,9 +79,9 @@ class ChapterRevisionsRepo:
         try:
             with self._conn() as conn:
                 cursor = conn.cursor()
-                cursor.execute('''
-                SELECT id, book_id, chapter_number, title, content, word_count, kind, created_at
-                FROM chapter_revisions WHERE id = ?
+                cursor.execute(f'''
+                SELECT id, book_id, chapter_number, title, content, word_count, kind, created_at, chapter_id
+                FROM chapter_revisions WHERE id = ? AND {_CURRENT}
                 ''', (revision_id,))
                 row = cursor.fetchone()
             if not row:
@@ -84,7 +93,7 @@ class ChapterRevisionsRepo:
             return {
                 "id": row[0], "book_id": row[1], "chapter_number": row[2],
                 "title": row[3], "content": content, "word_count": row[5],
-                "kind": row[6], "created_at": row[7],
+                "kind": row[6], "created_at": row[7], "chapter_id": row[8],
             }
         except Exception as e:
             self.logger.error(f"Error getting chapter revision: {e}")
@@ -95,9 +104,9 @@ class ChapterRevisionsRepo:
         try:
             with self._conn() as conn:
                 cursor = conn.cursor()
-                cursor.execute('''
+                cursor.execute(f'''
                 SELECT MAX(created_at) FROM chapter_revisions
-                WHERE book_id = ? AND chapter_number = ?
+                WHERE book_id = ? AND chapter_number = ? AND {_CURRENT}
                 ''', (book_id, chapter_number))
                 row = cursor.fetchone()
             return row[0] if row else None
@@ -117,9 +126,9 @@ class ChapterRevisionsRepo:
                 doomed = []
                 for kind, keep in (('auto', self.REVISIONS_KEEP_AUTO),
                                    ('manual', self.REVISIONS_KEEP_MANUAL)):
-                    cursor.execute('''
+                    cursor.execute(f'''
                     SELECT id FROM chapter_revisions
-                    WHERE book_id = ? AND chapter_number = ? AND kind = ?
+                    WHERE book_id = ? AND chapter_number = ? AND kind = ? AND {_CURRENT}
                     ORDER BY id DESC
                     ''', (book_id, chapter_number, kind))
                     doomed.extend(row[0] for row in cursor.fetchall()[keep:])

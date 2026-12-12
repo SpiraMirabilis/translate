@@ -474,7 +474,7 @@ class CommandLineInterface(UserInterface):
 
             # Atomically claim so a concurrent web worker can't take the same row.
             queue_item = self.entity_manager.claim_next_queue_item(
-                book_id=filter_book_id, worker_id="cli")
+                book_id=filter_book_id)
 
             if not queue_item:
                 if filter_book_id:

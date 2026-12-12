@@ -170,7 +170,7 @@ function AutofixPanel({ report, onDone, onError }) {
       )}
       {result.untracked_footnotes && (
         <p className="text-xs text-amber-300">
-          This chapter's footnotes predate the footnote table — edits keep them in place, but no new footnote can be added until <code>backfill_footnotes.py --book-id {report.book_id}</code> runs.
+          This chapter&apos;s footnotes predate the footnote table — edits keep them in place, but no new footnote can be added until <code>backfill_footnotes.py --book-id {report.book_id}</code> runs.
         </p>
       )}
 
@@ -259,7 +259,7 @@ function AutofixPanel({ report, onDone, onError }) {
           {applied.footnotes.length} footnote{applied.footnotes.length !== 1 ? 's' : ''}
           {applied.entity_updates.length ? `, ${applied.entity_updates.map(g => `${g.translation} → ${g.value}`).join(', ')}` : ''}
           {applied.footnotes_skipped?.length ? ` · skipped: ${applied.footnotes_skipped.map(f => `${f.anchor} (${f.why})`).join('; ')}` : ''}
-          {' '}— the pre-fix text is in the chapter's History.
+          {' '}— the pre-fix text is in the chapter&apos;s History.
         </div>
       ) : (
         <>

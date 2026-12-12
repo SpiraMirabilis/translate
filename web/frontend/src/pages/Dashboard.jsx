@@ -159,7 +159,7 @@ export default function Dashboard() {
         setInputText('')
         setQueueMsg(`All ${maxConcurrent} slots are busy — waiting at position ${res.position}${res.priority ? ' (priority)' : ''}. It starts on its own when a slot frees up.`)
       } else {
-        markStarted(bookIdValue)
+        markStarted(res?.book_id ?? bookIdValue, res?.job_id)
       }
       setPriority(false)
     } catch (e) {
@@ -203,13 +203,13 @@ export default function Dashboard() {
     }
   }
 
-  const handleCancel = async (bookId) => {
-    try { await api.cancelJob(bookId) } catch { /* ignore */ }
+  const handleCancel = async (bookId, jobId) => {
+    try { await api.cancelJob(bookId, jobId) } catch (e) { setStartError(e.message) }
     refreshJobs()
   }
 
-  const handleStopAuto = async (bookId) => {
-    try { await api.stopAutoProcess(bookId) } catch { /* ignore */ }
+  const handleStopAuto = async (bookId, jobId) => {
+    try { await api.stopAutoProcess(bookId, jobId) } catch (e) { setStartError(e.message) }
     refreshJobs()
   }
 

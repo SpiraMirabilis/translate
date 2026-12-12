@@ -511,9 +511,8 @@ def list_chapters(book_id: int, request: Request, response: Response,
 
 def shape_public_chapter(ch: dict, book_id: int = None,
                          include_untranslated: bool = True) -> dict:
-    content = ch.get("content", [])
-    if content and re.match(r'^Chapter\s+\d+', content[0], re.IGNORECASE):
-        content = content[1:]
+    from web.seo_html import strip_leading_heading
+    content = strip_leading_heading(ch.get("content", []))
     result = {
         "chapter": ch["chapter"],
         "title": ch.get("title"),
@@ -525,7 +524,8 @@ def shape_public_chapter(ch: dict, book_id: int = None,
         # filtering every '#' line shifted the 1:1 line pairing that the
         # reader's "Both" display mode depends on.
         lines = list(ch["untranslated"])
-        if lines and (lines[0].startswith('#') or re.match(r'第\d', lines[0])):
+        from source_heading import is_source_heading
+        if lines and is_source_heading(lines[0]) and len(content) < len(ch.get("content") or []):
             lines = lines[1:]
         if lines:
             src_lines = lines

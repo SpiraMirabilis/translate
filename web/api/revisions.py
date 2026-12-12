@@ -45,24 +45,23 @@ def restore_revision(book_id: int, chapter_number: int, revision_id: int):
     # the save's compare-then-write.
     with chapter_save_lock(book_id, chapter_number):
         chapter = _entity_manager.get_chapter(book_id=book_id, chapter_number=chapter_number)
-        if not chapter:
+        if not chapter or chapter["id"] != revision["chapter_id"]:
             raise HTTPException(status_code=404, detail="Chapter not found.")
 
         # Safety net: snapshot the current content before overwriting it.
         _entity_manager.add_chapter_revision(
             book_id, chapter_number, chapter.get("title"), chapter.get("content", []), kind='auto')
 
-        chapter_id = _entity_manager.save_chapter(
+        saved = _entity_manager.save_chapter(
             book_id=book_id,
             chapter_number=chapter_number,
             title=revision.get("title") or chapter.get("title", f"Chapter {chapter_number}"),
             untranslated_content=chapter.get("untranslated", []),
             translated_content=revision["content"],
             summary=chapter.get("summary"),
-            translation_model=chapter.get("model"),
+            translation_model=chapter.get("model"), expected=chapter, return_version=True,
         )
-        if not chapter_id:
+        if not saved:
             raise HTTPException(status_code=500, detail="Failed to restore revision.")
 
-        saved = _entity_manager.get_chapter(book_id=book_id, chapter_number=chapter_number)
-        return {"status": "ok", "translation_date": saved.get("translation_date") if saved else None}
+        return {"status": "ok", "translation_date": saved[1]}

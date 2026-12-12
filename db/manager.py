@@ -41,6 +41,8 @@ class DatabaseManager(BooksRepo, ChaptersRepo, EntitiesRepo, QueueRepo,
         self.strict_writes = strict_writes
         self.backend = create_backend(config)
         self.db_path = self.backend.db_path  # backward compat for external callers
+        self._replace_undo = {}
+        self._replace_undo_lock = threading.Lock()
         self.entities = {}  # Cached entities
         # Guards self.entities against concurrent mutation: the cache is
         # shared between the translation thread, the WP publish thread, and

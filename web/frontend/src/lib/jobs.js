@@ -88,6 +88,7 @@ export function jobsReducer(state, action) {
         [key]: {
           ...(state[key] || {}),
           book_id: action.bookId ?? null,
+          job_id: action.jobId,
           status: 'running',
           is_running: true,
           error: null,
@@ -102,7 +103,7 @@ export function jobsReducer(state, action) {
       const key = jobKeyOf(msg)
       if (key == null) return state
       const prev = state[key] || { book_id: msg.book_id ?? null }
-      const next = { ...prev, book_id: msg.book_id ?? prev.book_id ?? null, seq }
+      const next = { ...prev, job_id: msg.job_id ?? prev.job_id, book_id: msg.book_id ?? prev.book_id ?? null, seq }
 
       switch (msg.type) {
         case 'progress':

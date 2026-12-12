@@ -23,6 +23,7 @@ it does for any other source. Skipping them here lost content silently. Only a
 cursor that vanished from the TOC holds the book.
 """
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -613,8 +614,17 @@ def chapter_text_held(db, book_id, text, number, window=HELD_TEXT_WINDOW):
     return False
 
 
+def _receipt(url, lines):
+    # Paginated sources can put multiple distinct entries on the same page.
+    return hashlib.sha256(json.dumps([url, lines], ensure_ascii=False).encode()).hexdigest()
+
+
+class EnqueueFailed(RuntimeError):
+    pass
+
+
 def number_chapters(chapters, *, offset, base_number, numbered, existing,
-                    new_only=False, prior_added=(), prior_urls=(), titles_at=None):
+                    new_only=False, prior_added=(), prior_urls=(), titles_at=None, receipts=()):
     """Assign our chapter numbers to a scraped batch and decide what to queue.
 
     Everything the source lists is queued, in source order, under the number
@@ -696,7 +706,8 @@ def number_chapters(chapters, *, offset, base_number, numbered, existing,
             report["skipped_empty"] += 1
             report["anomalies"].append(f"ch{number} came back empty")
             continue
-        if url and url in prior_urls or (not prior_urls and number in prior_added):
+        if (_receipt(url, text.splitlines()) in receipts or (url and url in prior_urls)
+                or (not prior_urls and number in prior_added)):
             report["skipped_existing"].append(number)   # queued by this task before a retry
             continue
         if url and (url, text) in batch_seen:
@@ -1128,7 +1139,12 @@ class ScrapeEngine:
                 self._fail(task, f"could not read scraper result: {e}", retryable=True, drop_job=True)
                 return
             self._log("warning", f"task {task['id']}: no partial result: {e}")
-        report = self.ingest(task, result) if result.get("chapters") else None
+        try:
+            report = self.ingest(task, result) if result.get("chapters") else None
+        except EnqueueFailed as exc:
+            # Keep the partial checkpoint and cursor for an explicit retry.
+            self._fail(task, str(exc), retryable=False)
+            return
 
         if status == "done":
             self.on_chapters_done(task, job, report)
@@ -1288,6 +1304,8 @@ class ScrapeEngine:
             chapters, held = self.verify_cursor(task, state, chapters, prior_urls)
             if held is not None:
                 return held
+        receipts = set(prior.get("receipts") or [])
+        legacy_urls = prior.get("legacy_urls", list(prior_urls))
         to_queue, report = number_chapters(
             chapters,
             offset=state.get("number_offset") or 0,
@@ -1295,19 +1313,27 @@ class ScrapeEngine:
             numbered=toc_is_numbered(toc_chs),
             existing=self.db.existing_chapter_numbers(book_id),
             new_only=task.get("reason") == "catchup",
-            prior_added=set(prior.get("added") or []),
-            prior_urls=prior_urls,
+            prior_added=() if receipts else set(prior.get("added") or []),
+            prior_urls=legacy_urls, receipts=receipts,
             titles_at=lambda n: held_title_keys(self.db, book_id, n))
         site = result.get("site") or site_of(state.get("cursor_url") or "")
         added = []
         added_urls = set(prior_urls)
         for number, title, lines, url in to_queue:
-            qid = self.db.add_to_queue(book_id=book_id, content=lines, title=title,
-                                       chapter_number=number, source=f"scrape:{site}")
-            if qid:
-                added.append(number)
-                if url:
-                    added_urls.add(url)
+            receipts.add(_receipt(url, lines))
+            if url:
+                added_urls.add(url)
+            added.append(number)
+            checkpoint = dict(added=(prior.get("added") or []) + added, added_urls=sorted(added_urls),
+                              receipts=sorted(receipts), legacy_urls=legacy_urls)
+            try:
+                qid = self.db.add_to_queue(book_id=book_id, content=lines, title=title,
+                                           chapter_number=number, source=f"scrape:{site}",
+                                           scrape_checkpoint=(task["id"], checkpoint) if task.get("id") else None)
+            except Exception as exc:
+                raise EnqueueFailed(f"Could not enqueue chapter {number}: {exc}") from exc
+            if not qid:
+                raise EnqueueFailed(f"Could not enqueue chapter {number}. Cursor unchanged.")
         try:
             from modules import module_activity
             module_activity.flush(book_id)
@@ -1315,6 +1341,8 @@ class ScrapeEngine:
             pass
         report["added"] = added
         report["added_urls"] = sorted(added_urls)
+        report["receipts"] = sorted(receipts)
+        report["legacy_urls"] = legacy_urls
         self.sort_unnumbered(book_id, report)
         if result.get("job", {}).get("stopReason") == "stall":
             report["anomalies"].append("the scraper stalled (page navigation stopped moving)")

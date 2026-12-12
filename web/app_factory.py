@@ -233,6 +233,19 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                       lifespan=lifespan)
     app.state._t9_ctx = ctx
 
+    from db.chapters_repo import ChapterConflict
+    from db.queue_repo import EmptySource
+
+    @app.exception_handler(EmptySource)
+    async def empty_source(request, exc):
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"detail": str(exc)}, status_code=422)
+
+    @app.exception_handler(ChapterConflict)
+    async def chapter_conflict(request, exc):
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     if not public_only:
         app.add_middleware(
             CORSMiddleware,

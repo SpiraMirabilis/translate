@@ -223,9 +223,10 @@ SCHEMA = {
 # both into the /data volume), atomic writes (lockfile + mkstemp + os.replace)
 # must target the symlink's destination, not the link itself — otherwise saving
 # fails against a read-only /app or detaches the file from the volume.
-_PATH = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json"))
-_ENV_PATH = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
-_data = None  # cached dict; populated lazily by load()
+_HOME = os.environ.get("T9_HOME") or os.path.dirname(os.path.abspath(__file__))
+_PATH = os.path.realpath(os.path.join(_HOME, "settings.json"))
+_ENV_PATH = os.path.realpath(os.path.join(_HOME, ".env"))
+_data = None  # cached dict, populated lazily by load()
 _mtime_ns = None  # st_mtime_ns of settings.json when _data was last read
 
 

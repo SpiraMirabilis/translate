@@ -69,9 +69,11 @@ const illustrationId = (line) => {
 function stripHeadingLines(ch) {
   const out = { ...ch }
   const content = ch.content || []
-  if (content.length && /^Chapter\s+\d+/i.test(content[0])) out.content = content.slice(1)
+  if (content.length && /^Chapter\s+\d+(?:\s*[:—–-]\s*.+)?$/i.test(content[0].trim())) out.content = content.slice(1)
   const src = ch.untranslated || []
-  if (src.length && (src[0].startsWith('#') || /^第\d/.test(src[0]))) out.untranslated = src.slice(1)
+  if (out.content !== content && src.length && /^(?:#+\s|第\d+章)/.test(src[0]) && !/[。；，]$/.test(src[0])) {
+    out.untranslated = src.slice(1)
+  }
   return out
 }
 

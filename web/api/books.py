@@ -151,6 +151,7 @@ class BookReplaceRequest(BaseModel):
     chapter_numbers: Optional[List[int]] = None
     is_regex: Optional[bool] = False
     include_titles: Optional[bool] = True
+    plan_id: Optional[str] = None
 
 
 # ------------------------------------------------------------------
@@ -772,24 +773,41 @@ def search_book(book_id: int, req: BookSearchRequest):
     return {"results": results, "total_matches": total}
 
 
+@router.post("/{book_id}/replace/preview")
+def preview_book_replace(book_id: int, req: BookReplaceRequest):
+    # A dedicated endpoint prevents an older server ignoring a preview flag
+    # and applying the edits during a rolling deployment.
+    return _book_replace(book_id, req, preview=True)
+
+
 @router.post("/{book_id}/replace")
 def replace_in_book(book_id: int, req: BookReplaceRequest):
-    book = get_book_or_404(book_id)
+    return _book_replace(book_id, req, preview=False)
+
+
+def _book_replace(book_id, req, *, preview):
+    get_book_or_404(book_id)
     if not req.query:
         return {"status": "ok", "affected_chapters": 0, "total_replacements": 0}
+    if req.is_regex:
+        try:
+            re.compile(req.query, re.IGNORECASE).sub(req.replacement, "")
+        except (re.error, IndexError, OverflowError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     result = _entity_manager.replace_in_chapters(
         book_id, req.query, req.replacement,
         chapter_numbers=req.chapter_numbers, is_regex=req.is_regex or False,
-        include_titles=True if req.include_titles is None else req.include_titles
+        include_titles=True if req.include_titles is None else req.include_titles,
+        preview=preview, plan_id=req.plan_id,
     )
     return {"status": "ok", **result}
 
 
 @router.post("/{book_id}/undo-replace")
-def undo_replace(book_id: int):
+def undo_replace(book_id: int, operation_id: str):
     if not _entity_manager.has_replace_undo(book_id):
         raise HTTPException(status_code=404, detail="Nothing to undo.")
-    result = _entity_manager.undo_replace(book_id)
+    result = _entity_manager.undo_replace(book_id, operation_id)
     if not result:
         raise HTTPException(status_code=500, detail="Failed to undo.")
     return {"status": "ok", **result}
@@ -867,7 +885,7 @@ def create_chapter(book_id: int, req: ChapterCreate):
         title=req.title or f"Chapter {number}",
         untranslated_content=[],
         translated_content=[],
-        translation_model="original",
+        translation_model="original", expected=None,
     )
     if not chapter_id:
         raise HTTPException(status_code=500, detail="Failed to create chapter.")
@@ -895,16 +913,16 @@ def update_chapter_translation(book_id: int, chapter_number: int, req: ChapterCo
             })
 
         title = req.title if req.title is not None else chapter.get("title", f"Chapter {chapter_number}")
-        chapter_id = _entity_manager.save_chapter(
+        saved = _entity_manager.save_chapter(
             book_id=book_id,
             chapter_number=chapter_number,
             title=title,
             untranslated_content=chapter.get("untranslated", []),
             translated_content=req.content,
             summary=chapter.get("summary"),
-            translation_model=chapter.get("model"),
+            translation_model=chapter.get("model"), expected=chapter, return_version=True,
         )
-        if not chapter_id:
+        if not saved:
             raise HTTPException(status_code=500, detail="Failed to update chapter.")
 
         # Revision snapshots (write editor): explicit saves always record one;
@@ -917,8 +935,7 @@ def update_chapter_translation(book_id: int, chapter_number: int, req: ChapterCo
             if not last or last < cutoff:
                 _entity_manager.add_chapter_revision(book_id, chapter_number, title, req.content, kind='auto')
 
-        saved = _entity_manager.get_chapter(book_id=book_id, chapter_number=chapter_number)
-        return {"status": "ok", "translation_date": saved.get("translation_date") if saved else None}
+        return {"status": "ok", "translation_date": saved[1]}
 
 
 def _normalize_publish_time(value: Optional[str]) -> Optional[str]:

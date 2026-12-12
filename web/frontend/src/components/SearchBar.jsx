@@ -31,7 +31,10 @@ export default function SearchBar({
     && search.activeMatch.field === 'translated'
     && (search.canReplaceActive !== false)
   )
-  const replaceAllEnabled = (search.replaceableBookCount ?? 0) > 0
+  // A book-wide preview can find title-only hits absent from search samples.
+  const replaceAllEnabled = !search.busy && (search.isBookWide
+    ? !search.bookSearchLoading
+    : search.replaceableBookCount > 0)
 
   return (
     <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-900 border-b border-slate-800 text-xs flex-shrink-0">
@@ -146,12 +149,13 @@ export default function SearchBar({
       {/* Replace buttons */}
       {canReplace && search.query && (
         <>
+          {search.isRegex && <span>Groups use $1, $2</span>}
           <div className="w-px h-4 bg-slate-700" />
           <button
             className="px-2 py-1 rounded border border-slate-700 text-slate-400 hover:text-slate-200
                        hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             onClick={onReplace}
-            disabled={!activeIsReplaceable}
+            disabled={search.busy || !activeIsReplaceable}
             title={activeIsReplaceable
               ? 'Replace current match'
               : 'Navigate to a translated match in this chapter first'}

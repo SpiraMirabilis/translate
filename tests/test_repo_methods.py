@@ -214,11 +214,11 @@ class TestQueueClaim:
         first = db.claim_next_queue_item(worker_id="t1")
         second = db.claim_next_queue_item(worker_id="t2")
         assert first["chapter_number"] == 1
-        assert second["chapter_number"] == 2
+        assert second is None  # glossary order is per book, across workers
         assert db.claim_next_queue_item() is None
-        assert db.get_queue_count() == 0
-        assert db.release_queue_item(first["id"]) is True
         assert db.get_queue_count() == 1
+        assert db.release_queue_item(first["id"]) is True
+        assert db.get_queue_count() == 2
         reclaimed = db.claim_next_queue_item(worker_id="t3")
         assert reclaimed["id"] == first["id"]
 
@@ -271,7 +271,7 @@ class TestDeadWorkerClaims:
         # The public app booting must not reclaim a row the admin app is
         # translating; a pre-upgrade 'worker' stamp carries no PID to check.
         db.add_to_queue(book, ["a"], title="1", chapter_number=1)
-        db.add_to_queue(book, ["b"], title="2", chapter_number=2)
+        db.add_to_queue(db.create_book("Other"), ["b"], title="2", chapter_number=2)
         first = db.claim_next_queue_item()
         second = db.claim_next_queue_item()
         self._set_owner(db, first["id"], "some-other-host:1234")

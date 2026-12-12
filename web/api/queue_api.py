@@ -50,7 +50,7 @@ def _pick_book_to_process(requested_book_id):
         return requested_book_id
 
     queued = _entity_manager.get_next_queued_book_ids()
-    if not queued:
+    if not queued and not _entity_manager.get_queue_count():
         raise HTTPException(status_code=404, detail="No items in queue.")
 
     running = _registry.running_book_ids()
@@ -232,6 +232,8 @@ def add_to_queue(req: QueueAddRequest):
     if not book:
         raise HTTPException(status_code=404, detail="Book not found.")
 
+    if not req.text.strip():
+        raise HTTPException(status_code=422, detail="Source text is empty.")
     lines = req.text.splitlines()
     queue_id = _entity_manager.add_to_queue(
         book_id=req.book_id,
@@ -975,6 +977,8 @@ def start_now(req: ProcessNextRequest):
         # Atomic claim so CLI --resume / another worker cannot take the same row.
         queue_item = _entity_manager.claim_next_queue_item(book_id=book_id)
         if not queue_item:
+            if _entity_manager.get_queue_count(book_id):
+                raise HTTPException(status_code=409, detail="This book is already translating.")
             raise HTTPException(status_code=404, detail="No items in queue.")
 
         settings = {
@@ -992,7 +996,6 @@ def start_now(req: ProcessNextRequest):
             "save_as_draft": req.save_as_draft,
         }
 
-        job.clear_cancel()
 
         # This run owns its WebInterface, engine and config clone (models baked in
         # at construction), so the per-run overrides can neither leak into the
@@ -1035,7 +1038,7 @@ def start_now(req: ProcessNextRequest):
         # otherwise leave is_running stuck True (every request 409s).
         if queue_item and queue_item.get("id"):
             try:
-                _entity_manager.release_queue_item(queue_item["id"])
+                _entity_manager.release_queue_item(queue_item["id"], queue_item.get("claimed_at"))
             except Exception:
                 pass
         job.auto_process = False
@@ -1069,7 +1072,7 @@ def start_now(req: ProcessNextRequest):
             # Release the in-flight claim so the chapter stays on the queue.
             try:
                 if current and current.get("id"):
-                    _entity_manager.release_queue_item(current["id"])
+                    _entity_manager.release_queue_item(current["id"], current.get("claimed_at"))
             except Exception:
                 pass
             job.status = "idle"
@@ -1077,7 +1080,7 @@ def start_now(req: ProcessNextRequest):
         except Exception as e:
             try:
                 if current and current.get("id"):
-                    _entity_manager.release_queue_item(current["id"])
+                    _entity_manager.release_queue_item(current["id"], current.get("claimed_at"))
             except Exception:
                 pass
             job.status = "error"
@@ -1101,7 +1104,7 @@ def start_now(req: ProcessNextRequest):
         thread.start()
     except BaseException:
         try:
-            _entity_manager.release_queue_item(queue_item["id"])
+            _entity_manager.release_queue_item(queue_item["id"], queue_item.get("claimed_at"))
         except Exception:
             pass
         _registry.end(book_id)
@@ -1110,6 +1113,7 @@ def start_now(req: ProcessNextRequest):
 
     return {
         "status": "started",
+        "job_id": job.job_id,
         "auto_process": req.auto_process,
         "item": {"title": queue_item.get("title"), "book_id": queue_item["book_id"],
                  "chapter_number": queue_item.get("chapter_number")},
@@ -1117,23 +1121,26 @@ def start_now(req: ProcessNextRequest):
 
 
 class StopAutoRequest(BaseModel):
+    job_id: Optional[str] = None
     # Omitted = stop every auto-processing job (what a pre-multi-job client means).
     book_id: Optional[int] = None
 
 
 @router.post("/stop-auto")
 def stop_auto_process(req: StopAutoRequest = StopAutoRequest()):
-    """Stop auto-processing after the current chapter, for one book or all."""
-    if req.book_id is not None:
+    """Stop one run, or honor a legacy stop-by-book or stop-all request."""
+    if req.job_id is not None:
+        targets = [j for j in _registry.active() if j.job_id == req.job_id and j.auto_process]
+    elif req.book_id is not None:
         job = _registry.get(req.book_id)
         targets = [job] if job is not None and job.auto_process else []
     else:
         targets = [j for j in _registry.active() if j.auto_process]
 
-    # A start waiting behind this book would otherwise begin it again the
-    # moment the current chapter finishes — the opposite of "stop".
-    dropped = _start_queue.drop_for_book(req.book_id, reason="auto-process stopped") \
-        if _start_queue is not None else []
+    # A card controls one run. Leave independent waiting pastes alone.
+    dropped = []
+    if req.job_id is None and _start_queue is not None:
+        dropped = _start_queue.drop_for_book(req.book_id, reason="auto-process stopped")
 
     if not targets:
         return {"status": "not_running", "dropped_waiting": len(dropped)}

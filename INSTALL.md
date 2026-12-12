@@ -2,12 +2,18 @@
 
 This guide takes you from `git clone` to a running T9 instance on SQLite. It was
 checked end to end on a clean machine: Ubuntu 26.04, Python 3.14, Node 22,
-npm 9. All 1480 Python tests and 313 frontend tests pass after following it.
+npm 9.
 
 For background on features, configuration variables, and deployment, see
 [README.md](README.md). This file covers only installation.
 
 To run T9 in a container instead, see [QUICKSTART-Docker.md](QUICKSTART-Docker.md).
+
+For a CLI-only install, run `pip install .` inside a virtual environment and
+then `translator --help`. The installed command stores its database, settings,
+editable prompts and output in `~/.local/share/t9`. Set `T9_HOME` to override
+that directory and put your `.env` there. The web app uses the source or Docker
+installation.
 
 ## 1. System prerequisites
 
@@ -151,9 +157,9 @@ the health check stays "unhealthy" until you build.
 To run the test suites:
 
 ```bash
-pip install pytest
-python -m pytest                     # Python: 1480 tests, ~70s
-(cd web/frontend && npm test)        # Frontend: 313 tests
+pip install pytest pytest-xdist
+python -m pytest
+(cd web/frontend && npm test)
 ```
 
 The Python tests use temporary databases and don't touch your `database.db` or

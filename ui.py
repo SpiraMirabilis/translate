@@ -95,7 +95,7 @@ class UserInterface(ABC):
             author='human' if human_edited else 'model',
             chapter_number=chapter_number, cursor=cursor)
 
-    def _apply_note_updates(self, updates: List[Dict], chapter_number=None, author='model'):
+    def _apply_note_updates(self, updates: List[Dict], chapter_number=None, author='model', *, cursor=None):
         """Write approved revisions through the repo's note/gender choke points.
 
         One update may carry a new note, a corrected gender, or both — they ride
@@ -103,8 +103,7 @@ class UserInterface(ABC):
         reveals who someone is fixes the pronouns too). Each write snapshots the
         value it replaces (entity_note_revisions / entity_gender_revisions), so
         a change that turns out to be wrong is one Revert away on the Entities
-        page. Failures are logged and skipped — neither is worth losing a
-        translated chapter over.
+        page. During a chapter commit, failures roll back the whole change.
 
         Returns the number of entities on which something was written.
         """
@@ -126,7 +125,7 @@ class UserInterface(ABC):
                         entity_id, upd["new_note"],
                         author=upd.get("author", author),
                         chapter_number=upd.get("chapter_number", chapter_number),
-                        reason=upd.get("reason") or None,
+                        reason=upd.get("reason") or None, cursor=cursor,
                         shrink=bool(upd.get("shrink")),
                     )
                     if revision_id:
@@ -139,7 +138,7 @@ class UserInterface(ABC):
                         entity_id, upd["new_gender"],
                         author=upd.get("author", author),
                         chapter_number=upd.get("chapter_number", chapter_number),
-                        reason=upd.get("reason") or None,
+                        reason=upd.get("reason") or None, cursor=cursor,
                     )
                     if revision_id:
                         touched = True
@@ -150,6 +149,8 @@ class UserInterface(ABC):
                 if touched:
                     applied += 1
             except Exception as e:
+                if cursor is not None:
+                    raise
                 self.logger.error(f"Failed to apply note update for "
                                   f"{upd.get('untranslated')}: {e}")
         return applied
@@ -239,10 +240,24 @@ class UserInterface(ABC):
         Returns True to proceed (legit retranslation, or user opted to overwrite),
         False to abort the current item.
 
-        Default base behaviour: proceed silently — only the WebInterface
-        subclass surfaces this to the user.
+        The CLI has no interactive conflict panel. Only retranslate matching source.
         """
+        existing = self.entity_manager.get_chapter(
+            book_id=self.book_id, chapter_number=self.chapter_number)
+        self._expected_chapter = existing
+        if existing:
+            from source_heading import drop_leading_headings
+            def body(lines):
+                return [line.strip() for line in drop_leading_headings(list(lines)) if line.strip()]
+            incoming = body(chapter_text)
+            if not incoming or incoming != body(existing["untranslated"]):
+                raise ValueError("Chapter already exists with different source. Resolve the conflict in the web UI.")
         return True
+
+    def _check_cancelled(self):
+        should_cancel = getattr(self, "should_cancel", None)
+        if should_cancel and should_cancel():
+            raise TranslationCancelled()
 
     def run_translation(self):
         """Run the translation process from start to finish"""
@@ -256,6 +271,8 @@ class UserInterface(ABC):
                 # Get input
                 chapter_text = self.get_input()
                 if not chapter_text:
+                    if getattr(self, "_current_queue_item", None):
+                        raise ValueError("Empty queued source. Edit or remove this item before retrying.")
                     self.logger.info("No more text to process. Exiting.")
                     break
 
@@ -300,6 +317,10 @@ class UserInterface(ABC):
                             chapter_number=getattr(self, 'chapter_number', None),
                         )
 
+                self._check_cancelled()
+                if not any(str(line).strip() for line in chapter_text):
+                    raise ValueError("No source remains after preprocessing.")
+                self._expected_chapter = None
                 # Pre-translation guard: if a chapter with this
                 # (book_id, chapter_number) already exists and the source text
                 # differs, ask the user whether to overwrite or skip.
@@ -308,17 +329,12 @@ class UserInterface(ABC):
                         and isinstance(chapter_num_for_check, int)
                         and chapter_num_for_check > 0):
                     if not self.check_chapter_conflict(chapter_text):
-                        self.logger.info(
-                            f"Skipping chapter {chapter_num_for_check} for book {self.book_id} "
-                            f"— user cancelled chapter-conflict prompt."
-                        )
-                        # Drop the queue item (if any) so auto-process advances
-                        # to the next item instead of re-fetching this one.
-                        if hasattr(self, '_current_queue_item') and self._current_queue_item:
-                            try:
-                                self.entity_manager.remove_from_queue(self._current_queue_item['id'])
-                            except Exception as e:
-                                self.logger.error(f"Failed to remove cancelled queue item: {e}")
+                        self._check_cancelled()
+                        item = getattr(self, "_current_queue_item", None)
+                        if item:
+                            with self.entity_manager._conn() as conn:
+                                self.entity_manager.complete_claim(conn.cursor(), item)
+                            self._current_queue_item = None
                         break
 
                 # Two-pass mode: identify and review entities BEFORE translating the prose.
@@ -362,6 +378,7 @@ class UserInterface(ABC):
                         else:
                             edited_pre = {}
 
+                        self._check_cancelled()
                         # Persist approved entities BEFORE pass 2 builds its prompt so the
                         # pre-translated entities block contains the user's chosen names.
                         self._save_reviewed_entities(pre_entities or {}, edited_pre or {})
@@ -397,8 +414,7 @@ class UserInterface(ABC):
                 )
 
                 if translation_results is None:
-                    self.logger.error("Translation process failed - translation_results is None")
-                    return None
+                    raise RuntimeError("Translation returned no result")
                 
                 self.logger.debug("--- Entity handling debug ---")
                 for category, entities in translation_results["new_entities"].items():
@@ -411,12 +427,22 @@ class UserInterface(ABC):
                 new_entities = translation_results["new_entities"]
                 old_entities = translation_results["old_entities"]
                 real_old_entities = translation_results["real_old_entities"]
-                current_chapter = translation_results["current_chapter"]
+                current_chapter = translation_results.get("current_chapter") or end_object.get("chapter")
                 total_char_count = translation_results["total_char_count"]
 
                 # Prefer user-provided chapter number over the LLM's guess
                 if hasattr(self, 'chapter_number') and self.chapter_number and isinstance(self.chapter_number, int) and self.chapter_number > 0:
                     current_chapter = self.chapter_number
+
+                self._check_cancelled()
+                # An unnumbered paste has not passed the conflict panel. Treat
+                # its model number as an insert only, even on a late collision.
+                if not isinstance(current_chapter, int) or isinstance(current_chapter, bool) or current_chapter < 1:
+                    current_chapter = 1
+                if self._expected_chapter is None and self.book_id is not None:
+                    if self.entity_manager.get_chapter(book_id=self.book_id, chapter_number=current_chapter):
+                        raise ValueError(f"Chapter {current_chapter} already exists. Specify a free chapter number.")
+                end_object["chapter"] = current_chapter
 
                 # Handle potential duplicate entities across categories if there are any
                 if hasattr(self.translator, 'potential_duplicates') and self.translator.potential_duplicates:
@@ -481,6 +507,7 @@ class UserInterface(ABC):
                 else:
                     edited_entities = {}
                 
+                self._check_cancelled()
                 # Remove auto-cleaned generic entities from end_object so they are not saved to the database
                 if hasattr(self, '_cleaned_entity_keys'):
                     for category, keys in self._cleaned_entity_keys.items():
@@ -544,44 +571,13 @@ class UserInterface(ABC):
                                 node = value.copy()
                                 end_object['content'] = self.entity_manager.update_translated_text(end_object['content'], node)
 
-                                # Update the entity in the SQLite database
-                                # Update existing entity or add a new one
-                                translation = node.get("translation", "")
-                                last_chapter = current_chapter
-                                incorrect_translation = node.get("incorrect_translation", None)
-                                gender = node.get("gender", None)
-                                note = node.get("note", None)
+                                # Stage edits. A separate add_entity here used to
+                                # commit human changes even if chapter saving failed.
+                                entry = end_object['entities'].setdefault(category, {}).setdefault(key, {})
+                                for field in ("translation", "incorrect_translation", "gender", "note"):
+                                    if field in node:
+                                        entry[field] = node[field]
 
-                                # Check if this entity already exists in another category
-                                result = self.entity_manager.add_entity(
-                                    category,
-                                    key,
-                                    translation,
-                                    book_id=getattr(self, 'book_id', None),
-                                    last_chapter=last_chapter,
-                                    incorrect_translation=incorrect_translation,
-                                    gender=gender,
-                                    note=note,
-                                    note_author='human',
-                                    note_chapter=current_chapter,
-                                )
-
-                                # Update end_object so direct SQL save stays consistent
-                                # (including human-edited notes and cleared genders so the
-                                # direct SQL loop below does not overwrite them with stale
-                                # pre-review model values).
-                                if category in end_object['entities'] and key in end_object['entities'][category]:
-                                    end_object['entities'][category][key]['translation'] = translation
-                                    if incorrect_translation:
-                                        end_object['entities'][category][key]['incorrect_translation'] = incorrect_translation
-                                    if "gender" in node:
-                                        end_object['entities'][category][key]['gender'] = gender
-                                    if "note" in node:
-                                        end_object['entities'][category][key]['note'] = note
-
-                                if not result:
-                                    self.logger.warning(f"Failed to add entity '{key}' to '{category}' - may already exist elsewhere")
-                
                 # last_chapter is stamped from the chapter we resolved, never taken
                 # from the response: the contract stopped asking for it (it was a
                 # field the model could only copy back), and review edits don't
@@ -617,12 +613,8 @@ class UserInterface(ABC):
                                 new_or_edited_keys.add((cat, key))
                                 human_edited_keys.add((cat, key))
 
-                # Save entities directly to database to avoid duplication
-                self.logger.debug("--- Direct entity saving ---")
-                try:
-                    conn = self.entity_manager.get_connection()
-                    cursor = conn.cursor()
-
+                def commit_translation(cursor):
+                    self._check_cancelled()
                     # Process each entity from end_object
                     for category in end_object['entities']:
 
@@ -691,24 +683,13 @@ class UserInterface(ABC):
                                     chapter_number=current_chapter, cursor=cursor)
                                 self.logger.debug(f"Added entity {key} ({translation}) to category {category} with book_id={self.book_id}")
 
-                    conn.commit()
-                    conn.close()
-                    self.logger.info("Entities saved to database successfully")
-                except Exception as e:
-                    self.logger.error(f"Error saving entities to database: {e}")
+                    self._apply_note_updates(
+                        getattr(self, "reviewed_note_updates", []), current_chapter, cursor=cursor)
+                    item = getattr(self, "_current_queue_item", None)
+                    if item:
+                        self.entity_manager.complete_claim(cursor, item)
+                    self._check_cancelled()
 
-                # Note revisions on entities that already existed. These ride their own
-                # channel (the entity save above still never lets a volunteered note
-                # clobber a curated one) and are applied here, after the entity rows are
-                # settled. With review on, this list is what the user approved; with
-                # review off, it is what validate_note_updates accepted — either way the
-                # replaced note is snapshotted and revertible.
-                applied_notes = self._apply_note_updates(
-                    getattr(self, 'reviewed_note_updates', []), current_chapter)
-                if applied_notes:
-                    self.logger.info(f"Applied {applied_notes} entity note revision(s)")
-                self.reviewed_note_updates = []
-                
                 # Incremental "Append & retranslate" merge: only the new segment was
                 # translated above. Prepend the existing chapter's already-translated
                 # lines (stashed in check_chapter_conflict) so the saved chapter is the
@@ -750,20 +731,7 @@ class UserInterface(ABC):
                 
                 # If book_id and chapter_number are set, save as a book chapter
                 if hasattr(self, 'book_id') and self.book_id is not None:
-                    # The user/queue-supplied chapter number wins; the model's
-                    # self-reported number is only a fallback. (A raw whose text
-                    # says "Chapter 12" but was queued as 13 used to save into —
-                    # and overwrite — slot 12, while the conflict guard had
-                    # checked slot 13.)
-                    chapter_number = getattr(self, 'chapter_number', None)
-                    if not isinstance(chapter_number, int) or chapter_number <= 0:
-                        chapter_number = end_object.get('chapter')
-                        if not chapter_number or not isinstance(chapter_number, int) or chapter_number <= 0:
-                            chapter_number = 1
-                            self.logger.warning(f"Invalid chapter number in translation results, using {chapter_number}")
-                        else:
-                            self.logger.info(f"No chapter number supplied; using model-detected {chapter_number}")
-                    
+                    chapter_number = current_chapter
                     # Save chapter to database. publish: the save_as_draft run
                     # option forces a draft; otherwise save_chapter's default
                     # applies (publish now, unless the book is an original work).
@@ -777,10 +745,13 @@ class UserInterface(ABC):
                         end_object.get('content', []),  # translated content
                         summary=end_object.get('summary', ''),
                         translation_model=self.translator.config.translation_model,
-                        publish=False if getattr(self, 'save_as_draft', False) else None
+                        publish=False if getattr(self, 'save_as_draft', False) else None,
+                        expected=self._expected_chapter, before_commit=commit_translation,
                     )
                     
                     if chapter_id:
+                        self._current_queue_item = None
+                        self.reviewed_note_updates = []
                         print(f"Saved as Chapter {chapter_number} of Book ID {self.book_id}")
                         # Anchor for the next chapter conflict in this run: an
                         # out-of-sequence item most likely belongs after this one.
@@ -793,10 +764,9 @@ class UserInterface(ABC):
                         # on. Drop them rather than let them ride to whatever
                         # queue item comes next.
                         self._pending_footnote_candidates = None
-                        # (Entity saves — new, edited, and pre-existing — were all
-                        # handled by the direct-SQL block above; a second add_entity
-                        # loop here used to redundantly re-save a hardcoded category
-                        # subset.)
+                        raise RuntimeError("Chapter save failed. Queue item retained.")
+                elif getattr(self, "_current_queue_item", None):
+                    raise RuntimeError("Cannot save the queued chapter without a book.")
 
                 # In run_translation method, when calling display_results:
                 if hasattr(self, 'book_id') and self.book_id is not None:
@@ -816,33 +786,8 @@ class UserInterface(ABC):
                 # Display results
                 self.display_results(end_object, book_info)
 
-                self.logger.debug(f"Has _current_queue attribute: {hasattr(self, '_current_queue')}")
-                if hasattr(self, '_current_queue'):
-                    if isinstance(self._current_queue,list):
-                        self.logger.debug(f"_current_queue length: {len(self._current_queue)}")
-                    else:
-                        self.logger.debug(f"_current_queue is not a list: {type(self._current_queue)}")
-                
-                # If this was a queue item, update the queue after successful translation
-                if hasattr(self, '_current_queue_item') and self._current_queue_item:
-                    # Remove processed item from database queue
-                    queue_item_id = self._current_queue_item['id']
-                    success = self.entity_manager.remove_from_queue(queue_item_id)
+                break  # callers own the loop over queue items
 
-                    if success:
-                        remaining = self.entity_manager.get_queue_count()
-                        self.logger.info(f"Updated queue - {remaining} items remaining.")
-                        # Always break after one item — callers (web or CLI) are responsible
-                        # for looping to process the next item.
-                        break
-                    else:
-                        self.logger.error("Failed to remove item from queue")
-                        break
-                else:
-                    # if not processing a queue, just do one translation
-                    break
-                
-                
             return end_object
         except TranslationCancelled:
             # A user cancelling their book is a normal outcome, not a failure.

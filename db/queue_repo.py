@@ -6,6 +6,10 @@ import traceback
 from modules import apply_source_ingest, apply_source_module
 
 
+class EmptySource(ValueError):
+    """A source transform removed all translatable text."""
+
+
 def worker_identity():
     """Identity stamped into queue.claimed_by: '<host>:<pid>'.
 
@@ -121,6 +125,22 @@ class QueueRepo:
                 return -1
         return affected
 
+    def insert_queue_slot(self, book_id, target, claim=None):
+        """Shift the tail and move the incoming claim as one transaction."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute("UPDATE queue SET chapter_number = chapter_number + 1 "
+                        "WHERE book_id = ? AND chapter_number >= ? AND id != ?",
+                        (book_id, target, claim["id"] if claim else -1))
+            shifted = cur.rowcount
+            if claim:
+                cur.execute("UPDATE queue SET chapter_number = ? WHERE book_id = ? "
+                            "AND id = ? AND status = 'processing' AND claimed_at = ?",
+                            (target, book_id, claim["id"], claim["claimed_at"]))
+                if cur.rowcount != 1:
+                    raise RuntimeError("Queue claim changed during renumbering")
+            return shifted
+
     def update_queue_chapter_number(self, queue_id, new_chapter_number):
         """Update a single queue row's chapter_number. Returns True on success."""
         if not isinstance(new_chapter_number, int) or new_chapter_number < 1:
@@ -132,6 +152,7 @@ class QueueRepo:
                     "UPDATE queue SET chapter_number = ? WHERE id = ?",
                     (new_chapter_number, queue_id),
                 )
+                return cursor.rowcount == 1
             except Exception as e:
                 conn.rollback()
                 self.logger.error(
@@ -139,7 +160,6 @@ class QueueRepo:
                     f"new={new_chapter_number}): {e}"
                 )
                 return False
-        return True
 
     def queued_source_lines(self, book_id, chapter_number):
         """Content lines of the book's first queue row numbered
@@ -192,7 +212,7 @@ class QueueRepo:
             return content
         return [row[0], ""] + list(content)
 
-    def add_to_queue(self, book_id, content, title=None, chapter_number=None, source=None, metadata=None, priority=False, retranslation_reason=None):
+    def add_to_queue(self, book_id, content, title=None, chapter_number=None, source=None, metadata=None, priority=False, retranslation_reason=None, *, scrape_checkpoint=None):
         """
         Add an item to the translation queue.
 
@@ -229,6 +249,9 @@ class QueueRepo:
             # Per-book module source transforms (trad→simp, novel543 boilerplate strip, …)
             content = apply_source_ingest(book, content, self.config, self.logger, db=self,
                                           chapter_number=chapter_number)
+            lines = content if isinstance(content, list) else [content]
+            if not any(str(line or "").strip() for line in lines):
+                raise EmptySource("No source text remains after preprocessing")
             content = self._reattach_source_heading(book_id, chapter_number, content)
             # The title is source text too. Only trad→simp applies to it — the
             # other source transforms (ad stripping, chatgroup tables, …) are
@@ -283,6 +306,14 @@ class QueueRepo:
                             continue
                         raise
 
+                if scrape_checkpoint:
+                    # The receipt survives even if a translator consumes the row
+                    # before a failed batch is retried.
+                    task_id, summary = scrape_checkpoint
+                    cursor.execute("UPDATE scrape_tasks SET result_summary = ? WHERE id = ? AND book_id = ?",
+                                   (json.dumps(summary), task_id, book_id))
+                    if cursor.rowcount != 1:
+                        raise RuntimeError("Scrape task disappeared before enqueue")
                 cursor.execute("SELECT position FROM queue WHERE id = ?", (queue_id,))
                 row = cursor.fetchone()
                 next_position = row[0] if row else None
@@ -292,7 +323,7 @@ class QueueRepo:
 
         except Exception as e:
             self.logger.error(f"Error adding to queue: {e}\n{traceback.format_exc()}")
-            if self.strict_writes:
+            if self.strict_writes or isinstance(e, EmptySource):
                 raise
             return None
 
@@ -387,14 +418,14 @@ class QueueRepo:
             self.logger.error(f"Error getting book for queue item {queue_id}: {e}")
             return None
 
-    def claim_next_queue_item(self, book_id=None, worker_id=None):
+    def claim_next_queue_item(self, book_id=None, worker_id=None, *, queue_id=None):
         """
         Atomically claim the next queued item for processing.
 
         Sets status='processing' in the same transaction as the SELECT so two
-        workers (web + CLI, or two processes) cannot both take the same row.
-        On success the caller must either remove_from_queue (done) or
-        release_queue_item (failure/cancel). Returns None if empty.
+        workers cannot process one book simultaneously. Importers can
+        request a specific queue_id. Use complete_claim on success or
+        release_queue_item on failure, with the returned claim timestamp.
 
         claimed_by defaults to '<host>:<pid>' so release_dead_worker_claims()
         can reclaim the row if this process dies holding it (e.g. a restart
@@ -408,32 +439,35 @@ class QueueRepo:
             for _attempt in range(5):
                 with self._conn() as conn:
                     cursor = conn.cursor()
-                    # Immediate lock for SQLite writers; MySQL uses FOR UPDATE SKIP LOCKED
-                    # plus UPDATE ... WHERE status for atomic claim under concurrency.
-                    if getattr(self.backend, "name", None) == "sqlite":
-                        try:
-                            cursor.execute("BEGIN IMMEDIATE")
-                        except Exception:
-                            pass
-
-                    if book_id:
-                        cursor.execute(f'''
-                    SELECT q.id FROM queue q
-                    WHERE q.book_id = ? AND {self._QUEUED_STATUS}
-                    ORDER BY q.position ASC
-                    LIMIT 1{lock_clause}
-                    ''', (book_id,))
-                    else:
-                        cursor.execute(f'''
-                    SELECT q.id FROM queue q
-                    WHERE {self._QUEUED_STATUS}
-                    ORDER BY q.position ASC
-                    LIMIT 1{lock_clause}
-                    ''')
+                    # SQLite serializes selection and claim. On MySQL also
+                    # lock the book row so SKIP LOCKED cannot skip ahead
+                    # to chapter two of a book another worker just selected.
+                    if not is_mysql:
+                        cursor.execute("BEGIN IMMEDIATE")
+                    scope = "AND q.book_id = ?" if book_id is not None else ""
+                    params = [book_id] if book_id is not None else []
+                    if queue_id is not None:
+                        scope += " AND q.id = ?"
+                        params.append(queue_id)
+                    cursor.execute(f'''
+                        SELECT q.id, q.book_id FROM queue q
+                        WHERE {self._QUEUED_STATUS} {scope}
+                        AND NOT EXISTS (SELECT 1 FROM queue running
+                                        WHERE running.book_id = q.book_id
+                                        AND running.status = 'processing')
+                        ORDER BY q.position LIMIT 1{lock_clause}
+                    ''', params)
                     row = cursor.fetchone()
                     if not row:
                         return None
                     qid = row[0]
+                    if is_mysql:
+                        cursor.execute("SELECT id FROM books WHERE id = ? FOR UPDATE", (row[1],))
+                        cursor.fetchone()
+                        cursor.execute("SELECT id FROM queue WHERE book_id = ? "
+                                       "AND status = 'processing' LIMIT 1 FOR UPDATE", (row[1],))
+                        if cursor.fetchone():
+                            continue
 
                     cursor.execute(
                         "UPDATE queue SET status = 'processing', claimed_at = ?, claimed_by = ? "
@@ -455,7 +489,9 @@ class QueueRepo:
                     full = cursor.fetchone()
                 if not full:
                     return None
-                return self._row_to_queue_item(full)
+                item = self._row_to_queue_item(full)
+                item["claimed_at"] = now
+                return item
             return None
         except Exception as e:
             self.logger.error(f"Error claiming next queue item: {e}\n{traceback.format_exc()}")
@@ -489,15 +525,23 @@ class QueueRepo:
                 raise
             return False
 
-    def release_queue_item(self, queue_id):
+    @staticmethod
+    def complete_claim(cursor, item):
+        cursor.execute("DELETE FROM queue WHERE id = ? AND status = 'processing' AND claimed_at = ?",
+                       (item["id"], item["claimed_at"]))
+        if cursor.rowcount != 1:
+            raise RuntimeError("Queue item is no longer owned by this worker")
+
+    def release_queue_item(self, queue_id, claimed_at=None):
         """Return a claimed item to the queue (status=queued) after cancel/error."""
         try:
             with self._conn() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "UPDATE queue SET status = 'queued', claimed_at = NULL, claimed_by = NULL "
-                    "WHERE id = ? AND status = 'processing'",
-                    (queue_id,),
+                    "WHERE id = ? AND status = 'processing'" +
+                    (" AND claimed_at = ?" if claimed_at else ""),
+                    (queue_id, claimed_at) if claimed_at else (queue_id,),
                 )
                 return cursor.rowcount > 0
         except Exception as e:
@@ -539,11 +583,12 @@ class QueueRepo:
                     if (include_self and pid == my_pid) or not _pid_is_alive(pid):
                         dead.append(qid)
 
+                owners = dict(rows)
                 for qid in dead:
                     cursor.execute(
                         "UPDATE queue SET status = 'queued', claimed_at = NULL, "
-                        "claimed_by = NULL WHERE id = ? AND status = 'processing'",
-                        (qid,),
+                        "claimed_by = NULL WHERE id = ? AND status = 'processing' AND claimed_by = ?",
+                        (qid, owners[qid]),
                     )
             if dead:
                 self.logger.info(
@@ -566,12 +611,20 @@ class QueueRepo:
             ).isoformat()
             with self._conn() as conn:
                 cursor = conn.cursor()
-                cursor.execute(
-                    "UPDATE queue SET status = 'queued', claimed_at = NULL, claimed_by = NULL "
-                    "WHERE status = 'processing' AND (claimed_at IS NULL OR claimed_at < ?)",
-                    (cutoff,),
-                )
-                n = cursor.rowcount
+                cursor.execute("SELECT id, claimed_by, claimed_at FROM queue "
+                               "WHERE status = 'processing' AND (claimed_at IS NULL OR claimed_at < ?)",
+                               (cutoff,))
+                n = 0
+                for qid, owner, stamp in cursor.fetchall():
+                    host, _, pid = (owner or "").rpartition(":")
+                    if (pid.isdecimal() and host == socket.gethostname()[:max(1, 63 - len(pid))]
+                            and _pid_is_alive(int(pid))):
+                        continue
+                    cursor.execute(
+                        "UPDATE queue SET status = 'queued', claimed_at = NULL, claimed_by = NULL "
+                        "WHERE id = ? AND status = 'processing' AND COALESCE(claimed_at, '') = ?",
+                        (qid, stamp or ""))
+                    n += cursor.rowcount
             if n:
                 self.logger.info(f"Released {n} stale queue claim(s)")
             return n
@@ -749,8 +802,7 @@ class QueueRepo:
 
         Ordered by each book's earliest queued position, so a worker asked for
         "whatever is next" picks the book the flat queue would have served
-        next. `get_queued_book_ids()` returns the same set unordered for the
-        UI's filter dropdown.
+        next. Excludes books already owned by another worker.
 
         Returns:
             list[int]: Book IDs, earliest-queued first.
@@ -759,9 +811,11 @@ class QueueRepo:
             with self._conn() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT book_id FROM queue "
-                    "WHERE status IS NULL OR status = 'queued' "
-                    "GROUP BY book_id ORDER BY MIN(position) ASC")
+                    "SELECT q.book_id FROM queue q "
+                    "WHERE (q.status IS NULL OR q.status = 'queued') "
+                    "AND NOT EXISTS (SELECT 1 FROM queue running WHERE running.book_id = q.book_id "
+                    "AND running.status = 'processing') "
+                    "GROUP BY q.book_id ORDER BY MIN(q.position) ASC")
                 rows = cursor.fetchall()
             return [row[0] for row in rows]
         except Exception as e:

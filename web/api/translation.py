@@ -182,6 +182,7 @@ class SkipReviewRequest(BaseModel):
 
 
 class CancelRequest(BaseModel):
+    job_id: Optional[str] = None
     # Omitted = cancel every running job (what the pre-multi-job UI expects).
     book_id: Optional[int] = None
 
@@ -190,14 +191,28 @@ class CancelRequest(BaseModel):
 # Translation endpoints
 # ------------------------------------------------------------------
 
+_default_book_lock = threading.Lock()
+
+
+def _resolve_default_book(req):
+    if req.book_id is None:
+        with _default_book_lock:
+            book = _entity_manager.get_book(title="Default Book")
+            req.book_id = book["id"] if book else _entity_manager.create_book(
+                "Default Book", author="Translator", language="en")
+            if not req.book_id:
+                raise HTTPException(status_code=500, detail="Cannot resolve default book.")
+
+
 @router.post("/api/translate")
 def start_translation(req: TranslateRequest):
     """Translate pasted text. 200 = started; 202 = waiting for a free slot
     ({status: "queued", request_id, position}); queue=false gives the old 409."""
     # Sync handler on purpose: runs in FastAPI's threadpool so the DB lookups
     # here can't stall the event loop (see the async-starvation punchlist item).
-    if not req.text.splitlines():
+    if not req.text.strip():
         raise HTTPException(status_code=400, detail="No text provided.")
+    _resolve_default_book(req)
     if not req.queue or _start_queue is None:
         return start_now(req)
     result = _start_queue.submit(
@@ -215,9 +230,9 @@ def start_now(req: TranslateRequest):
     if not lines:
         raise HTTPException(status_code=400, detail="No text provided.")
 
+    _resolve_default_book(req)  # also handles pending requests saved before upgrade
     job = _begin_job_or_409(req.book_id)
     try:
-        job.clear_cancel()
 
         # This run gets its own WebInterface, engine and config clone, so the
         # per-request model overrides can't leak into (or be clobbered by) anyone
@@ -521,7 +536,6 @@ def _cancel_job(job):
         job.submit_json_fix({"action": "abort"})
     if job.status == "awaiting_chapter_conflict":
         job.submit_chapter_conflict("cancel")
-    job.status = "idle"
 
 
 @router.post("/api/translate/cancel")
@@ -535,7 +549,9 @@ async def cancel_translation(req: CancelRequest = CancelRequest()):
     With no book_id, cancels every running job — what a client that predates
     per-book jobs means by "cancel".
     """
-    if req.book_id is not None:
+    if req.job_id is not None:
+        targets = [job for job in _registry.active() if job.job_id == req.job_id]
+    elif req.book_id is not None or "book_id" in req.model_fields_set:
         job = _registry.get(req.book_id)
         targets = [job] if job is not None and job.is_running else []
     else:
@@ -544,7 +560,9 @@ async def cancel_translation(req: CancelRequest = CancelRequest()):
     # A start waiting behind a cancelled book would begin it again as soon as
     # the slot frees. Off the event loop: it's DB work.
     dropped = []
-    if _start_queue is not None:
+    # A card action targets exactly one run. A waiting paste is independent.
+    if (_start_queue is not None and req.job_id is None and
+            (req.book_id is not None or "book_id" not in req.model_fields_set)):
         dropped = await asyncio.to_thread(
             _start_queue.drop_for_book, req.book_id, "translation cancelled")
 

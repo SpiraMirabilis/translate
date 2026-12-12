@@ -49,7 +49,7 @@ export default function ChapterEditor() {
   // Optimistic lock for concurrent saves (mirrors WriteEditor).
   const [translationDate, setTranslationDate] = useState(null)
   // Local draft recovery — while dirty, the edited text+title is autosaved to
-  // localStorage (debounced); on mount a newer-than-saved draft is offered
+  // localStorage (debounced); on mount a differing draft is offered
   // back via a restore banner. Survives session expiry, crashes, and
   // accidental navigation.
   const draftKey = `chapterDraft:${bookId}:${chapterNum}`
@@ -224,22 +224,16 @@ export default function ChapterEditor() {
         const loadedText = trimEmptyLines(content).join('\n')
         setText(loadedText)
         const untrans = Array.isArray(ch.untranslated) ? ch.untranslated : []
-        const filtered = untrans.filter(l => !l.startsWith('#'))
-        const skipped = filtered.length > 0 ? filtered.slice(1) : filtered
-        setUntranslatedLines(trimEmptyLines(skipped))
+        setUntranslatedLines(trimEmptyLines(untrans))
 
-        // Offer to restore an unsaved local draft, unless the stored chapter
-        // was (re)translated after the draft was written (draft is stale) or
-        // the draft matches what's already saved.
+        // Server timestamps are local times. Compare opaque versions, never clocks.
         try {
           const raw = localStorage.getItem(`chapterDraft:${bookId}:${chapterNum}`)
           if (raw) {
             const d = JSON.parse(raw)
-            const translatedAt = ch.translation_date ? Date.parse(ch.translation_date) : NaN
-            const stale = Number.isFinite(translatedAt) && d.savedAt <= translatedAt
             const differs = d.text !== loadedText || (d.title != null && d.title !== ch.title)
-            if (!stale && differs && typeof d.text === 'string') {
-              setDraftOffer(d)
+            if (differs && typeof d.text === 'string') {
+              setDraftOffer({ ...d, diverged: d.baseVersion !== ch.translation_date })
             } else {
               localStorage.removeItem(`chapterDraft:${bookId}:${chapterNum}`)
             }
@@ -296,6 +290,11 @@ export default function ChapterEditor() {
   // Draft autosave — while dirty, persist edited text + title (debounced 2s)
   // so session expiry or an accidental exit can be recovered.
   const chapterTitle = chapter?.title ?? null
+  const writing = useRef(false)
+  const current = useRef(null)
+  current.current = { draftKey, text, chapterTitle, dirty, query: search.query,
+    replacement: search.replaceText, regex: search.isRegex, bookWide: search.isBookWide, scope: search.scope }
+  search.busy = saving
   useEffect(() => {
     // `!loading` guard: during chapter navigation the draftKey has already
     // changed while `text` still holds the previous chapter — arming the
@@ -306,12 +305,13 @@ export default function ChapterEditor() {
         localStorage.setItem(draftKey, JSON.stringify({
           text,
           title: chapterTitle,
+          baseVersion: translationDate,
           savedAt: Date.now(),
         }))
       } catch { /* quota exceeded — ignore */ }
     }, 2000)
     return () => clearTimeout(timer)
-  }, [dirty, loading, text, chapterTitle, draftKey])
+  }, [dirty, loading, text, chapterTitle, draftKey, translationDate])
 
   const restoreDraft = useCallback(() => {
     if (!draftOffer) return
@@ -431,6 +431,7 @@ export default function ChapterEditor() {
 
   useEffect(() => {
     if (!search.isOpen || !search.query) {
+      search.searchBook(bookId, '')
       search.updateChapterMatches('', '', [], 'both', false)
       return
     }
@@ -474,11 +475,19 @@ export default function ChapterEditor() {
     if (result?.navigateTo) goToChapter(result.navigateTo)
   }, [search, chapterNum])
 
-  const handleSearchReplace = useCallback(() => {
+  // Book search reports Python code-point offsets. Use the corresponding
+  // local match for JS string edits and highlighting (UTF-16, trimmed lines).
+  const currentChapterActiveMatch = useMemo(() => {
     const match = search.activeMatch
+    if (match?.chapterNum == null) return match
+    if (match.chapterNum !== parseInt(chapterNum) || search.bookSearchLoading) return null
+    const local = search.chapterMatches[match.matchIdx]
+    return local?.field === match.field ? local : null
+  }, [search.activeMatch, search.chapterMatches, search.bookSearchLoading, chapterNum])
+
+  const handleSearchReplace = useCallback(() => {
+    const match = currentChapterActiveMatch
     if (!match || match.field !== 'translated') return
-    // Refuse to apply another chapter's offsets to this buffer.
-    if (match.chapterNum != null && match.chapterNum !== parseInt(chapterNum)) return
     const newText = search.replaceCurrentMatch(text, match, parseInt(chapterNum))
     if (newText === text) return
     setText(newText)
@@ -486,38 +495,30 @@ export default function ChapterEditor() {
     clearSaved()
     // Advance to next match
     setTimeout(() => handleSearchNext(), 10)
-  }, [search, text, handleSearchNext, clearSaved, chapterNum])
+  }, [search, currentChapterActiveMatch, text, handleSearchNext, clearSaved, chapterNum])
 
-  // Returns true on success, false on failure (mirrors WriteEditor's doSave)
-  // so callers like publish flows can abort instead of proceeding with stale
-  // content. `overrideLines` lets callers save content that isn't in state
-  // yet (e.g. Replace All applies the replacement and saves in one step).
-  // `overrideTitle` lets Replace All also rewrite the current chapter title
-  // (server-side replace already does titles for other chapters).
-  const handleSave = async (overrideLines = null, overrideTitle = null) => {
+  // Publish callers must also stop when newer edits are still unsaved.
+  const handleSave = async () => {
+    if (writing.current || loading) return false
+    writing.current = true
     setSaving(true)
     setError(null)
     try {
-      const payload = { content: Array.isArray(overrideLines) ? overrideLines : textLines }
-      if (overrideTitle != null) {
-        payload.title = overrideTitle
-      } else if (chapter && chapter.title !== undefined) {
-        payload.title = chapter.title
-      }
+      const payload = { content: textLines, title: chapter?.title }
       if (translationDate) {
         payload.expected_translation_date = translationDate
       }
       const res = await api.updateChapter(parseInt(bookId), parseInt(chapterNum), payload)
+      if (current.current.draftKey !== draftKey) return false
       if (res?.translation_date) setTranslationDate(res.translation_date)
-      if (overrideTitle != null && chapter) {
-        setChapter({ ...chapter, title: overrideTitle })
-      }
+      if (current.current.text !== text || current.current.chapterTitle !== chapterTitle) return false
       flashSaved()
       setDirty(false)
       localStorage.removeItem(draftKey)  // saved — draft no longer needed
       setDraftOffer(null)
       return true
     } catch (e) {
+      if (current.current.draftKey !== draftKey) return false
       if (e.status === 409) {
         setError(
           'Chapter changed on the server (another tab or replace). '
@@ -528,110 +529,108 @@ export default function ChapterEditor() {
       }
       return false
     } finally {
+      writing.current = false
       setSaving(false)
     }
   }
 
-  const handleUndo = useCallback(async function doUndo() {
-    if (!undoInfo) return
-    if (undoInfo.type === 'local') {
-      // Restore local text
-      if (undoInfo.prevText != null) {
-        setText(undoInfo.prevText)
-        setDirty(true)
-        clearSaved()
-      }
-    } else if (undoInfo.type === 'book') {
-      // Undo server-side replacements
-      try {
-        await api.undoReplace(parseInt(bookId))
-      } catch (err) {
-        setError(err.message)
-      }
-      // Also restore local text for the current chapter
-      if (undoInfo.prevText != null) {
-        setText(undoInfo.prevText)
-        setDirty(true)
-        clearSaved()
-      }
-      search.searchBook(bookId, search.query, search.scope, search.isRegex)
+  // The open chapter participates in the same server transaction as the rest.
+  async function updateBook(operationId) {
+    if (writing.current || loading) return
+    if (dirty || editingTitle) {
+      setError('Save your changes before replacing or undoing across the book.')
+      return
     }
-    clearUndoInfo()
-  }, [undoInfo, bookId, search, clearUndoInfo, clearSaved])
-
-  const handleSearchReplaceAll = useCallback(async function doReplaceAll() {
-    if (!search.query) return
-    var prevText = text
-    var replaceable = search.replaceableBookCount || 0
-    if (search.isBookWide) {
-      if (replaceable === 0) return
-      if (!confirm('Replace all ' + replaceable + ' translated match'
-        + (replaceable === 1 ? '' : 'es') + ' across the entire book?')) return
-      // Replace in current chapter body + title locally (titles are a separate
-      // column — the API path rewrites them for other chapters).
-      var newText = search.replaceAllInChapter(text)
-      var curTitle = chapter?.title || ''
-      var newTitle = search.replaceInTitle(curTitle)
-      if (newText !== text) {
-        setText(newText)
-        setDirty(true)
-        clearSaved()
-      }
-      // Persist the current chapter before sweeping the rest of the book —
-      // the API call below rewrites every other chapter instantly, so if the
-      // current chapter's replacements stayed only in local state a later
-      // discard would leave the book half-swept. Abort on save failure
-      // (handleSave surfaces the error toast).
-      if (newText !== text || newTitle !== curTitle || dirty) {
-        var savedOk = await handleSave(
-          newText.split('\n'),
-          newTitle !== curTitle ? newTitle : null,
-        )
-        if (!savedOk) return
-      }
-      // Replace in other chapters via API (include_titles defaults true)
-      var otherChapters = (search.bookResults?.results || [])
-        .map(function getNum(r) { return r.chapter_number })
-        .filter(function notCurrent(n) { return n !== parseInt(chapterNum) })
-      if (otherChapters.length > 0) {
-        try {
-          await api.replaceInBook(parseInt(bookId), {
-            query: search.query,
-            replacement: search.replaceText,
-            chapter_numbers: otherChapters,
-            is_regex: search.isRegex,
-          })
-        } catch (err) {
-          setError(err.message)
+    writing.current = true
+    setSaving(true)
+    setError(null)
+    const id = parseInt(bookId)
+    try {
+      if (operationId) {
+        await api.undoReplace(id, operationId)
+        if (current.current.draftKey !== draftKey) return
+        clearUndoInfo()
+      } else {
+        const { query, replaceText, isRegex, scope } = search
+        // Convert editor $1 groups to the server's Python replacement syntax.
+        const replacement = isRegex
+          ? replaceText.replace(/\\|\$(\$|&|[1-9]\d?)/g, (_, group) => {
+              if (!group) return '\\\\'
+              if (group === '$') return '$'
+              return '\\g<' + (group === '&' ? '0' : group) + '>'
+            })
+          : replaceText
+        const body = { query, replacement, is_regex: isRegex }
+        const plan = await api.previewReplace(id, body)
+        const latest = current.current
+        if (latest.draftKey !== draftKey || !latest.bookWide || query !== latest.query ||
+            replaceText !== latest.replacement || isRegex !== latest.regex || scope !== latest.scope) return
+        if (latest.dirty) {
+          setError('Save your changes and preview the replacement again.')
           return
         }
+        if (!plan.affected_chapters) {
+          setError('No matches in translated text or titles.')
+          return
+        }
+        if (!plan.plan_id) throw new Error('Missing replacement preview. Reload and try again.')
+        if (!window.confirm('Replace ' + plan.total_replacements + ' body matches and ' +
+          plan.title_replacements + ' title matches across ' + plan.affected_chapters + ' chapters?')) return
+        const result = await api.replaceInBook(id, { ...body, plan_id: plan.plan_id })
+        if (current.current.draftKey !== draftKey) return
+        clearUndoInfo()
+        if (result.can_undo && result.operation_id) {
+          flashUndoInfo({ type: 'book', operationId: result.operation_id,
+            count: result.total_replacements + result.title_replacements })
+        }
       }
-      search.searchBook(bookId, search.query, search.scope, search.isRegex)
-      flashUndoInfo({ type: 'book', prevText: prevText, count: replaceable })
-    } else {
-      var replaced = search.replaceAllInChapter(text)
-      if (replaced !== text) {
-        setText(replaced)
-        setDirty(true)
-        clearSaved()
-        var chCount = search.chapterMatches.filter(function onlyTrans(m) { return m.field === 'translated' }).length
-        flashUndoInfo({ type: 'local', prevText: prevText, count: chCount })
+      const ch = await api.getChapter(id, parseInt(chapterNum))
+      if (current.current.draftKey !== draftKey) return
+      if (current.current.dirty) {
+        setError('The book changed while you were editing. Check your draft before reloading.')
+        return
       }
+      setChapter(ch)
+      setText(trimEmptyLines(ch.content || []).join('\n'))
+      setUntranslatedLines(trimEmptyLines(ch.untranslated || []))
+      setTranslationDate(ch.translation_date)
+      clearSaved()
+    } catch (err) {
+      if (current.current.draftKey === draftKey) setError(err.message)
+    } finally {
+      writing.current = false
+      setSaving(false)
     }
-  }, [search, text, dirty, bookId, chapterNum, chapter, flashUndoInfo, clearSaved, handleSave])
+  }
+
+  function handleUndo() {
+    if (!undoInfo || writing.current) return
+    if (undoInfo.type === 'book') return updateBook(undoInfo.operationId)
+    if (text !== undoInfo.after) {
+      setError('Text changed after replacement. Undo cancelled.')
+      return
+    }
+    setText(undoInfo.prevText)
+    setDirty(true)
+    clearSaved()
+    clearUndoInfo()
+  }
+
+  function handleSearchReplaceAll() {
+    if (!search.query || search.scope === 'untranslated' || writing.current) return
+    if (search.isBookWide) return updateBook()
+    const after = search.replaceAllInChapter(text)
+    if (after !== text) {
+      setText(after)
+      setDirty(true)
+      clearSaved()
+      flashUndoInfo({ type: 'local', prevText: text, after, count: search.replaceableBookCount })
+    }
+  }
 
   const handleSearchClose = useCallback(() => {
     search.close()
   }, [search])
-
-  // In book-wide mode, activeMatch may point to a different chapter.
-  // Only use it for highlighting if it belongs to the current chapter.
-  const currentChapterActiveMatch = useMemo(() => {
-    const match = search.activeMatch
-    if (!match) return null
-    if (match.chapterNum != null && match.chapterNum !== parseInt(chapterNum)) return null
-    return match
-  }, [search.activeMatch, chapterNum])
 
   // Expose to SearchBar so Replace is disabled when the active match is
   // in another chapter or in source text.
@@ -1299,6 +1298,7 @@ export default function ChapterEditor() {
           <AlertCircle size={14} className="text-amber-400 shrink-0" />
           <span className="text-amber-300 flex-1 min-w-0 truncate">
             Unsaved draft from {new Date(draftOffer.savedAt).toLocaleString()} found for this chapter.
+            {draftOffer.diverged && " The saved chapter may have changed since this draft."}
           </span>
           <button
             className="px-2.5 py-1 rounded border border-amber-700 text-amber-200 hover:bg-amber-900/50 shrink-0"

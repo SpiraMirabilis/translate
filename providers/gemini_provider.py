@@ -270,7 +270,7 @@ class GeminiProvider(ModelProvider):
         model: str,
         temperature: float = 1.0,
         top_p: float = 1.0,
-        max_tokens: int = 8192,
+        max_tokens: Optional[int] = None,
         response_format: Optional[Dict[str, str]] = None,
         stream: bool = False,
         thinking_effort: Optional[str] = None,  # absorbed; see base (no-op here)
@@ -290,9 +290,6 @@ class GeminiProvider(ModelProvider):
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
 
-        if self.max_output_tokens is not None:
-            config_kwargs["max_output_tokens"] = self.max_output_tokens
-
         if response_format and response_format.get("type") == "json_object":
             config_kwargs["response_mime_type"] = "application/json"
             schema = self._create_response_schema(response_format)
@@ -303,6 +300,10 @@ class GeminiProvider(ModelProvider):
         # kwargs['generation_config'] (preserves prior interface).
         config_kwargs.update(kwargs.get('generation_config', {}))
 
+        limits = [n for n in (self.max_output_tokens, max_tokens, config_kwargs.get("max_output_tokens"))
+                  if n is not None]
+        if limits:
+            config_kwargs["max_output_tokens"] = min(limits)
         config = genai_types.GenerateContentConfig(**config_kwargs)
 
         if stream:

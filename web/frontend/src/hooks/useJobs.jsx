@@ -139,7 +139,7 @@ export function JobsProvider({ children }) {
       jobFor: (bookId) => jobs[jobKey(bookId)] || null,
       // Optimistic: mark the book running the moment we POST, so the button
       // state doesn't flicker while the first progress tick is in flight.
-      markStarted: (bookId) => dispatch({ type: 'LOCAL_START', bookId, seq: nextSeq() }),
+      markStarted: (bookId, jobId) => dispatch({ type: 'LOCAL_START', bookId, jobId, seq: nextSeq() }),
       refresh: () => queryClient.invalidateQueries({ queryKey: ['jobs'] }),
       // Called the moment a prompt is answered, so the modal closes on the
       // answer itself rather than on whichever snapshot happens to win next.

@@ -1365,7 +1365,7 @@ class EntitiesRepo:
             return revision_id
         except Exception as e:
             self.logger.error(f"Error setting entity note for {entity_id}: {e}\n{traceback.format_exc()}")
-            if self.strict_writes:
+            if self.strict_writes or cursor is not None:
                 raise
             return None
 
@@ -1525,7 +1525,7 @@ class EntitiesRepo:
             return revision_id
         except Exception as e:
             self.logger.error(f"Error setting entity gender for {entity_id}: {e}\n{traceback.format_exc()}")
-            if self.strict_writes:
+            if self.strict_writes or cursor is not None:
                 raise
             return None
 

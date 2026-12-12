@@ -38,7 +38,7 @@ class TranslationApp:
         self.logger = Logger(self.config)
         
         # Initialize database manager with SQLite database
-        self.entity_manager = DatabaseManager(self.config, self.logger)
+        self.entity_manager = DatabaseManager(self.config, self.logger, strict_writes=True)
         
         # Handle migration from JSON to SQLite if needed
         self._migrate_json_to_sqlite_if_needed()
@@ -100,9 +100,11 @@ class TranslationApp:
         """Run the full translation process"""
         try:
             return self.ui.run_translation()
-        except Exception as e:
-            self.logger.error(f"Error during translation: {e}")
-            raise
+        finally:
+            # Covers Ctrl+C and argparse/SystemExit after --resume claimed a row.
+            item = getattr(self.ui, "_current_queue_item", None)
+            if item:
+                self.entity_manager.release_queue_item(item["id"], item["claimed_at"])
 
 
 def main():

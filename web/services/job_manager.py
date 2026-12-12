@@ -21,7 +21,7 @@ asyncio.run_coroutine_threadsafe(); a Job parks its thread on threading.Events
 while it waits for a human to answer a prompt.
 """
 import asyncio
-import itertools
+import uuid
 import threading
 from collections import deque
 from typing import Optional
@@ -208,9 +208,6 @@ class JobHub:
         return None
 
 
-_job_ids = itertools.count(1)
-
-
 class Job:
     """One translation run. At most one per book.
 
@@ -221,7 +218,7 @@ class Job:
 
     def __init__(self, hub: JobHub, book_id=None):
         self.hub = hub
-        self.job_id = f"job-{next(_job_ids)}"
+        self.job_id = f"job-{uuid.uuid4().hex}"
         # Serializes check-then-set of is_running so two concurrent
         # /api/translate or /api/queue/process-next calls cannot both start.
         self._job_start_lock = threading.Lock()

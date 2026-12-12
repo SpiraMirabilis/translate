@@ -61,7 +61,11 @@ class TranslationConfig:
     """Configuration class for translation settings"""
     
     def __init__(self):
-        load_dotenv()
+        home = os.environ.get("T9_HOME")
+        if home:
+            load_dotenv(os.path.join(home, ".env"))
+        else:
+            load_dotenv()
         # Load JSON-backed settings store and mirror its values into os.environ
         # so the existing os.getenv() reads below pick up persisted user settings.
         # Must run after load_dotenv (so first-run migration can seed from .env)
@@ -81,7 +85,7 @@ class TranslationConfig:
         self.debug_mode = os.getenv("DEBUG") == "True"
         
         # Paths
-        self.script_dir = os.path.dirname(os.path.abspath(__file__)) + "/"
+        self.script_dir = (home or os.path.dirname(os.path.abspath(__file__))) + "/"
         
         # WordPress / Fictioneer publishing
         self.wp_url = os.getenv("WP_URL", "")

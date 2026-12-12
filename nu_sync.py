@@ -645,7 +645,7 @@ def post_first_release(db, book_id, chapter=None):
     if db.open_nu_task(book_id, "release"):
         raise NuActionError("a release for this book is already queued")
     return db.create_nu_task(book_id, "release", priority=PRIORITY_RELEASE,
-                             options={"chapter": chapter, "first": True})
+                             options={"chapter": chapter, "first": True, "manual": True})
 
 
 def clear_book_hold(db, book_id):
@@ -994,9 +994,27 @@ class NuEngine:
         kind, opts, book_id = task["kind"], task.get("options") or {}, task.get("book_id")
         if kind == "search":
             return {"names": opts.get("names") or []}
-        if kind == "release":
+        if kind in ("release", "release_batch"):
             state = self.db.get_book_nu(book_id)
+            # Manual first posts and explicit resends may bypass auto mode.
+            # Older unmarked work is automatic unless explicitly forced.
+            automatic = not (opts.get("manual") or opts.get("dry_run") or opts.get("force"))
+            if automatic and (state.get("mode") != "auto" or state.get("hold_reason")
+                              or state.get("state") not in ("linked", "active", "series_submitted")
+                              or not state.get("start_chapter")
+                              or not (self.db.get_book(book_id=book_id) or {}).get("is_public")):
+                return None
+
+            def eligible(number):
+                return not automatic or (
+                    number >= int(state["start_chapter"])
+                    and (self.db.get_nu_release(book_id, number) or {}).get("status")
+                    not in ("sent", "exists", "manual"))
+
+        if kind == "release":
             chapter = opts["chapter"]
+            if not eligible(chapter):
+                return None
             pub = self.db.chapter_published_at(book_id, chapter)
             link = chapter_link(book_id, chapter)
             target = self._release_target(book_id, state)
@@ -1014,17 +1032,19 @@ class NuEngine:
                     "dryRun": True if opts.get("dry_run") else None,
                     "force": True if opts.get("force") else None}
         if kind == "release_batch":
-            state = self.db.get_book_nu(book_id)
             target = self._release_target(book_id, state)
             if not target:
                 return None
             backlog = set(opts.get("backlog") or [])
-            releases = []
+            releases, dispatched = [], []
             for chapter in opts.get("chapters") or []:
+                if not eligible(chapter):
+                    continue
                 pub = self.db.chapter_published_at(book_id, chapter)
                 link = chapter_link(book_id, chapter)
                 if not pub or not link:
                     continue   # unpublished since it was planned: leave it out
+                dispatched.append(chapter)
                 releases.append({"release": release_label(chapter), "link": link,
                                  "date": release_date(pub, self.clock().date())})
                 if not opts.get("dry_run"):
@@ -1033,6 +1053,10 @@ class NuEngine:
                                               backlog=1 if chapter in backlog else 0)
             if not releases:
                 return None
+            if dispatched != opts["chapters"]:
+                # Error handling and poll results must refer only to submitted rows.
+                opts["chapters"] = dispatched
+                self.db.update_nu_task(task["id"], options=opts)
             for r in releases:
                 if r["date"] is None:
                     del r["date"]
@@ -1062,7 +1086,7 @@ class NuEngine:
             return
         if body is None:
             self.db.update_nu_task(task["id"], status="skipped", finished_at=self._now(),
-                                   last_error="no longer applies (chapter unpublished or series unlinked)")
+                                   last_error="no longer eligible under current release settings or publication state")
             return
         sc = self.client_factory()
         try:

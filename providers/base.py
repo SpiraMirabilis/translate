@@ -336,7 +336,7 @@ class ModelProvider(ABC):
         model: str,
         temperature: float = 1.0,
         top_p: float = 1.0,
-        max_tokens: int = 8192,
+        max_tokens: Optional[int] = None,
         response_format: Optional[Dict[str, str]] = None,
         stream: bool = False,
         thinking_effort: Optional[str] = None,

@@ -1,6 +1,10 @@
 import { useState, useCallback, useRef, useMemo } from 'react'
 import { api } from '../services/api'
 
+function searchPattern(query, isRegex) {
+  return new RegExp(isRegex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+}
+
 /**
  * Compute matches within a single chapter's text (client-side).
  * Returns array of { line, col, length, field }.
@@ -10,60 +14,17 @@ function computeMatches(query, translatedText, untranslatedLines, scope, isRegex
   const results = []
 
   let re
-  if (isRegex) {
-    try { re = new RegExp(query, 'gi') }
-    catch { return [] }
-  }
+  try { re = searchPattern(query, isRegex) }
+  catch { return [] }
 
-  if (scope === 'untranslated' || scope === 'both') {
-    for (let i = 0; i < untranslatedLines.length; i++) {
-      const ln = untranslatedLines[i]
-      if (isRegex) {
-        re.lastIndex = 0
-        let m
-        while ((m = re.exec(ln)) !== null) {
-          results.push({ line: i, col: m.index, length: m[0].length, field: 'untranslated' })
-          if (m[0].length === 0) re.lastIndex++
-        }
-      } else {
-        const lnLower = ln.toLowerCase()
-        const qLower = query.toLowerCase()
-        let pos = 0
-        while (true) {
-          const idx = lnLower.indexOf(qLower, pos)
-          if (idx === -1) break
-          results.push({ line: i, col: idx, length: query.length, field: 'untranslated' })
-          pos = idx + 1
-        }
+  for (const [field, lines] of [['untranslated', untranslatedLines], ['translated', translatedText.split('\n')]]) {
+    if (scope !== 'both' && scope !== field) continue
+    lines.forEach((line, i) => {
+      for (const m of line.matchAll(re)) {
+        results.push({ line: i, col: m.index, length: m[0].length, field })
       }
-    }
+    })
   }
-
-  if (scope === 'translated' || scope === 'both') {
-    const transLines = translatedText.split('\n')
-    for (let i = 0; i < transLines.length; i++) {
-      const ln = transLines[i]
-      if (isRegex) {
-        re.lastIndex = 0
-        let m
-        while ((m = re.exec(ln)) !== null) {
-          results.push({ line: i, col: m.index, length: m[0].length, field: 'translated' })
-          if (m[0].length === 0) re.lastIndex++
-        }
-      } else {
-        const lnLower = ln.toLowerCase()
-        const qLower = query.toLowerCase()
-        let pos = 0
-        while (true) {
-          const idx = lnLower.indexOf(qLower, pos)
-          if (idx === -1) break
-          results.push({ line: i, col: idx, length: query.length, field: 'translated' })
-          pos = idx + 1
-        }
-      }
-    }
-  }
-
   return results
 }
 
@@ -137,7 +98,9 @@ export function useSearch() {
   const searchSeqRef = useRef(0)
 
   const searchBook = useCallback(async function doSearch(bookId, q, sc, re) {
+    const seq = ++searchSeqRef.current
     if (!q) {
+      setBookSearchLoading(false)
       setBookResults(null)
       setBookMatchOrder([])
       bookMatchOrderRef.current = []
@@ -145,7 +108,6 @@ export function useSearch() {
       bookCurrentIndexRef.current = 0
       return
     }
-    const seq = ++searchSeqRef.current
     setBookSearchLoading(true)
     try {
       const res = await api.searchBook(parseInt(bookId), {
@@ -230,62 +192,30 @@ export function useSearch() {
         && matchObj.chapterNum !== currentChapterNum) {
       return txt
     }
-    var splitLines = txt.split('\n')
-    if (matchObj.line >= splitLines.length) return txt
-    var ln = splitLines[matchObj.line]
-    var matched = ln.substring(matchObj.col, matchObj.col + matchObj.length)
-    var replacement = replaceText
-    if (isRegex) {
-      try {
-        replacement = matched.replace(new RegExp(query, 'i'), replaceText)
-      } catch { /* fall back to literal replaceText */ }
-    }
-    splitLines[matchObj.line] = ln.substring(0, matchObj.col) + replacement + ln.substring(matchObj.col + matchObj.length)
-    return splitLines.join('\n')
+    const lines = txt.split('\n')
+    const line = lines[matchObj.line]
+    if (!query || line == null) return txt
+    // Validate the span in the current buffer, including lookaround context.
+    try {
+      const re = searchPattern(query, isRegex)
+      const single = new RegExp(re.source, 'iy')
+      single.lastIndex = matchObj.col
+      const hit = single.exec(line)
+      if (!hit || hit[0].length !== matchObj.length) return txt
+      single.lastIndex = matchObj.col
+      lines[matchObj.line] = line.replace(single, isRegex ? replaceText : () => replaceText)
+      return lines.join('\n')
+    } catch { return txt }
   }, [replaceText, isRegex, query])
 
   const replaceAllInChapter = useCallback(function doReplaceAll(txt) {
     if (!query) return txt
-    var splitLines = txt.split('\n')
-    var newLines = splitLines.map(function processLine(ln) {
-      if (isRegex) {
-        try { return ln.replace(new RegExp(query, 'gi'), replaceText) }
-        catch { return ln }
-      }
-      var lnLower = ln.toLowerCase()
-      var qLower = query.toLowerCase()
-      var out = ''
-      var pos = 0
-      while (true) {
-        var idx = lnLower.indexOf(qLower, pos)
-        if (idx === -1) { out += ln.substring(pos); break }
-        out += ln.substring(pos, idx) + replaceText
-        pos = idx + query.length
-      }
-      return out
-    })
-    return newLines.join('\n')
-  }, [query, replaceText, isRegex])
-
-  /** Apply the same replace rules to a single title string (book-wide All). */
-  const replaceInTitle = useCallback(function doTitle(title) {
-    if (!query || title == null) return title
-    if (isRegex) {
-      try { return String(title).replace(new RegExp(query, 'gi'), replaceText) }
-      catch { return title }
-    }
-    var ln = String(title)
-    var lnLower = ln.toLowerCase()
-    var qLower = query.toLowerCase()
-    var out = ''
-    var pos = 0
-    while (true) {
-      var idx = lnLower.indexOf(qLower, pos)
-      if (idx === -1) { out += ln.substring(pos); break }
-      out += ln.substring(pos, idx) + replaceText
-      pos = idx + query.length
-    }
-    return out
+    try {
+      const re = searchPattern(query, isRegex)
+      return txt.split('\n').map(line =>
+        line.replace(re, isRegex ? replaceText : () => replaceText)
+      ).join('\n')
+    } catch { return txt }
   }, [query, replaceText, isRegex])
 
   const open = useCallback(function doOpen(opts) {
@@ -302,6 +232,8 @@ export function useSearch() {
   }, [])
 
   const close = useCallback(function doClose() {
+    ++searchSeqRef.current
+    setBookSearchLoading(false)
     setIsOpen(false)
     setQuery('')
     setReplaceText('')
@@ -339,7 +271,7 @@ export function useSearch() {
     totalMatches, currentIndex, activeMatch, replaceableBookCount,
     updateChapterMatches, searchBook,
     nextMatch, prevMatch,
-    replaceCurrentMatch, replaceAllInChapter, replaceInTitle,
+    replaceCurrentMatch, replaceAllInChapter,
     open, close,
     searchInputRef, replaceInputRef,
     syncBookIndexToChapter,

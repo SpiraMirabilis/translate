@@ -280,6 +280,7 @@ class TestMigrationBackfill:
         # exists. Migrations 17/40 recreate them after 11 re-adds the column.
         cur.execute("DROP INDEX IF EXISTS idx_chapters_book_pub_td")
         cur.execute("DROP INDEX IF EXISTS idx_chapters_book_num_pub")
+        cur.execute("DROP INDEX IF EXISTS idx_chapters_book_num_pub_title")
         cur.execute("ALTER TABLE chapters DROP COLUMN published_at")
         cur.execute("INSERT INTO books (title) VALUES ('Legacy')")
         book_id = cur.lastrowid

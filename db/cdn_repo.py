@@ -41,17 +41,19 @@ class CdnPurgeRepo:
             return 0
 
     def enqueue_chapter_purge(self, book_id, *chapter_numbers, neighbours=True) -> int:
-        """A chapter's text changed (or it appeared): its own pages, the
-        page before it (whose "next" link may have just appeared), and the
-        book's metadata (chapter count, chapter list, feed)."""
+        """Also purge both adjacent published pages whose links may change."""
+        if neighbours and len(chapter_numbers) > 30:
+            return self.enqueue_book_purge(book_id)
         tags = []
         for n in chapter_numbers:
             if n is None:
                 continue
             n = int(n)
             tags.append(chapter_tag(book_id, n))
-            if neighbours and n > 1:
-                tags.append(chapter_tag(book_id, n - 1))
+            if neighbours:
+                for adjacent in self.get_adjacent_chapters(book_id, n, published_only=True):
+                    if adjacent:
+                        tags.append(chapter_tag(book_id, adjacent["chapter"]))
         tags.append(meta_tag(book_id))
         return self.enqueue_cdn_purge(tags)
 

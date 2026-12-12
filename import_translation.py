@@ -47,7 +47,6 @@ Options of note:
 
 import argparse
 import copy
-import datetime
 import json
 import os
 import sys
@@ -62,7 +61,6 @@ if not _DEBUG:
 from config import TranslationConfig
 from db import DatabaseManager
 from db.core import DEFAULT_CATEGORIES
-from db.queue_repo import worker_identity
 from logger import Logger
 from translation_engine import TranslationEngine
 from ui import UserInterface
@@ -92,6 +90,11 @@ class ImportInterface(UserInterface):
         self.save_as_draft = save_as_draft
         self.cleaning_model = None
         self.result = None
+
+    def check_chapter_conflict(self, chapter_text):
+        # main already obtained overwrite confirmation for this exact version.
+        self._expected_chapter = self.confirmed_chapter
+        return True
 
     def get_input(self):
         if self._consumed:
@@ -288,19 +291,6 @@ def find_queue_item(db, book_id, chapter_number, queue_id):
         "or put a \"chapter\" field in the JSON.")
 
 
-def claim(db, queue_id):
-    """Mark the row processing so a running translator can't take it too."""
-    now = datetime.datetime.now().isoformat()
-    with db._conn() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE queue SET status = 'processing', claimed_at = ?, claimed_by = ? "
-            "WHERE id = ? AND (status IS NULL OR status = 'queued')",
-            (now, worker_identity()[:64], queue_id),
-        )
-        return cursor.rowcount == 1
-
-
 def confirm(prompt, assume_yes):
     if assume_yes:
         return True
@@ -390,17 +380,9 @@ def main():
         print("\nDry run — nothing written, queue untouched.")
         return 0
 
-    if item.get('status') == 'processing':
-        if not confirm(f"Queue item {item['id']} is claimed by a worker "
-                       f"({item.get('claimed_at')}); import anyway?", args.yes):
-            raise SystemExit("Aborted.")
     if existing and not args.overwrite:
         if not confirm(f"Overwrite existing chapter {target_chapter}?", args.yes):
             raise SystemExit("Aborted.")
-
-    claimed = claim(db, item['id'])
-    if not claimed and item.get('status') != 'processing':
-        raise SystemExit(f"Error: could not claim queue item {item['id']} — it changed underneath us.")
 
     engine = TranslationEngine(config, logger, db)
     engine.translate_chapter = make_import_translate_chapter(engine, payload, target_chapter)
@@ -413,6 +395,11 @@ def main():
         chapter_title=item.get('title'),
         save_as_draft=args.draft,
     )
+    ui.confirmed_chapter = existing
+    claimed = db.claim_next_queue_item(book_id, queue_id=item["id"])
+    if not claimed:
+        raise SystemExit("Cannot import while the book is busy or the queue item is unavailable.")
+    item["claimed_at"] = claimed["claimed_at"]
     if not args.keep_queue:
         # run_translation removes the row once the chapter is saved.
         ui._current_queue_item = item
@@ -420,20 +407,20 @@ def main():
     try:
         result = ui.run_translation()
     except BaseException:
-        db.release_queue_item(item['id'])
+        db.release_queue_item(item['id'], item['claimed_at'])
         raise
 
     if result is None:
-        db.release_queue_item(item['id'])
+        db.release_queue_item(item['id'], item['claimed_at'])
         raise SystemExit("Error: import failed — the chapter was not saved.")
 
     saved = db.get_chapter(book_id=book_id, chapter_number=target_chapter)
     if not saved:
-        db.release_queue_item(item['id'])
+        db.release_queue_item(item['id'], item['claimed_at'])
         raise SystemExit("Error: chapter was not found after saving — nothing committed.")
 
     if args.keep_queue:
-        db.release_queue_item(item['id'])
+        db.release_queue_item(item['id'], item['claimed_at'])
         queue_note = "queue item kept (released back to 'queued')"
     else:
         queue_note = f"queue item {item['id']} removed"

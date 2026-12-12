@@ -120,7 +120,7 @@ export default function Queue() {
       if (res?.status === 'queued') {
         setNotice(`All ${maxConcurrent} slots are busy — waiting at position ${res.position}${res.priority ? ' (priority)' : ''}. It starts on its own when a slot frees up.`)
       } else {
-        markStarted(res?.item?.book_id ?? bookId)
+        markStarted(res?.item?.book_id ?? bookId, res?.job_id)
       }
       setPriority(false)
     } catch (e) {
@@ -131,13 +131,13 @@ export default function Queue() {
     }
   }
 
-  const handleCancelJob = async (bookId) => {
-    try { await api.cancelJob(bookId) } catch { /* ignore */ }
+  const handleCancelJob = async (bookId, jobId) => {
+    try { await api.cancelJob(bookId, jobId) } catch (e) { setError(e.message) }
     refreshJobs()
   }
 
-  const handleStopAuto = async (bookId) => {
-    try { await api.stopAutoProcess(bookId) } catch { /* ignore */ }
+  const handleStopAuto = async (bookId, jobId) => {
+    try { await api.stopAutoProcess(bookId, jobId) } catch (e) { setError(e.message) }
     refreshJobs()
   }
 
@@ -607,7 +607,7 @@ function InstructionsEditor({ item, processing, onClose, onSaved }) {
   return (
     <div className="px-4 pb-4 pl-12 space-y-2">
       <p className="text-xs text-slate-400">
-        Instructions for the translator, added to this chapter's prompt only
+        Instructions for the translator, added to this chapter&apos;s prompt only
         (both passes of a two-pass run, every chunk).
         {processing && ' This chapter is translating now — the change applies the next time it is translated.'}
       </p>
@@ -789,7 +789,7 @@ function UploadModal({ books, onClose, onDone }) {
               ) : (
                 <p className="text-xs text-slate-500 mt-1">
                   A file with several chapter headers (第N章 …, or 001 …) is split into chapters,
-                  numbered in order from this number (default: the first header's).
+                  numbered in order from this number (default: the first header&apos;s).
                 </p>
               )}
             </div>

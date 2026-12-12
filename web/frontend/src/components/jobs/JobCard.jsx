@@ -26,7 +26,7 @@ export default function JobCard({ job, bookTitle, onCancel, onStopAuto }) {
           {job.auto_process && !job.auto_process_stopping && onStopAuto && (
             <button
               className="btn-secondary text-xs px-2 py-1"
-              onClick={() => onStopAuto(job.book_id)}
+              onClick={() => onStopAuto(job.book_id, job.job_id)}
               title="Stop auto-processing after the current chapter"
             >
               Stop after current
@@ -35,7 +35,7 @@ export default function JobCard({ job, bookTitle, onCancel, onStopAuto }) {
           {onCancel && (
             <button
               className="btn-danger text-xs px-2 py-1 flex items-center gap-1"
-              onClick={() => onCancel(job.book_id)}
+              onClick={() => onCancel(job.book_id, job.job_id)}
               title="Cancel this book's translation"
             >
               <Square size={11} /> Cancel

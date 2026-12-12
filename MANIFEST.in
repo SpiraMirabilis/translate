@@ -1,0 +1,3 @@
+include genres.json units.json confusables_skeleton.json
+include translation_repair_prompt.txt cleaning_prompt.txt categorizer_prompt.txt
+include requirements.txt

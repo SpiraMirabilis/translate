@@ -40,7 +40,7 @@ class OpenAIProvider(ModelProvider):
         super().__init__(api_key, base_url, **kwargs)
 
         # Store provider-specific configuration
-        self.max_output_tokens = kwargs.get('max_output_tokens', 8192)
+        self.max_output_tokens = kwargs.get('max_output_tokens') or 8192
 
         # Initialize OpenAI client
         client_kwargs = {
@@ -79,7 +79,7 @@ class OpenAIProvider(ModelProvider):
         model: str,
         temperature: float = 1.0,
         top_p: float = 1.0,
-        max_tokens: int = 20000,
+        max_tokens: Optional[int] = None,
         response_format: Optional[Dict[str, str]] = None,
         stream: bool = False,
         thinking_effort: Optional[str] = None,  # absorbed; see base (no-op here)
@@ -97,7 +97,7 @@ class OpenAIProvider(ModelProvider):
             "model": model,
             "messages": messages,
             "stream": stream,
-            token_param_name: self.max_output_tokens,  # Use configured max output tokens
+            token_param_name: self.max_output_tokens if max_tokens is None else min(max_tokens, self.max_output_tokens),
             **kwargs  # Allow additional parameters
         }
 
@@ -121,10 +121,13 @@ class OpenAIProvider(ModelProvider):
             if k not in ['frequency_penalty', 'presence_penalty'] or v != 0
         }
 
-        # Make the API call, dropping/renaming parameters an OpenAI-compatible
-        # backend rejects. Each fallback branch removes or renames a parameter
-        # and is guarded on its presence, so the loop always terminates.
+        # A legacy SDK and the backend can require opposite token spellings.
+        attempted = set()
         while True:
+            signature = frozenset(openai_params)
+            if signature in attempted:
+                raise RuntimeError("SDK and backend disagree on supported completion parameters")
+            attempted.add(signature)
             try:
                 response = self.client.chat.completions.create(**openai_params)
                 break

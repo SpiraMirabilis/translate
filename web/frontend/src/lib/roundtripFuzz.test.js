@@ -1,3 +1,4 @@
+/* global process */
 /**
  * @vitest-environment jsdom
  *

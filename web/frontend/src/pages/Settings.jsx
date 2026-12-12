@@ -111,7 +111,7 @@ export default function Settings() {
                 onChange={e => setSettings(s => ({ ...s, library_title: e.target.value }))}
                 placeholder={`${settings.public_site_name || 'Boonnovels'} — Translated Web Novels, Free to Read Online`}
               />
-              <p className="text-xs text-slate-500 mt-1">The browser/search-result title of the reader's front page. Blank uses the placeholder. Aim for about 50–60 characters.</p>
+              <p className="text-xs text-slate-500 mt-1">The browser/search-result title of the reader&apos;s front page. Blank uses the placeholder. Aim for about 50–60 characters.</p>
             </div>
             <div className="flex items-center gap-2">
               <button className="btn-primary flex items-center gap-1.5" onClick={handleSaveSettings}>
@@ -322,7 +322,7 @@ export default function Settings() {
                 onChange={e => setSettings(s => ({ ...s, chapter_conflict_gap_slide: e.target.checked }))}
               />
               Slide a mislabelled conflicting chapter into place
-              <span className="text-xs text-slate-500 font-normal">— two cases, both renumbered without asking. Gap: an incoming chapter claims a number already saved (say 300), 301 is neither saved nor queued, and the next queued chapter is 302, so it becomes 301. Sequence: a new chapter (no retranslation reason) claims an older number (say 290) right after the run saved 297, and 298 is free, so it becomes 298. Runs after Jev triage; a chapter Jev calls an author's note is never slid, and one sharing most of its lines with the stored chapter (a revised repost) still opens the conflict panel.</span>
+              <span className="text-xs text-slate-500 font-normal">— two cases, both renumbered without asking. Gap: an incoming chapter claims a number already saved (say 300), 301 is neither saved nor queued, and the next queued chapter is 302, so it becomes 301. Sequence: a new chapter (no retranslation reason) claims an older number (say 290) right after the run saved 297, and 298 is free, so it becomes 298. Runs after Jev triage; a chapter Jev calls an author&apos;s note is never slid, and one sharing most of its lines with the stored chapter (a revised repost) still opens the conflict panel.</span>
             </label>
             <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
               <input
@@ -331,7 +331,7 @@ export default function Settings() {
                 onChange={e => setSettings(s => ({ ...s, claude_code_mcp_tools: e.target.checked }))}
               />
               Let CLI translation models use research tools
-              <span className="text-xs text-slate-500 font-normal">— read-only T9 MCP tools (glossary, note history, other chapters) while translating. This is the default for books whose "Research tools" module is on Auto; setting a book to On or Off under Modules overrides it. Supported by the claudecode, codex, and agy providers. Every lookup is logged to logs/mcp_usage.log.</span>
+              <span className="text-xs text-slate-500 font-normal">— read-only T9 MCP tools (glossary, note history, other chapters) while translating. This is the default for books whose &quot;Research tools&quot; module is on Auto; setting a book to On or Off under Modules overrides it. Supported by the claudecode, codex, and agy providers. Every lookup is logged to logs/mcp_usage.log.</span>
             </label>
           </div>
         </section>
@@ -524,7 +524,7 @@ export default function Settings() {
               <p className="text-xs text-slate-500 mt-1">
                 A fast/cheap model is recommended since every new comment is scanned.
                 <code className="mx-1">jev</code>(or <code>jev:&lt;model&gt;</code>) uses the Jev classifier below instead — much cheaper, needs a TypeSafe key.
-                <code className="mx-1">openai:decisions</code>uses OpenAI's Decisions API the same way, on the OpenAI key.
+                <code className="mx-1">openai:decisions</code>uses OpenAI&apos;s Decisions API the same way, on the OpenAI key.
               </p>
             </div>
             {/^(jev(:|$)|(openai|oai):decisions$)/i.test((settings.comment_automod_model || '').trim()) && (
@@ -556,9 +556,9 @@ export default function Settings() {
           <div className="card p-4 space-y-4">
             <p className="text-xs text-slate-500">
               Cheap, fast classification — never translation. Used to triage chapter conflicts:
-              when one side is confidently nothing but an author's note or ad and the other is story,
-              the conflict resolves itself; otherwise the conflict panel shows Jev's verdict. Also
-              filters unit-converter false positives ("Elder Jin", "Li Village"): the run's cleaning
+              when one side is confidently nothing but an author&apos;s note or ad and the other is story,
+              the conflict resolves itself; otherwise the conflict panel shows Jev&apos;s verdict. Also
+              filters unit-converter false positives (&quot;Elder Jin&quot;, &quot;Li Village&quot;): the run&apos;s cleaning
               model, if one is set, only sees the matches Jev is unsure of.
             </p>
             <JevKeyRow
@@ -577,7 +577,7 @@ export default function Settings() {
                   placeholder="jev-latest"
                 />
                 <p className="text-xs text-slate-500 mt-1">
-                  <code>openai:decisions</code> uses OpenAI's Decisions API (gpt-6-luna) instead.
+                  <code>openai:decisions</code> uses OpenAI&apos;s Decisions API (gpt-6-luna) instead.
                 </p>
               </div>
               <div>

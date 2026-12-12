@@ -121,7 +121,7 @@ def _chapter_label(ch: dict) -> str:
 
 def strip_leading_heading(lines: list) -> list:
     """Drop a leading 'Chapter N' line, as the public API does."""
-    if lines and isinstance(lines[0], str) and re.match(r"^Chapter\s+\d+", lines[0], re.IGNORECASE):
+    if lines and isinstance(lines[0], str) and re.fullmatch(r"Chapter\s+\d+(?:\s*[:—–-]\s*.+)?", lines[0].strip(), re.IGNORECASE):
         return lines[1:]
     return list(lines or [])
 

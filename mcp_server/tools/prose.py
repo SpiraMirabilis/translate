@@ -1,5 +1,4 @@
 """Prose: grep, search, replace, undo. Never guarded — the translator only appends chapters."""
-import json
 import re
 from typing import Annotated, Literal, Optional
 
@@ -22,43 +21,11 @@ def _compile(query: str, regex: bool):
 
 def preview_replace(db, book_id, query, replacement, numbers, regex, include_titles,
                     max_samples=30):
-    """What replace_in_chapters would do, without writing: same matcher
-    (db._replace_once), same row selection."""
-    pattern = _compile(query, regex)
-    sql = ("SELECT chapter_number, translated_content, title FROM chapters "
-           "WHERE book_id = ? ORDER BY chapter_number")
-    with db._conn() as conn:
-        cur = conn.cursor()
-        cur.execute(sql, (book_id,))
-        rows = cur.fetchall()
-    wanted = set(numbers) if numbers is not None else None
-    per_chapter, samples, total, title_total = [], [], 0, 0
-    for num, raw, title in rows:
-        if wanted is not None and num not in wanted:
-            continue
-        try:
-            lines = json.loads(raw) if raw else []
-        except (json.JSONDecodeError, TypeError):
-            lines = raw.split("\n") if raw else []
-        n = 0
-        for i, line in enumerate(lines):
-            new, c = db._replace_once(line, query, replacement, pattern)
-            if c:
-                n += c
-                if len(samples) < max_samples:
-                    samples.append({"chapter": num, "line": i, "before": line, "after": new})
-        t = 0
-        if include_titles:
-            new_title, t = db._replace_once(title, query, replacement, pattern)
-            if t and len(samples) < max_samples:
-                samples.append({"chapter": num, "line": "title", "before": title,
-                                "after": new_title})
-        if n or t:
-            per_chapter.append({"chapter": num, "replacements": n, "title_replacements": t})
-            total += n
-            title_total += t
-    return {"affected_chapters": len(per_chapter), "total_replacements": total,
-            "title_replacements": title_total, "chapters": per_chapter, "samples": samples}
+    """Sample the same replacement plan used by web and MCP writes."""
+    _compile(query, regex)
+    return db.replace_in_chapters(book_id, query, replacement, chapter_numbers=numbers,
+                                  is_regex=regex, include_titles=include_titles,
+                                  preview=True, max_samples=max_samples)
 
 
 def register(mcp) -> None:

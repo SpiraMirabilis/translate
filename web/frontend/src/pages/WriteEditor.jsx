@@ -137,6 +137,7 @@ export default function WriteEditor() {
         localStorage.setItem(draftKey, JSON.stringify({
           text: docToLines(ed.getJSON()).join('\n'),
           title: titleRef.current,
+          baseVersion: lockRef.current,
           savedAt: Date.now(),
         }))
       } catch { /* quota exceeded — ignore */ }
@@ -244,15 +245,15 @@ export default function WriteEditor() {
         }
 
         // Offer to restore an unsaved local draft (same semantics as
-        // ChapterEditor): skip when stale or identical to what's saved.
+        // ChapterEditor): skip when identical to what's saved.
         try {
           const raw = localStorage.getItem(draftKey)
           if (raw) {
             const d = JSON.parse(raw)
-            const translatedAt = ch.translation_date ? Date.parse(ch.translation_date) : NaN
-            const stale = Number.isFinite(translatedAt) && d.savedAt <= translatedAt
             const differs = d.text !== lines.join('\n') || (d.title != null && d.title !== ch.title)
-            if (!stale && differs && typeof d.text === 'string') setDraftOffer(d)
+            if (differs && typeof d.text === 'string') {
+              setDraftOffer({ ...d, diverged: d.baseVersion !== ch.translation_date })
+            }
             else localStorage.removeItem(draftKey)
           }
         } catch { /* corrupt draft — ignore */ }
@@ -688,6 +689,7 @@ export default function WriteEditor() {
         <div className="mb-3 px-4 py-2.5 rounded border border-amber-600/40 bg-amber-500/10 flex items-center gap-3 text-sm">
           <span className="text-amber-200 flex-1">
             An unsaved draft from {new Date(draftOffer.savedAt).toLocaleString()} was found.
+            {draftOffer.diverged && " The saved chapter may have changed since this draft."}
           </span>
           <button className="btn-primary text-xs px-2.5 py-1" onClick={restoreDraft}>Restore</button>
           <button className="btn-secondary text-xs px-2.5 py-1" onClick={discardDraft}>Discard</button>

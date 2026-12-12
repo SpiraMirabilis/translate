@@ -85,7 +85,7 @@ class ClaudeProvider(ModelProvider):
         super().__init__(api_key, base_url, **kwargs)
 
         # Store provider-specific configuration
-        self.max_output_tokens = kwargs.get('max_output_tokens', 8192)
+        self.max_output_tokens = kwargs.get('max_output_tokens') or 8192
 
         import httpx
         self.client = anthropic.Anthropic(
@@ -105,7 +105,7 @@ class ClaudeProvider(ModelProvider):
         model: str,
         temperature: float = 1.0,
         top_p: float = 1.0,
-        max_tokens: int = 8192,
+        max_tokens: Optional[int] = None,
         response_format: Optional[Dict[str, str]] = None,
         stream: bool = False,
         thinking_effort: Optional[str] = None,
@@ -169,7 +169,7 @@ class ClaudeProvider(ModelProvider):
         request_params = {
             "model": model,
             "messages": claude_messages,
-            "max_tokens": self.max_output_tokens,  # Use configured max output tokens
+            "max_tokens": self.max_output_tokens if max_tokens is None else min(max_tokens, self.max_output_tokens),
             "stream": stream,
             # Automatic prompt caching: the API places the breakpoint on the
             # last cacheable block, so the system prompt (book prompt + glossary)
