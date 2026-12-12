@@ -268,3 +268,50 @@ class TestWriteEditor:
         resp = admin_client.get(
             f"/api/books/{original_book}/chapters/99/revisions/{rev_id}")
         assert resp.status_code == 404
+
+
+class TestBookCatalog:
+    def test_paging_projection_and_search(self, admin_client, db):
+        url = "/api/books/catalog"
+        original = _create_book(admin_client, "Apple", is_original=True)
+        book = _create_book(admin_client, "Zebra", source_language="ko", source_title="별",
+                            nu_title="Winter", source_url="https://example.org/1",
+                            notes="private note", description="Long description")
+        resp = admin_client.put(f"/api/books/{book}", json={
+            "is_public": False, "tags": ["Straße", "100%"], "status": "hiatus",
+            "comments_enabled": False, "total_source_chapters": 10,
+        })
+        assert resp.is_success
+        db.save_chapter(book_id=book, chapter_number=1, untranslated_content=["원문"],
+                        translated_content=["Hello"], title="One")
+
+        def catalog(**params):
+            response = admin_client.get(url, params=params)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        first = catalog(limit=1)
+        assert first["total"] == 2
+        assert [b["id"] for b in first["books"]] == [original]
+        assert first["counts"]["originals"] == 1
+        assert first["languages"] == ["en", "ko"]
+        last = catalog(limit=1, page=99)
+        assert last["page"] == 2
+        row, = last["books"]
+        assert row["id"] == book and row["chapter_count"] == 1
+        assert row["total_source_chapters"] == 10
+        assert row["has_source"] and not row["is_public"] and not row["comments_enabled"]
+        assert not {"notes", "description", "tags", "modules", "categories", "source_url",
+                    "cover_image", "cover_url", "source_title", "nu_title"}.intersection(row)
+        assert catalog(sort="chapters", limit=1)["books"] == [row]
+        assert catalog(scope="private", status="hiatus", language="ko")["books"] == [row]
+        assert catalog(scope="originals", language="ko")["total"] == 0
+        for term in ("별", "winter", "STRASSE", "%", f"#{book}", str(book)):
+            assert catalog(search=term)["books"] == [row]
+        assert catalog(search="private note")["books"] == []
+        assert admin_client.get(f"/api/books/{book}").json()["notes"] == "private note"
+
+    def test_boundaries(self, api_client, admin_client):
+        assert api_client.get("/api/books/catalog").status_code == 401
+        for param in ("limit=101", "page=0", "sort=unknown", "scope=unknown"):
+            assert admin_client.get("/api/books/catalog?" + param).status_code == 422

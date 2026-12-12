@@ -4,11 +4,11 @@ import { api } from '../services/api'
 import { Search, X, Loader2, ChevronRight } from 'lucide-react'
 import BookPicker from './BookPicker'
 
-export default function GlobalSearchModal({ books, onClose }) {
+export default function GlobalSearchModal({ books, onClose, initialBookId }) {
   var [query, setQuery] = useState('')
   var [scope, setScope] = useState('translated')
   var [isRegex, setIsRegex] = useState(false)
-  var [selectedBook, setSelectedBook] = useState(books.length === 1 ? books[0].id : null)
+  var [selectedBook, setSelectedBook] = useState(initialBookId ?? (books.length === 1 ? books[0].id : null))
   var [results, setResults] = useState(null)
   var [loading, setLoading] = useState(false)
   var [totalMatches, setTotalMatches] = useState(0)

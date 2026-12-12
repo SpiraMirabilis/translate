@@ -9,7 +9,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Query, UploadFile, File
 from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 from PIL import Image
 from web.api import deps
 from web.api.deps import get_book_or_404
@@ -172,9 +172,28 @@ def list_books_minimal():
 
     Declared before /{book_id} so "minimal" isn't swallowed by the int path
     param. Full metadata (descriptions, covers, chapter rollups) lives on
-    GET /api/books and is only needed by the admin Books page.
+    GET /api/books. The admin catalog has its own paged projection.
     """
     return {"books": _entity_manager.list_books_minimal() or []}
+
+
+@router.get("/catalog")
+def book_catalog(
+    search: str = "",
+    scope: Literal["all", "public", "private", "originals"] = "all",
+    status: str = "",
+    language: str = "",
+    sort: Literal["title", "modified", "created", "chapters"] = "title",
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+):
+    result = _entity_manager.book_catalog(search=search, scope=scope, status=status,
+                                          language=language, sort=sort, page=page, limit=limit)
+    for book in result["books"]:
+        if book.pop("has_cover"):
+            thumb = f"covers/{book['id']}_thumb.webp"
+            book["cover_thumb_url"] = _cdn_url(thumb) or f"/api/books/{book['id']}/cover/thumb"
+    return result
 
 
 @router.post("")

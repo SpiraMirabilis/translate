@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { api } from '../../services/api'
 import { Plus, X, Check, Loader2 } from 'lucide-react'
 
-export default function BookFormModal({ book, onClose, onSaved }) {
+export default function BookFormModal({ book, onClose, onSaved, onCoverChanged }) {
   const [form, setForm] = useState({
     title: book?.title || '',
     source_title: book?.source_title || '',
@@ -141,6 +141,7 @@ export default function BookFormModal({ book, onClose, onSaved }) {
       const fd = new FormData()
       fd.append('file', file)
       await api.uploadCover(book.id, fd)
+      onCoverChanged?.()
       setCoverPreview(`/api/books/${book.id}/cover?t=${Date.now()}`)
     } catch (e) {
       setError(e.message)
@@ -154,6 +155,7 @@ export default function BookFormModal({ book, onClose, onSaved }) {
     setError(null)
     try {
       await api.deleteCover(book.id)
+      onCoverChanged?.()
       setCoverPreview(null)
     } catch (e) {
       setError(e.message)

@@ -2,6 +2,22 @@
 
 Moved out of CLAUDE.md (2026-12-09); CLAUDE.md keeps a summary and the load-bearing warnings.
 
+## Finding books in the admin catalog
+
+`/books` requests 20 summaries at a time from `GET /api/books/catalog`. The server
+searches the whole catalog by ID (including `#123`), title, source title, NovelUpdates
+title, author or tag. Filters and the current page stay in the browser tab. The scope
+counts describe the whole collection, while the result count reflects all filters.
+
+Open a title to see its chapters at `/books/{id}`. The page fetches the selected
+book and its chapter list, then renders 50 chapters at a time. Selections carry
+across pages. **Select all** includes every chapter in that book.
+**Search chapters** or Ctrl+F starts a text search with this book selected.
+
+The edit form loads `GET /api/books/{id}` before it initializes. Catalog summaries
+omit editable fields such as notes and descriptions. Book pickers continue to use
+`GET /api/books/minimal` for IDs and titles.
+
 ## Search & Replace
 - **Chapter-level**: Instant client-side search with match highlighting in both source and translated panes
 - **Book-wide**: API-powered search across all chapters with cross-chapter navigation

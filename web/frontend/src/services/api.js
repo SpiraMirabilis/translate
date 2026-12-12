@@ -73,8 +73,8 @@ export const api = {
 
   // Books
   listBooks:     ()           => get('/api/books'),
-  // id + title only — for book pickers. Full metadata is ~60x the payload and
-  // only the admin Books page reads it.
+  bookCatalog: (params) => get('/api/books/catalog?' + new URLSearchParams(params)),
+  // id + title only for book pickers.
   listBooksMinimal: ()        => get('/api/books/minimal'),
   createBook:    (body)       => post('/api/books', body),
   getBook:       (id)         => get(`/api/books/${id}`),

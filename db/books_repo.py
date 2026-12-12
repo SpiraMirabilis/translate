@@ -523,6 +523,80 @@ class BooksRepo:
                 raise
             return False
 
+    def book_catalog(self, *, search, scope, status, language, sort, page, limit):
+        """Small admin directory. Search aliases and tags only on demand.
+
+        Keep the inventory narrow for Unicode casefolding and scope counts.
+        Only fetch row controls and chapter counts for the requested page
+        (unless the count itself determines the order).
+        """
+        term = search.strip().casefold()
+        count_sql = "(SELECT COUNT(*) FROM chapters WHERE book_id = books.id)"
+        columns = "id, title, COALESCE(is_public, 1) AS is_public, is_original, status, source_language"
+        if term:
+            columns += ", author, source_title, nu_title, tags"
+        if sort == "chapters":
+            columns += f", {count_sql} AS chapter_count"
+        if sort in ("created", "modified"):
+            columns += f", {sort}_date"
+
+        with self._conn(dict_rows=True) as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"SELECT {columns} FROM books")
+            rows = [dict(row) for row in cursor.fetchall()]
+            languages = sorted({b["source_language"] for b in rows if b["source_language"]})
+            counts = dict(all=len(rows), public=0, private=0, originals=0)
+            matches = []
+            for b in rows:
+                visibility = "public" if b["is_public"] else "private"
+                counts[visibility] += 1
+                counts["originals"] += int(bool(b["is_original"]))
+                if scope == "originals" and not b["is_original"]:
+                    continue
+                if scope in ("public", "private") and scope != visibility:
+                    continue
+                if status and b["status"] != status:
+                    continue
+                if language and b["source_language"] != language:
+                    continue
+                if term and term not in (str(b["id"]), f"#{b['id']}"):
+                    fields = ("title", "author", "source_title", "nu_title")
+                    if not any(term in (b[key] or "").casefold() for key in fields):
+                        try:
+                            tags = json.loads(b["tags"] or "[]")
+                        except (ValueError, TypeError):
+                            tags = []
+                        if not isinstance(tags, list) or not any(term in str(t).casefold() for t in tags):
+                            continue
+                matches.append(b)
+
+            matches.sort(key=lambda b: (b["title"].casefold(), b["id"]))
+            if sort != "title":
+                key = "chapter_count" if sort == "chapters" else sort + "_date"
+                matches.sort(key=lambda b: b[key] or (0 if sort == "chapters" else ""), reverse=True)
+            total = len(matches)
+            page = min(page, max(1, (total + limit - 1) // limit))
+            ids = [b["id"] for b in matches[(page - 1) * limit:page * limit]]
+            by_id = {}
+            if ids:
+                placeholders = ", ".join("?" for _ in ids)
+                cursor.execute(f"""
+                    SELECT id, title, author, language, source_language, status, is_original,
+                        COALESCE(is_public, 1) AS is_public, COALESCE(comments_enabled, 1) AS comments_enabled,
+                        total_source_chapters,
+                        CASE WHEN source_url IS NULL OR source_url = '' THEN 0 ELSE 1 END AS has_source,
+                        CASE WHEN cover_image IS NULL OR cover_image = '' THEN 0 ELSE 1 END AS has_cover,
+                        {count_sql} AS chapter_count
+                    FROM books WHERE id IN ({placeholders})
+                """, ids)
+                for row in cursor.fetchall():
+                    book = dict(row)
+                    for field in ("is_public", "is_original", "has_source", "has_cover", "comments_enabled"):
+                        book[field] = bool(book[field])
+                    by_id[book["id"]] = book
+        return dict(books=[by_id[i] for i in ids if i in by_id], page=page, total=total,
+                    counts=counts, languages=languages)
+
     def list_books_minimal(self):
         """
         id + title for every book, ordered by title.
