@@ -334,7 +334,12 @@ class UserInterface(ABC):
                         if item:
                             with self.entity_manager._conn() as conn:
                                 self.entity_manager.complete_claim(conn.cursor(), item)
+                                if getattr(self, "receipt", None):
+                                    self.receipt.finish(conn.cursor())
                             self._current_queue_item = None
+                        elif getattr(self, "receipt", None):
+                            with self.entity_manager._conn() as conn:
+                                self.receipt.finish(conn.cursor())
                         break
 
                 # Two-pass mode: identify and review entities BEFORE translating the prose.
@@ -342,7 +347,17 @@ class UserInterface(ABC):
                 # by UI design; the backend defensively forces two_pass off when no_review on.
                 two_pass = bool(getattr(self, 'two_pass', False)) and not bool(getattr(self, 'no_review', False))
                 pass2_only = False
-                if two_pass:
+                receipt = getattr(self, "receipt", None)
+                if receipt:
+                    from db.recovery import digest
+                    key = digest(chapter_text, self.chapter_number, self.translator.config.translation_model)
+                    if receipt.data.get("input") != key:
+                        receipt.data = {"input": key}
+                        receipt.save("Starting translation")
+                if two_pass and receipt and "approved" in receipt.data:
+                    self._pending_footnote_candidates = receipt.data["approved"]
+                    pass2_only = True
+                elif two_pass:
                     self.logger.info("Two-pass mode: running entity extraction pass before translation")
                     pre_extract_failed = False
                     try:
@@ -395,6 +410,8 @@ class UserInterface(ABC):
                             if pre_footnote_candidates is not None else None
                         )
                         pass2_only = True
+                        if receipt:
+                            receipt.checkpoint("approved", self._pending_footnote_candidates, "Glossary saved")
 
                 # Perform translation
                 stream = getattr(self,'stream', False)
@@ -688,6 +705,8 @@ class UserInterface(ABC):
                     item = getattr(self, "_current_queue_item", None)
                     if item:
                         self.entity_manager.complete_claim(cursor, item)
+                    if receipt:
+                        receipt.finish(cursor)
                     self._check_cancelled()
 
                 # Incremental "Append & retranslate" merge: only the new segment was
@@ -747,6 +766,7 @@ class UserInterface(ABC):
                         translation_model=self.translator.config.translation_model,
                         publish=False if getattr(self, 'save_as_draft', False) else None,
                         expected=self._expected_chapter, before_commit=commit_translation,
+                        change_label="Import" if hasattr(self, "confirmed_chapter") else "Translation",
                     )
                     
                     if chapter_id:

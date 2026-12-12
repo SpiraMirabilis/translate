@@ -1,20 +1,22 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { rankBooks } from '../lib/bookMatch'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../services/api'
 import {
   Search, Plus, Trash2, Edit2, AlertTriangle,
   X, ChevronDown, ChevronUp, ChevronsUpDown, Loader2,
-  Pin, CheckSquare, Square, FolderInput, ArrowRightLeft, Download,
+  BookOpen, Globe2, ChevronRight, ChevronLeft, FolderInput, ArrowRightLeft, Download,
   History, Undo2, StickyNote
 } from 'lucide-react'
-import { DEFAULT_CATEGORIES, catBadgeProps, isGenderedCategory } from '../utils/categories'
+import { DEFAULT_CATEGORIES, catBadgeProps } from '../utils/categories'
 import DeleteEntityModal from '../components/DeleteEntityModal'
 import EntityFormModal from '../components/EntityFormModal'
-import { useUrlState, useUrlModal } from '../hooks/useUrlState'
+import { useUrlModal } from '../hooks/useUrlState'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import BookPicker from '../components/BookPicker'
 
-const TRUNCATE_LIMIT = 25
+const PAGE = 50
 
 /**
  * Parse origin_chapter filter expression.
@@ -37,19 +39,58 @@ function parseOriginChapterFilter(raw) {
   return null
 }
 
-function matchesOriginChapter(entity, filter) {
-  if (!filter) return true
-  const v = entity.origin_chapter
-  if (v == null) return false
-  switch (filter.type) {
-    case 'gt':    return v >  filter.value
-    case 'lt':    return v <  filter.value
-    case 'gte':   return v >= filter.value
-    case 'lte':   return v <= filter.value
-    case 'eq':    return v === filter.value
-    case 'range': return v >= filter.min && v <= filter.max
-    default:      return true
+function chapterParams(f) {
+  if (!f) return {}
+  switch (f.type) {
+    case 'gt': return { origin_min: f.value + 1 }
+    case 'gte': return { origin_min: f.value }
+    case 'lt': return { origin_max: f.value - 1 }
+    case 'lte': return { origin_max: f.value }
+    case 'range': return { origin_min: f.min, origin_max: f.max }
+    default: return { origin_chapter: f.value }
   }
+}
+
+function Directory({ books, count, choose }) {
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(24)
+  const [order, setOrder] = useState('recent')
+  const matches = [...rankBooks(books, query)]
+  if (order === 'terms') matches.sort((a, b) => b.entries - a.entries)
+  if (order === 'title') matches.sort((a, b) => a.title.localeCompare(b.title))
+  const recent = (localStorage.getItem('t9.recentGlossaries') || '').split(',').map(id =>
+    books.find(b => String(b.id) === id)).filter(Boolean)
+  return <>
+    <div className="flex flex-wrap gap-3 items-center mb-6">
+      <label className="desk-find grow"><Search size={17} />
+        <input autoFocus placeholder="Find a book by title or ID" value={query}
+          onChange={e => { setQuery(e.target.value); setLimit(24) }}
+          onKeyDown={e => { if (e.key === 'Enter' && matches.length) choose(matches[0].id) }} />
+      </label>
+      <button className="desk-pill" onClick={() => choose('global')}><Globe2 size={15}/> Global <b>{count}</b></button>
+      <button className="desk-pill" onClick={() => choose('all')}><Search size={15}/> Search all books</button>
+    </div>
+    {recent.length > 0 && !query && <div className="mb-6 flex flex-wrap gap-2 items-center">
+      <span className="desk-label mr-2">Recent</span>
+      {recent.map(b => <button key={b.id} className="desk-pill truncate max-w-52" onClick={() => choose(b.id)}>{b.title}</button>)}
+    </div>}
+    <div className="flex items-center justify-between mb-3">
+      <h2 className="desk-label">Book glossaries · {matches.length}</h2>
+      <select aria-label="Order books" value={order} onChange={e => setOrder(e.target.value)} className="bg-transparent text-sm text-slate-300">
+        <option value="recent">Recently updated</option><option value="title">Title A–Z</option><option value="terms">Most entries</option>
+      </select>
+    </div>
+    <div className="desk-grid">
+      {matches.slice(0, limit).map(b => <button key={b.id} onClick={() => choose(b.id)}>
+        <span className="desk-book" data-tone={b.id % 5}><BookOpen size={18}/><small>{b.source_language}</small></span>
+        <span className="min-w-0 grow"><strong className="line-clamp-2" title={b.title}>{b.title}</strong>
+          <small>#{b.id} · {b.entries.toLocaleString()} {b.entries === 1 ? 'entry' : 'entries'}</small></span>
+        <ChevronRight size={16} className="shrink-0 text-slate-500"/>
+      </button>)}
+    </div>
+    {!matches.length && <p className="desk-empty">No matching books. Try the book ID or part of its title.</p>}
+    {matches.length > limit && <button className="btn-secondary my-5" onClick={() => setLimit(limit + 24)}>Show more books</button>}
+  </>
 }
 
 export default function Entities() {
@@ -57,60 +98,36 @@ export default function Entities() {
 
   // Filter/search state lives in the URL as query params so the view is
   // shareable. Replace mode — avoids polluting history with every keystroke.
-  const [search, setSearch] = useUrlState('search', '')
-  const [filterBook, setFilterBook] = useUrlState('book', '')
-  const [filterCat, setFilterCat] = useUrlState('cat', '')
-  const [filterChapter, setFilterChapter] = useUrlState('chapter', '')
-  const debouncedSearch = useDebouncedValue(search, 300)
-  const debouncedChapter = useDebouncedValue(filterChapter, 300)
-
-  // If URL filters are empty on first render but localStorage has a remembered
-  // value, block the initial fetch (query `enabled`) until the URL has been
-  // seeded. React-query's per-key caching already prevents the old
-  // stale-response overwrite race, but without the gate a wasteful unfiltered
-  // fetch would still fire and flash "all entities" before the seeded key
-  // takes over.
-  const [filtersReady, setFiltersReady] = useState(() => {
-    const url = new URLSearchParams(window.location.search)
-    const needsBookSeed = !url.get('book') && !!localStorage.getItem('entities_filterBook')
-    const needsCatSeed = !url.get('cat') && !!localStorage.getItem('entities_filterCat')
-    return !needsBookSeed && !needsCatSeed
-  })
-
-  // Seed URL from last-used filter on mount when no URL param is present.
-  // URL always wins when it has a value; localStorage is just a per-browser
-  // default so navigating away and back doesn't wipe the filter.
-  useEffect(() => {
-    if (!filterBook) {
-      const ls = localStorage.getItem('entities_filterBook')
-      if (ls) setFilterBook(ls)
+  const [params, setParams] = useSearchParams()
+  const search = params.get('search') || ''
+  const filterBook = params.get('book') || (search ? 'all' : '')
+  const filterCat = params.get('cat') || ''
+  const filterChapter = params.get('chapter') || ''
+  const sort = params.get('sort') || 'category'
+  const descending = params.get('dir') === 'desc'
+  const noted = params.has('noted')
+  const page = Math.max(1, parseInt(params.get('page')) || 1)
+  const debouncedSearch = useDebouncedValue(search.trim(), 250)
+  const debouncedChapter = useDebouncedValue(filterChapter, 250)
+  const filter = changes => {
+    const next = new URLSearchParams(params)
+    next.delete('page')
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value)
+      else next.delete(key)
     }
-    if (!filterCat) {
-      const ls = localStorage.getItem('entities_filterCat')
-      if (ls) setFilterCat(ls)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  // Once the URL reflects the seeded values, release the load gate.
+    setParams(next, { replace: true })
+  }
+  function choose(id) {
+    setParams(id ? { book: String(id) } : {})
+    setSelected(new Set())
+    setDuplicates(null)
+  }
   useEffect(() => {
-    if (filtersReady) return
-    const lsBook = localStorage.getItem('entities_filterBook') || ''
-    const lsCat = localStorage.getItem('entities_filterCat') || ''
-    const bookReady = !lsBook || filterBook === lsBook
-    const catReady = !lsCat || filterCat === lsCat
-    if (bookReady && catReady) setFiltersReady(true)
-  }, [filterBook, filterCat, filtersReady])
-
-  // Persist the current filter to localStorage so it survives page navigation.
-  useEffect(() => {
-    if (filterBook) localStorage.setItem('entities_filterBook', filterBook)
-    else localStorage.removeItem('entities_filterBook')
+    if (!/^\d+$/.test(filterBook)) return
+    const recent = (localStorage.getItem('t9.recentGlossaries') || '').split(',').filter(Boolean)
+    localStorage.setItem('t9.recentGlossaries', [...new Set([filterBook, ...recent])].slice(0, 4).join(','))
   }, [filterBook])
-  useEffect(() => {
-    if (filterCat) localStorage.setItem('entities_filterCat', filterCat)
-    else localStorage.removeItem('entities_filterCat')
-  }, [filterCat])
 
   // Modals — URL-driven so the back button closes them
   const addModal = useUrlModal('add', {
@@ -123,13 +140,14 @@ export default function Entities() {
 
   const prefillEntity = useMemo(() => {
     if (!addModal.isOpen) return null
-    const p = {}
+    const p = /^\d+$/.test(filterBook) ? { book_id: Number(filterBook) } : {}
+    if (filterCat) p.category = filterCat
     if (addModal.params.category) p.category = addModal.params.category
     if (addModal.params.untranslated) p.untranslated = addModal.params.untranslated
     if (addModal.params.translation) p.translation = addModal.params.translation
     if (addModal.params.book_id) p.book_id = parseInt(addModal.params.book_id, 10)
     return Object.keys(p).length ? p : null
-  }, [addModal.isOpen, addModal.params])
+  }, [addModal.isOpen, addModal.params, filterBook, filterCat])
 
   const [duplicates, setDuplicates] = useState(null)
   const [dupLoading, setDupLoading] = useState(false)
@@ -159,52 +177,42 @@ export default function Entities() {
   )
   const chapterFilterInvalid = debouncedChapter.trim() !== '' && chapterFilter === null
 
-  // Server-filtered entity list. The origin-chapter filter stays client-side
-  // (applied below), so it doesn't refetch — matching the old load() which
-  // filtered the response in place.
+  const directory = useQuery({ queryKey: ['entities', 'directory'], queryFn: api.glossaryDirectory })
+  const books = directory.data?.books || []
+  const book = books.find(b => String(b.id) === filterBook)
+  const all = filterBook === 'all'
+  const global = filterBook === 'global'
+  const ready = !!(book || global || (all && debouncedSearch)) && !chapterFilterInvalid
+  const request = {
+    book_id: global ? 'global' : book?.id, category: filterCat, search: debouncedSearch,
+    ...chapterParams(chapterFilter), sort, descending, noted,
+  }
   const entitiesQuery = useQuery({
-    queryKey: ['entities', { book: filterBook, cat: filterCat, search: debouncedSearch }],
-    queryFn: () => {
-      const params = {}
-      if (filterBook === 'global') params.global_only = true
-      else if (filterBook) params.book_id = parseInt(filterBook)
-      if (filterCat)  params.category = filterCat
-      if (debouncedSearch) params.search = debouncedSearch
-      return api.listEntities(params)
-    },
-    enabled: filtersReady,
+    queryKey: ['entities', request, page],
+    queryFn: () => api.listEntities({ ...request, limit: PAGE, offset: (page - 1) * PAGE, facets: true }),
+    enabled: ready,
   })
-  const loading = entitiesQuery.isPending
-  const entities = useMemo(() => {
-    let results = entitiesQuery.data?.entities || []
-    if (chapterFilter) {
-      results = results.filter(e => matchesOriginChapter(e, chapterFilter))
-    }
-    return results
-  }, [entitiesQuery.data, chapterFilter])
+  const loading = ready && entitiesQuery.isPending
+  const entities = ready ? entitiesQuery.data?.entities || [] : []
+  const total = ready ? entitiesQuery.data?.total || 0 : 0
   const invalidateEntities = () => queryClient.invalidateQueries({ queryKey: ['entities'] })
-
-  const editingEntity = editEntityModal.isOpen
-    ? entities.find(e => String(e.id) === editEntityModal.id) || null
-    : null
-
-  const booksQuery = useQuery({ queryKey: ['books', 'minimal'], queryFn: () => api.listBooksMinimal() })
-  const books = booksQuery.data?.books || []
-
-  // Book-specific categories when a (non-global) book filter is active
+  const editQuery = useQuery({
+    queryKey: ['entities', 'edit', editEntityModal.id],
+    queryFn: () => api.listEntities({ entity_id: editEntityModal.id, limit: 1 }),
+    enabled: editEntityModal.isOpen && !!editEntityModal.id,
+  })
+  const editingEntity = editEntityModal.isOpen ? editQuery.data?.entities[0] : null
   const bookCatsQuery = useQuery({
     queryKey: ['book-categories', filterBook],
-    queryFn: () => api.getBookCategories(parseInt(filterBook)),
-    enabled: !!filterBook && filterBook !== 'global',
+    queryFn: () => api.getBookCategories(book.id),
+    enabled: !!book,
   })
-  const bookCatsActive = filterBook && filterBook !== 'global'
-  const activeCategories = (bookCatsActive && bookCatsQuery.data?.categories) || DEFAULT_CATEGORIES
-  const categoryAttributes = (bookCatsActive && bookCatsQuery.data?.attributes) || null
+  const activeCategories = bookCatsQuery.data?.categories || DEFAULT_CATEGORIES
 
   // Clear the selection whenever the visible result set changes shape
   useEffect(() => {
     clearSelection()
-  }, [filterBook, filterCat, debouncedSearch, chapterFilter, clearSelection])
+  }, [filterBook, filterCat, debouncedSearch, chapterFilter, clearSelection, page, noted, sort, descending])
 
   const openDeleteModal = (payload) => {
     setPendingDeletePayload(payload)
@@ -260,10 +268,14 @@ export default function Entities() {
     } catch (e) { setError(e.message) }
   }
 
-  const handleExportJson = () => {
-    const grouped = {}
-    for (const e of entities) {
-      if (!grouped[e.category]) grouped[e.category] = {}
+  const handleExportJson = async () => {
+    let rows
+    try {
+      rows = (await api.listEntities(request)).entities
+    } catch (e) { setError(e.message); return }
+    const grouped = Object.create(null)
+    for (const e of rows) {
+      if (!grouped[e.category]) grouped[e.category] = Object.create(null)
       const data = {
         translation: e.translation || '',
         last_chapter: e.last_chapter || '',
@@ -320,35 +332,30 @@ export default function Entities() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [duplicatesModal.isOpen])
 
-  // Group entities by category for display (known categories first, then extras)
-  const grouped = useMemo(() => {
-    const result = {}
-    for (const cat of activeCategories) {
-      const catEntities = entities.filter(e => e.category === cat)
-      if (catEntities.length > 0) result[cat] = catEntities
-    }
-    // Include any extra categories from entities not in activeCategories
-    for (const e of entities) {
-      if (!activeCategories.includes(e.category)) {
-        if (!result[e.category]) result[e.category] = []
-        result[e.category].push(e)
-      }
-    }
-    return result
-  }, [entities, activeCategories])
-
-  const notedCount = useMemo(() => entities.filter(e => e.note).length, [entities])
+  const cols = [{key: 'category', label: 'Category'}, ...BASE_SORT_COLS.slice(0, 2),
+    {key: 'book', label: 'Book'}, GENDER_COL, ...BASE_SORT_COLS.slice(2)]
+  const bookNames = new Map(books.map(b => [b.id, b.title]))
+  const paging = <div className="flex items-center gap-3 text-xs text-slate-400">
+    <span aria-live="polite">{total ? ((page - 1) * PAGE + 1).toLocaleString() + '–' + Math.min(page * PAGE, total).toLocaleString() + ' of ' + total.toLocaleString() : '0 entries'}</span>
+    <button className="desk-pill" aria-label="Previous page" disabled={page <= 1} onClick={() => filter({page: page - 1})}><ChevronLeft size={14}/></button>
+    <button className="desk-pill" aria-label="Next page" disabled={page * PAGE >= total} onClick={() => filter({page: page + 1})}><ChevronRight size={14}/></button>
+  </div>
 
   return (
-    <div className="p-6 max-w-6xl mx-auto">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-5 flex-wrap gap-2">
-        <h1 className="text-lg font-semibold text-slate-200">Entities</h1>
+    <div className="desk-page">
+      <div className="desk-label mb-2">Library <span className="mx-1">/</span>
+        <button className="hover:text-white" onClick={() => choose('')}>Entities</button>
+      </div>
+      <div className="flex items-center justify-between mb-6 flex-wrap gap-4">
+        <div><h1 className="desk-title">{book?.title || (global ? 'Global entities' : all ? 'Search all books' : 'Entities')}</h1>
+          {!filterBook && <p className="mt-2 text-sm text-slate-400">Choose a book to browse names, translations and notes.</p>}
+        </div>
         <div className="flex gap-2 flex-wrap">
+          {filterBook && !all && <>
           <button
             className="btn-secondary flex items-center gap-1.5 text-xs disabled:opacity-50"
             onClick={handleExportJson}
-            disabled={entities.length === 0}
+            disabled={entities.length === 0 || all}
             title="Export currently filtered entities as JSON"
           >
             <Download size={13} /> Export JSON
@@ -356,79 +363,50 @@ export default function Entities() {
           <button
             className="btn-secondary flex items-center gap-1.5 text-xs disabled:opacity-50"
             onClick={handleCheckDuplicates}
-            disabled={dupLoading}
+            disabled={dupLoading || !ready || all}
           >
             {dupLoading ? <Loader2 size={13} className="animate-spin" /> : <AlertTriangle size={13} />}
             {dupLoading ? 'Checking…' : 'Check Duplicates'}
           </button>
+          </>}
           <button className="btn-primary flex items-center gap-1.5" onClick={() => addModal.open()}>
             <Plus size={14} /> Add Entity
           </button>
         </div>
       </div>
 
-      {/* Filters */}
-      <div className="flex gap-3 mb-5 flex-wrap">
-        <div className="relative flex-1 min-w-0 w-full sm:min-w-[200px]">
-          <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
-          <input
-            ref={searchRef}
-            className="input pl-8"
-            placeholder="Search…"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-          />
-        </div>
-        <BookPicker
-          className="w-full sm:w-64"
-          books={books}
-          value={filterBook}
-          onChange={setFilterBook}
-          extraOptions={[
-            { value: '', label: 'All Books' },
-            { value: 'global', label: 'Global Entities' },
-          ]}
-        />
-        <select className="input w-full sm:w-44" value={filterCat} onChange={e => setFilterCat(e.target.value)}>
+      {(error || entitiesQuery.error || directory.error || editQuery.error) && (
+        <p role="alert" className="text-rose-400 mb-4">{error || entitiesQuery.error?.message || directory.error?.message || editQuery.error?.message}</p>
+      )}
+      {!filterBook && (directory.isPending ? <Loader2 className="animate-spin"/> :
+        <Directory books={books} count={directory.data?.global_count || 0} choose={choose}/>)}
+      {filterBook && <>
+      <div className="desk-filters">
+        <BookPicker className="w-full sm:w-60" books={books} value={filterBook} onChange={choose}
+          extraOptions={[{ value: '', label: 'Book directory' }, {value: 'all', label: 'Search all books'}, {value: 'global', label: 'Global entities'}]}/>
+        <label className="desk-find grow"><Search size={16}/><input ref={searchRef} autoFocus type="search"
+          placeholder="Find a name, translation or note" value={search} onChange={e => filter({search:e.target.value})}/>
+          {search && <button aria-label="Clear search" onClick={() => filter({search:''})}><X size={15}/></button>}</label>
+        <select aria-label="Category" className="input !w-auto max-w-full" value={filterCat} onChange={e => filter({cat:e.target.value})}>
           <option value="">All categories</option>
-          {activeCategories.map(c => <option key={c} value={c}>{c}</option>)}
+          {[...new Set([...activeCategories, filterCat])].filter(Boolean).map(c => <option key={c}>{c}</option>)}
         </select>
-        <input
-          className={`input w-full sm:w-40${chapterFilterInvalid ? ' !border-rose-700' : ''}`}
-          placeholder="Origin ch. (>5, <10, 5-15)"
-          title="Filter by origin chapter. Examples: >5, <=10, 5-15, 7"
-          value={filterChapter}
-          onChange={e => setFilterChapter(e.target.value)}
-        />
+        <input className="input !w-36" placeholder="Origin ch. 5-15" aria-label="Origin chapter" title="Examples: >5, <=10, 5-15, 7"
+          value={filterChapter} onChange={e => filter({chapter:e.target.value})}/>
+        <button className="desk-pill" aria-pressed={noted} onClick={() => filter({noted: noted ? '' : '1'})}><StickyNote size={14}/> With notes</button>
       </div>
-
-      {(error || entitiesQuery.error) && (
-        <p className="text-rose-400 text-sm mb-4">{error || entitiesQuery.error.message}</p>
-      )}
-
-      {/* Summary bar */}
-      {!loading && entities.length > 0 && (
-        <div className="flex items-center gap-3 mb-4 text-xs text-slate-500 flex-wrap">
-          <span>{entities.length} entities</span>
-          <span className="text-slate-700">|</span>
-          {Object.entries(grouped).map(([cat, ents]) => (
-            <span key={cat} className="flex items-center gap-1">
-              <span {...catBadgeProps(cat, '!text-[10px] !px-1.5 !py-0')}>{cat}</span>
-              {ents.length}
-            </span>
-          ))}
-          {notedCount > 0 && (
-            <>
-              <span className="text-slate-700">|</span>
-              <span className="text-amber-500/70">{notedCount} noted</span>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Note-change audit — where model-written notes get a second look */}
-      {!loading && <NoteChangesPanel bookId={bookCatsActive ? parseInt(filterBook, 10) : null} />}
-
+      {book && <div className="flex items-center gap-4 flex-wrap text-sm text-indigo-300 my-4">
+        <Link to={'/studio?book=' + book.id}>Book studio →</Link>
+        <Link to={'/books/' + book.id}>Chapters</Link>
+        <span className="text-slate-400">{book.entries.toLocaleString()} entries in this book</span>
+      </div>}
+      {book && <NoteChangesPanel bookId={book.id}/>}
+      {ready && !loading && <div className="flex items-center justify-between flex-wrap gap-3 mb-3">
+        <div className="flex flex-wrap gap-2">
+          {Object.entries(entitiesQuery.data?.categories || {}).map(([cat,n]) =>
+            <button key={cat} onClick={() => filter({cat:filterCat ? '' : cat})} className="desk-pill" aria-pressed={filterCat === cat}>{cat} <b>{n}</b></button>)}
+        </div>{paging}
+      </div>}
       {/* Batch action bar */}
       {selected.size > 0 && (
         <div className="flex items-center gap-3 mb-4 px-4 py-2.5 rounded-lg bg-indigo-950/40 border border-indigo-800/50 flex-wrap">
@@ -448,30 +426,38 @@ export default function Entities() {
         </div>
       )}
 
-      {loading ? (
-        <div className="flex items-center gap-2 text-slate-400 text-sm">
-          <Loader2 size={14} className="animate-spin" /> Loading…
-        </div>
-      ) : entities.length === 0 ? (
-        <div className="card p-8 text-center text-slate-500">No entities found.</div>
-      ) : (
-        <div className="space-y-4">
-          {Object.entries(grouped).map(([cat, catEntities]) => (
-            <CategorySection
-              key={cat}
-              category={cat}
-              gendered={isGenderedCategory(cat, categoryAttributes)}
-              entities={catEntities}
-              onEdit={(ent) => editEntityModal.open(ent.id)}
-              onDelete={handleDelete}
-              defaultOpen={!!debouncedSearch || !!filterCat || !!chapterFilter}
-              selected={selected}
-              onToggleSelect={toggleSelect}
-              onSetSelected={setSelected}
-            />
-          ))}
-        </div>
-      )}
+      {!ready ? <div className="desk-empty">{chapterFilterInvalid ? 'Use a chapter number, range (5-15) or comparison (>5).' :
+        all ? 'Enter a search term to look across book and global glossaries.' : directory.isPending ? 'Loading books…' : 'Choose an available book.'}</div>
+        : loading ? <Loader2 className="animate-spin"/> : !entities.length ?
+          <div className="desk-empty">No entries here. <button className="text-indigo-300" onClick={() => choose(filterBook)}>Reset filters</button></div>
+        : <div className="desk-table"><table><thead><tr>
+          <th><input type="checkbox" aria-label="Select this page" checked={entities.every(e => selected.has(e.id))}
+            onChange={e => setSelected(new Set(e.target.checked ? entities.map(e => e.id) : []))}/></th>
+          {cols.map(c => <th key={c.key}><button onClick={() => filter({sort:c.key, dir:sort === c.key && !descending ? 'desc' : ''})}>
+            {c.label}<SortIcon col={c.key} sortCol={sort} sortDir={descending ? 'desc' : 'asc'}/></button></th>)}
+          <th>Actions</th>
+        </tr></thead><tbody>
+          {entities.map(e => <tr key={e.id} data-selected={selected.has(e.id)}>
+            <td><input type="checkbox" aria-label={'Select ' + e.untranslated} checked={selected.has(e.id)} onChange={() => toggleSelect(e.id)}/></td>
+            <td><span {...catBadgeProps(e.category)}>{e.category}</span>
+            </td>
+            <td><button className="text-left hover:text-indigo-300" onClick={() => editEntityModal.open(e.id)}>{e.untranslated}</button></td>
+            <td>{e.translation}{e.note && <details><summary>Note</summary>{e.note}</details>}</td>
+            <td className="desk-owner">
+              <button className="text-left text-indigo-300 hover:underline"
+                onClick={() => filter({book: e.book_id ?? 'global'})}>
+                {e.book_id == null ? 'Global' : <>{bookNames.get(e.book_id) || 'Book'} <span className="text-slate-400">#{e.book_id}</span></>}
+              </button>
+            </td>
+            <td>{e.gender || '—'}</td><td>{e.origin_chapter ?? '—'}</td><td>{e.last_chapter ?? '—'}</td>
+            <td><div className="flex">
+              <button className="btn-ghost p-2" aria-label={'Edit ' + e.untranslated} onClick={() => editEntityModal.open(e.id)}><Edit2 size={14}/></button>
+              <button className="btn-ghost p-2 hover:text-rose-400" aria-label={'Delete ' + e.untranslated} onClick={() => handleDelete(e.id)}><Trash2 size={14}/></button>
+            </div></td>
+          </tr>)}
+        </tbody></table></div>}
+      {total > PAGE && <div className="flex justify-end mt-4">{paging}</div>}
+      </>}
 
       {/* Modals */}
       {(addModal.isOpen || editingEntity) && (
@@ -689,163 +675,6 @@ function SortIcon({ col, sortCol, sortDir }) {
   return sortDir === 'asc'
     ? <ChevronUp size={11} className="text-indigo-400 ml-1 inline-block" />
     : <ChevronDown size={11} className="text-indigo-400 ml-1 inline-block" />
-}
-
-function CategorySection({ category, gendered, entities, onEdit, onDelete, defaultOpen, selected, onToggleSelect, onSetSelected }) {
-  const [open, setOpen] = useState(defaultOpen)
-  const [showAll, setShowAll] = useState(false)
-  const [sortCol, setSortCol] = useState(null)
-  const [sortDir, setSortDir] = useState('asc')
-  const showGender = gendered
-  const cols = showGender
-    ? [BASE_SORT_COLS[0], BASE_SORT_COLS[1], GENDER_COL, BASE_SORT_COLS[2]]
-    : BASE_SORT_COLS
-
-  const catSelectedCount = entities.filter(e => selected.has(e.id)).length
-  const allCatSelected = catSelectedCount === entities.length && entities.length > 0
-  const toggleCategorySelect = () => {
-    const catIds = entities.map(e => e.id)
-    onSetSelected(prev => {
-      const next = new Set(prev)
-      if (allCatSelected) {
-        catIds.forEach(id => next.delete(id))
-      } else {
-        catIds.forEach(id => next.add(id))
-      }
-      return next
-    })
-  }
-
-  // Reset open state when defaultOpen changes (e.g. search activates)
-  useEffect(() => { setOpen(defaultOpen) }, [defaultOpen])
-
-  const handleSort = (col) => {
-    if (sortCol === col) {
-      setSortDir(d => d === 'asc' ? 'desc' : 'asc')
-    } else {
-      setSortCol(col)
-      setSortDir('asc')
-    }
-  }
-
-  // Sort with noted entities pinned to top
-  const sorted = useMemo(() => {
-    const arr = [...entities]
-    arr.sort((a, b) => {
-      // Noted entities always first
-      const aNoted = a.note ? 1 : 0
-      const bNoted = b.note ? 1 : 0
-      if (aNoted !== bNoted) return bNoted - aNoted
-
-      if (!sortCol) return 0
-      const av = a[sortCol] ?? ''
-      const bv = b[sortCol] ?? ''
-      if (sortCol === 'last_chapter' || sortCol === 'origin_chapter') {
-        const an = Number(av) || 0
-        const bn = Number(bv) || 0
-        return sortDir === 'asc' ? an - bn : bn - an
-      }
-      const cmp = String(av).localeCompare(String(bv), undefined, { sensitivity: 'base' })
-      return sortDir === 'asc' ? cmp : -cmp
-    })
-    return arr
-  }, [entities, sortCol, sortDir])
-
-  const isTruncated = !showAll && sorted.length > TRUNCATE_LIMIT
-  const visible = isTruncated ? sorted.slice(0, TRUNCATE_LIMIT) : sorted
-  const notedCount = entities.filter(e => e.note).length
-
-  return (
-    <div className="card overflow-hidden overflow-x-auto">
-      <button
-        className="w-full flex items-center justify-between px-4 py-3 border-b border-slate-700 hover:bg-slate-750"
-        onClick={() => setOpen(v => !v)}
-      >
-        <div className="flex items-center gap-2">
-          <span {...catBadgeProps(category)}>{category}</span>
-          <span className="text-xs text-slate-500">{entities.length} entries</span>
-          {notedCount > 0 && (
-            <span className="text-xs text-amber-500/60">{notedCount} noted</span>
-          )}
-        </div>
-        <ChevronDown size={14} className={`text-slate-500 transition-transform ${open ? '' : '-rotate-90'}`} />
-      </button>
-
-      {open && (
-        <>
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-xs text-slate-500 border-b border-slate-700">
-                <th className="pl-4 pr-1 py-2 w-8">
-                  <button className="flex items-center hover:text-slate-300" onClick={toggleCategorySelect}>
-                    {allCatSelected
-                      ? <CheckSquare size={14} className="text-indigo-400" />
-                      : catSelectedCount > 0
-                        ? <CheckSquare size={14} className="text-indigo-400/40" />
-                        : <Square size={14} />}
-                  </button>
-                </th>
-                {cols.map(({ key, label }) => (
-                  <th key={key} className="text-left px-4 py-2 font-medium">
-                    <button
-                      className="flex items-center hover:text-slate-300 transition-colors"
-                      onClick={() => handleSort(key)}
-                    >
-                      {label}
-                      <SortIcon col={key} sortCol={sortCol} sortDir={sortDir} />
-                    </button>
-                  </th>
-                ))}
-                <th className="px-4 py-2" />
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map(e => (
-                <tr key={e.id} className={`cv-auto border-b border-slate-800 last:border-0 hover:bg-slate-750/50${selected.has(e.id) ? ' !bg-indigo-950/30' : ''}${e.note ? ' bg-amber-950/10' : ''}`}>
-                  <td className="pl-4 pr-1 py-2 w-8">
-                    <button className="flex items-center" onClick={() => onToggleSelect(e.id)}>
-                      {selected.has(e.id)
-                        ? <CheckSquare size={14} className="text-indigo-400" />
-                        : <Square size={14} className="text-slate-600" />}
-                    </button>
-                  </td>
-                  <td className="px-4 py-2 font-mono text-slate-300">
-                    {e.note && <Pin size={10} className="inline-block text-amber-500/50 mr-1.5 -mt-0.5" />}
-                    {e.untranslated}
-                  </td>
-                  <td className="px-4 py-2 text-slate-200">
-                    <span>{e.translation}</span>
-                    {e.note && <span className="ml-2 text-xs text-amber-500/50 italic">{e.note}</span>}
-                  </td>
-                  {showGender && <td className="px-4 py-2 text-xs text-slate-500">{e.gender || '—'}</td>}
-                  <td className="px-4 py-2 text-xs text-slate-500">{e.origin_chapter || '—'}</td>
-                  <td className="px-4 py-2 text-xs text-slate-500">{e.last_chapter || '—'}</td>
-                  <td className="px-4 py-2">
-                    <div className="flex gap-1 justify-end">
-                      <button className="btn-ghost p-1" onClick={() => onEdit(e)}>
-                        <Edit2 size={12} />
-                      </button>
-                      <button className="btn-ghost p-1 hover:text-rose-400" onClick={() => onDelete(e.id)}>
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {isTruncated && (
-            <button
-              className="w-full py-2 text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-750/50 transition-colors"
-              onClick={() => setShowAll(true)}
-            >
-              Show all {sorted.length} ({sorted.length - TRUNCATE_LIMIT} more)
-            </button>
-          )}
-        </>
-      )}
-    </div>
-  )
 }
 
 function BatchCategoryModal({ count, categories, onClose, onConfirm }) {

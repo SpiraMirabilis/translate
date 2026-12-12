@@ -119,17 +119,17 @@ export default function ChapterEditor() {
 
   // Retranslation state — URL flag + local payload (text+lineIndex can't live
   // in the URL because partial selections aren't reconstructable from indices)
-  const retranslateModalUrl = useUrlModal('retranslate')
+  const { open: showRetranslate, close: hideRetranslate, isOpen: retranslating } = useUrlModal('retranslate')
   const [retranslatePayload, setRetranslatePayload] = useState(null) // { text, lineIndex }
-  const retranslateModal = retranslateModalUrl.isOpen ? retranslatePayload : null
+  const retranslateModal = retranslating ? retranslatePayload : null
   const openRetranslateModal = useCallback((payload) => {
     setRetranslatePayload(payload)
-    retranslateModalUrl.open()
-  }, [retranslateModalUrl.open])
+    showRetranslate()
+  }, [showRetranslate])
   const closeRetranslateModal = useCallback(() => {
     setRetranslatePayload(null)
-    retranslateModalUrl.close()
-  }, [retranslateModalUrl.close])
+    hideRetranslate()
+  }, [hideRetranslate])
   const [annotations, setAnnotations] = useState({})
 
   // Entity edit modal — id in URL, entity object looked up from `entities`
@@ -243,7 +243,7 @@ export default function ChapterEditor() {
       .catch(e => { if (!cancelled) setError(e.message) })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [bookId, chapterNum])
+  }, [bookId, chapterNum, clearUndoInfo])
 
   // Fetch WP publish status for this chapter
   const [wpConfigured, setWpConfigured] = useState(false)
@@ -266,6 +266,20 @@ export default function ChapterEditor() {
 
   // Open search bar from URL params (e.g. from global search modal)
   var searchParamsApplied = useRef(false)
+  useEffect(() => {
+    const line = Number(searchParams.get('line'))
+    if (loading || line < 1 || !Number.isInteger(line)) return
+    const area = textareaRef.current
+    if (!area) return
+    const start = textLines.slice(0, line - 1).reduce((n, t) => n + t.length + 1, 0)
+    area.focus()
+    area.setSelectionRange(start, start + (textLines[line - 1]?.length || 0))
+    area.scrollTop = area.scrollHeight * (line - 1) / textLines.length - area.clientHeight / 3
+    const next = new URLSearchParams(searchParams)
+    next.delete('line')
+    setSearchParams(next, { replace: true })
+  }, [loading, searchParams, setSearchParams, textLines])
+
   useEffect(function applyUrlSearch() {
     if (loading || searchParamsApplied.current) return
     var q = searchParams.get('search')
@@ -282,7 +296,7 @@ export default function ChapterEditor() {
     search.setIsRegex(regex)
     search.setIsBookWide(bookWide)
     search.open()
-  }, [loading])
+  }, [loading, searchParams, setSearchParams, search])
 
   // Unsaved-changes guard: beforeunload + in-app navigation blocker.
   useUnsavedGuard(dirty)
@@ -425,19 +439,20 @@ export default function ChapterEditor() {
     }
   }, [text, measureLineHeightsNow, measureLineHeights])
 
+  const { searchBook, updateChapterMatches, syncBookIndexToChapter } = search
   // Recompute chapter-level search matches when inputs change
   const searchDebounceRef = useRef(null)
   const prevIsBookWide = useRef(search.isBookWide)
 
   useEffect(() => {
     if (!search.isOpen || !search.query) {
-      search.searchBook(bookId, '')
-      search.updateChapterMatches('', '', [], 'both', false)
+      searchBook(bookId, '')
+      updateChapterMatches('', '', [], 'both', false)
       return
     }
 
     // Always compute local chapter matches instantly
-    search.updateChapterMatches(search.query, text, untranslatedLines, search.scope, search.isRegex)
+    updateChapterMatches(search.query, text, untranslatedLines, search.scope, search.isRegex)
 
     // Book-wide search: fire immediately when toggling on, debounce for query changes
     if (search.isBookWide) {
@@ -445,35 +460,40 @@ export default function ChapterEditor() {
       clearTimeout(searchDebounceRef.current)
       if (justToggledOn) {
         // Immediate search when toggling book-wide on
-        search.searchBook(bookId, search.query, search.scope, search.isRegex)
+        searchBook(bookId, search.query, search.scope, search.isRegex)
       } else {
         searchDebounceRef.current = setTimeout(() => {
-          search.searchBook(bookId, search.query, search.scope, search.isRegex)
+          searchBook(bookId, search.query, search.scope, search.isRegex)
         }, 300)
       }
     }
 
     prevIsBookWide.current = search.isBookWide
     return () => clearTimeout(searchDebounceRef.current)
-  }, [search.isOpen, search.query, search.scope, search.isRegex, search.isBookWide, text, untranslatedLines, bookId])
+  }, [search.isOpen, search.query, search.scope, search.isRegex, search.isBookWide, text, untranslatedLines, bookId, searchBook, updateChapterMatches])
 
   // After navigating to a new chapter in book-wide mode, sync the book index
   useEffect(() => {
     if (search.isOpen && search.isBookWide && search.bookMatchOrder.length > 0) {
-      search.syncBookIndexToChapter(parseInt(chapterNum))
+      syncBookIndexToChapter(parseInt(chapterNum))
     }
-  }, [chapterNum, search.bookMatchOrder])
+  }, [chapterNum, search.bookMatchOrder, search.isOpen, search.isBookWide, syncBookIndexToChapter])
+
+  // Unsaved-changes confirmation is handled by the useBlocker guard above.
+  const goToChapter = useCallback((num) => {
+    navigate(`/books/${bookId}/chapters/${num}/edit`)
+  }, [navigate, bookId])
 
   // Search handlers
   const handleSearchNext = useCallback(() => {
     const result = search.nextMatch(parseInt(chapterNum))
     if (result?.navigateTo) goToChapter(result.navigateTo)
-  }, [search, chapterNum])
+  }, [search, chapterNum, goToChapter])
 
   const handleSearchPrev = useCallback(() => {
     const result = search.prevMatch(parseInt(chapterNum))
     if (result?.navigateTo) goToChapter(result.navigateTo)
-  }, [search, chapterNum])
+  }, [search, chapterNum, goToChapter])
 
   // Book search reports Python code-point offsets. Use the corresponding
   // local match for JS string edits and highlighting (UTF-16, trimmed lines).
@@ -574,8 +594,18 @@ export default function ChapterEditor() {
           return
         }
         if (!plan.plan_id) throw new Error('Missing replacement preview. Reload and try again.')
+        const chapters = plan.chapters || []
+        const risks = chapters.flatMap(c => c.orphan_risk.map(a => 'Ch. ' + c.chapter + ' · ' + a))
+        const titles = chapters.filter(c => c.title_change).map(c => 'Ch. ' + c.chapter + ' · ' + c.title_change.join(' → '))
+        const sample = list => list.slice(0, 5).join('\n') + (list.length > 5 ? '\n…' : '')
+        const details = [
+          chapters.length && 'Chapters ' + chapters.slice(0, 20).map(c => c.chapter).join(', ') + (chapters.length > 20 ? '…' : ''),
+          titles.length && sample(titles),
+          risks.length && risks.length + ' footnotes may lose their anchors\n' + sample(risks),
+          ...(plan.samples || []).slice(0, 2).map(s => s.before.slice(0, 120) + ' → ' + s.after.slice(0, 120)),
+        ].filter(Boolean).join('\n\n')
         if (!window.confirm('Replace ' + plan.total_replacements + ' body matches and ' +
-          plan.title_replacements + ' title matches across ' + plan.affected_chapters + ' chapters?')) return
+          plan.title_replacements + ' title matches across ' + plan.affected_chapters + ' chapters?\n\n' + details)) return
         const result = await api.replaceInBook(id, { ...body, plan_id: plan.plan_id })
         if (current.current.draftKey !== draftKey) return
         clearUndoInfo()
@@ -654,7 +684,7 @@ export default function ChapterEditor() {
       ta.scrollTop = Math.max(0, targetScroll)
       applyOverlayScroll(ta.scrollTop)
     }
-  }, [currentChapterActiveMatch, search.isOpen, applyOverlayScroll])
+  }, [currentChapterActiveMatch, search.isOpen, applyOverlayScroll, textLines.length])
 
   // Compute search matches for highlighting in the current chapter view
   const chineseSearchMatches = useMemo(() => {
@@ -936,21 +966,22 @@ export default function ChapterEditor() {
   }, [])
 
   // ── Entity editing ───────────────────────────────────────────────
+  const { open: openEntity, close: closeEntity } = entityModalUrl
   const handleEntityClick = useCallback((matcherEntity) => {
     // Find the full entity record (with id) from our loaded entities list
     const full = entities.find(e =>
       e.untranslated === matcherEntity.untranslated && e.category === matcherEntity.category
     )
-    if (full) entityModalUrl.open(full.id)
-  }, [entityModalUrl.open, entities])
+    if (full) openEntity(full.id)
+  }, [openEntity, entities])
 
   const handleEntitySaved = useCallback(() => {
-    entityModalUrl.close()
+    closeEntity()
     // Reload entities to reflect changes
     api.listEntities({ book_id: parseInt(bookId), include_global: true })
       .then(res => setEntities(res.entities || []))
       .catch(() => {})
-  }, [entityModalUrl.close, bookId])
+  }, [closeEntity, bookId])
 
   const lineCount = textLines.length
   const wordCount = text.trim() ? text.trim().split(/\s+/).length : 0
@@ -960,11 +991,6 @@ export default function ChapterEditor() {
   const chapterIdx = chapterList.indexOf(parseInt(chapterNum))
   const prevChapter = chapterIdx > 0 ? chapterList[chapterIdx - 1] : null
   const nextChapter = chapterIdx >= 0 && chapterIdx < chapterList.length - 1 ? chapterList[chapterIdx + 1] : null
-
-  // Unsaved-changes confirmation is handled by the useBlocker guard above.
-  const goToChapter = (num) => {
-    navigate(`/books/${bookId}/chapters/${num}/edit`)
-  }
 
   const commitChapterNumber = async () => {
     const parsed = parseInt(chapterNumDraft, 10)
@@ -1357,7 +1383,7 @@ export default function ChapterEditor() {
                                      hover:brightness-150 transition-all"
                           style={{ backgroundColor: colors.bg, borderBottom: `1px dashed ${colors.border}` }}
                           title={`${ent.category} — click to edit`}
-                          onClick={() => entityModalUrl.open(ent.id)}
+                          onClick={() => openEntity(ent.id)}
                         >
                           <span className="text-slate-400">{ent.untranslated}</span>
                           <span className="text-slate-600">→</span>
@@ -1548,7 +1574,7 @@ export default function ChapterEditor() {
       {editingEntity && (
         <EntityFormModal
           entity={editingEntity}
-          onClose={entityModalUrl.close}
+          onClose={closeEntity}
           onSaved={handleEntitySaved}
         />
       )}

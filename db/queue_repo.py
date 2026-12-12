@@ -2,6 +2,7 @@ import json
 import os
 import datetime
 import socket
+from db.results import QueueClaim
 import traceback
 from modules import apply_source_ingest, apply_source_module
 
@@ -418,7 +419,7 @@ class QueueRepo:
             self.logger.error(f"Error getting book for queue item {queue_id}: {e}")
             return None
 
-    def claim_next_queue_item(self, book_id=None, worker_id=None, *, queue_id=None):
+    def claim_next_queue_item(self, book_id=None, worker_id=None, *, queue_id=None) -> QueueClaim | None:
         """
         Atomically claim the next queued item for processing.
 

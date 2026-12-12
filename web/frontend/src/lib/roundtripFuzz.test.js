@@ -189,11 +189,8 @@ describe('round-trip fuzz (prose-shaped — must pass)', () => {
       if (!rt.ok) {
         const min = minimize(doc)
         const mrt = roundTrip(min)
-        // eslint-disable-next-line no-console
         console.log('PROSE FUZZ FAILURE at', i, JSON.stringify(min), JSON.stringify(mrt.lines))
-        // eslint-disable-next-line no-console
         console.log('canon(doc):    ', JSON.stringify(normalizeDoc(min)))
-        // eslint-disable-next-line no-console
         console.log('canon(reparse):', JSON.stringify(normalizeDoc(linesToDoc(mrt.lines).doc)))
       }
       expect(rt.ok, `prose iteration ${i}`).toBe(true)
@@ -253,15 +250,10 @@ describe('round-trip fuzz (rich tables — must pass)', () => {
       const doc = randTableDoc(rnd)
       const rt = roundTrip(doc)
       if (!rt.ok) {
-        // eslint-disable-next-line no-console
         console.log('TABLE FUZZ FAILURE at', i, JSON.stringify(doc))
-        // eslint-disable-next-line no-console
         console.log('lines:', JSON.stringify(rt.lines))
-        // eslint-disable-next-line no-console
         console.log('warnings:', rt.warnings, 'unsupported:', rt.unsupported)
-        // eslint-disable-next-line no-console
         console.log('canon(doc):    ', JSON.stringify(normalizeDoc(doc)))
-        // eslint-disable-next-line no-console
         console.log('canon(reparse):', JSON.stringify(normalizeDoc(linesToDoc(rt.lines).doc)))
       }
       expect(rt.ok, `table iteration ${i}`).toBe(true)
@@ -283,19 +275,13 @@ describe.skip('round-trip fuzz (adversarial — known-open corner)', () => {
       if (!rt.ok) {
         const min = minimize(doc)
         const mrt = roundTrip(min)
-        // eslint-disable-next-line no-console
         console.log('FUZZ FAILURE at iteration', i)
-        // eslint-disable-next-line no-console
         console.log('minimal doc:', JSON.stringify(min))
         const cps = JSON.stringify(min).split('').map((c) => c.codePointAt(0))
           .filter((cp) => cp > 126).map((cp) => 'U+' + cp.toString(16).toUpperCase())
-        // eslint-disable-next-line no-console
         console.log('non-ascii codepoints:', cps.join(' ') || '(none)')
-        // eslint-disable-next-line no-console
         console.log('minimal lines:', JSON.stringify(mrt.lines))
-        // eslint-disable-next-line no-console
         console.log('canon(doc):    ', JSON.stringify(normalizeDoc(min)))
-        // eslint-disable-next-line no-console
         console.log('canon(reparse):', JSON.stringify(normalizeDoc(linesToDoc(mrt.lines).doc)))
       }
       expect(rt.ok, `iteration ${i}`).toBe(true)

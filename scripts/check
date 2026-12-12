@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Reproduce a clean checkout without reading local databases, secrets or build output.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$work"
+cd "$work"
+unset SQLITE_PATH T9_HOME PYTHONPATH
+export DB_BACKEND=sqlite
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt -r web/requirements_web.txt pytest pytest-xdist
+(
+  cd web/frontend
+  npm ci --no-audit --no-fund
+  npm run build
+  npm test -- --maxWorkers=1
+  npm run lint
+)
+python -m pytest -o addopts='' -q --tb=short

@@ -254,7 +254,7 @@ def format_ip_label(ip: str, info: dict) -> str:
 # Orchestrator
 # ---------------------------------------------------------------------------
 
-def _query_reader_log(conn, cutoff: str):
+def _query_reader_log(conn, cutoff: str, book_id=None):
     """Fetch (book_id, chapter_number, ip) rows since cutoff plus book titles."""
     cursor = conn.cursor()
     cursor.execute("SELECT id, title FROM books")
@@ -262,15 +262,16 @@ def _query_reader_log(conn, cutoff: str):
 
     cursor.execute(
         "SELECT book_id, chapter_number, ip, viewed_at "
-        "FROM reader_log WHERE viewed_at >= ? ORDER BY ip, viewed_at",
-        (cutoff,),
+        "FROM reader_log WHERE viewed_at >= ?" +
+        (" AND book_id=?" if book_id is not None else "") + " ORDER BY ip, viewed_at",
+        (cutoff, book_id) if book_id is not None else (cutoff,),
     )
     rows = cursor.fetchall()
     return rows, book_titles
 
 
 def collect_reader_stats(db_manager, duration_str: str, group_by: str = "ip",
-                         resolve: bool = True) -> dict:
+                         resolve: bool = True, book_id=None) -> dict:
     """Aggregate reader_log activity and return a JSON-ready dict.
 
     db_manager must expose get_connection() returning a sqlite3.Connection-like
@@ -293,7 +294,7 @@ def collect_reader_stats(db_manager, duration_str: str, group_by: str = "ip",
 
     conn = db_manager.get_connection()
     try:
-        rows, book_titles = _query_reader_log(conn, cutoff)
+        rows, book_titles = _query_reader_log(conn, cutoff, book_id)
     finally:
         conn.close()
 

@@ -60,7 +60,7 @@ export default function Books() {
   // WsQueryBridge invalidates ['books'] / ['chapters'] on translation events,
   // so no manual reload chains are needed here.
   const booksQuery = useQuery({ queryKey: ['books'], queryFn: () => api.listBooks() })
-  const books = booksQuery.data?.books || []
+  const books = useMemo(() => booksQuery.data?.books || [], [booksQuery.data])
   const loading = booksQuery.isPending
 
   // Book-list filter. Kept in sessionStorage so it survives expanding a book

@@ -1,3 +1,4 @@
+import '../admin.css'
 import { useState, useEffect } from 'react'
 import { Outlet, NavLink } from 'react-router-dom'
 import PromptHost from './jobs/PromptHost'
@@ -6,12 +7,13 @@ import { useJobs } from '../hooks/useJobs'
 import { useWs, useSite } from '../App'
 import { api } from '../services/api'
 import {
-  Languages, BookOpen, Database, ListChecks, Settings, HelpCircle, Wifi, WifiOff, Menu, X, ScrollText, MessageSquarePlus, MessageSquare, Users, Asterisk, Flag, CloudDownload, Newspaper
+  PanelLeft, Layers, Languages, BookOpen, Database, ListChecks, Settings, HelpCircle, Wifi, WifiOff, Menu, X, ScrollText, MessageSquarePlus, MessageSquare, Users, Asterisk, Flag, CloudDownload, Newspaper
 } from 'lucide-react'
 
 const nav = [
   { to: '/',                icon: Languages,        label: 'Translate',       badgeKey: 'jobs' },
   { to: '/books',           icon: BookOpen,          label: 'Books'           },
+  { to: '/studio',          icon: Layers,            label: 'Book studio'     },
   { to: '/entities',        icon: Database,          label: 'Entities'        },
   { to: '/queue',           icon: ListChecks,        label: 'Queue'           },
   { to: '/scraping',        icon: CloudDownload,     label: 'Scraping',        badgeKey: 'scrape' },
@@ -27,6 +29,7 @@ const nav = [
 ]
 
 export default function Layout() {
+  const [compact, setCompact] = useState(() => localStorage.getItem('adminCompact') === 'yes')
   const { connected } = useWs()
   const { site_name } = useSite()
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -80,7 +83,7 @@ export default function Layout() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden">
+    <div className="admin-shell flex h-screen overflow-hidden">
       {/* Mobile top bar */}
       <div className="md:hidden fixed top-0 left-0 right-0 z-40 flex items-center justify-between px-3 py-2 bg-slate-950 border-b border-slate-800">
         <div className="text-indigo-400 font-bold font-mono text-lg select-none">{site_name}</div>
@@ -90,7 +93,7 @@ export default function Layout() {
               ? <Wifi size={14} className="text-emerald-400" />
               : <WifiOff size={14} className="text-rose-400 animate-pulse" />}
           </div>
-          <button className="text-slate-300 p-1" onClick={() => setMobileOpen(v => !v)}>
+          <button aria-label="Toggle navigation" className="text-slate-300 p-1" onClick={() => setMobileOpen(v => !v)}>
             {mobileOpen ? <X size={20} /> : <Menu size={20} />}
           </button>
         </div>
@@ -99,7 +102,7 @@ export default function Layout() {
       {/* Mobile nav overlay */}
       {mobileOpen && (
         <div className="md:hidden fixed inset-0 z-30 bg-black/60" onClick={() => setMobileOpen(false)}>
-          <div className="absolute top-12 left-0 right-0 bg-slate-950 border-b border-slate-800 py-2" onClick={e => e.stopPropagation()}>
+          <div className="absolute top-12 left-0 right-0 bottom-0 overflow-y-auto bg-slate-950 border-b border-slate-800 py-2" onClick={e => e.stopPropagation()}>
             {nav.map(({ to, icon: Icon, label, badgeKey }) => (
               <NavLink
                 key={to}
@@ -126,43 +129,39 @@ export default function Layout() {
         </div>
       )}
 
-      {/* Desktop sidebar */}
-      <aside className="hidden md:flex w-14 flex-col items-center py-4 gap-1 bg-slate-950 border-r border-slate-800 shrink-0">
-        {/* Logo */}
-        <div className="mb-4 text-indigo-400 font-bold font-mono text-lg select-none">{site_name}</div>
-
-        {nav.map(({ to, icon: Icon, label, badgeKey }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={to === '/'}
-            title={label}
-            className={({ isActive }) =>
-              `relative w-10 h-10 flex items-center justify-center rounded-lg transition-colors
-               ${isActive
-                 ? 'bg-indigo-600 text-white'
-                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'}`
-            }
-          >
-            <Icon size={18} />
-            {badgeKey && badges[badgeKey] > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-rose-500 text-white text-[10px] font-bold px-1">
-                {badges[badgeKey] > 99 ? '99+' : badges[badgeKey]}
-              </span>
-            )}
-          </NavLink>
-        ))}
-
-        {/* Connection indicator */}
-        <div className="mt-auto" title={connected ? 'Connected' : 'Reconnecting…'}>
-          {connected
-            ? <Wifi size={14} className="text-emerald-400" />
-            : <WifiOff size={14} className="text-rose-400 animate-pulse" />}
+      <aside className={'desk-sidebar hidden md:flex ' + (compact ? 'compact' : '')}>
+        <div className="desk-brand">
+          {!compact && <><span><BookOpen size={20}/></span><strong className="truncate">{site_name}</strong></>}
+          <button aria-label="Toggle sidebar" className="p-2 hover:text-white" onClick={() => {
+            setCompact(!compact)
+            localStorage.setItem('adminCompact', compact ? 'no' : 'yes')
+          }}><PanelLeft size={16}/></button>
+        </div>
+        <nav aria-label="Administration" className="grow overflow-y-auto">
+          {Object.entries({
+            Workspace: ['/', '/books', '/entities', '/studio', '/footnotes'],
+            Production: ['/queue', '/scraping', '/novelupdates'],
+            Community: ['/comments', '/error-reports', '/recommendations', '/reader-stats'],
+            System: ['/api-logs', '/settings', '/help'],
+          }).map(([title, paths]) => <section key={title}>
+            {!compact && <h2 className="desk-label">{title}</h2>}
+            {paths.map(path => {
+              const { to, icon: Icon, label, badgeKey } = nav.find(n => n.to === path)
+              return <NavLink key={to} to={to} end={to === '/'} title={label} aria-label={label}>
+                <Icon size={17}/>{!compact && label}
+                {badges[badgeKey] > 0 && <small>{badges[badgeKey] > 99 ? '99+' : badges[badgeKey]}</small>}
+              </NavLink>
+            })}
+          </section>)}
+        </nav>
+        <div className="desk-status" title={connected ? 'Connected' : 'Reconnecting'}>
+          <i className={connected ? 'bg-emerald-400' : 'bg-orange-400'}/>
+          {!compact && (connected ? 'Connected' : 'Reconnecting…')}
         </div>
       </aside>
 
       {/* Main */}
-      <main className="flex-1 overflow-y-auto pt-12 md:pt-0">
+      <main className="min-w-0 flex-1 overflow-y-auto pt-12 md:pt-0">
         <Outlet />
       </main>
 

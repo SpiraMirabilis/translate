@@ -119,7 +119,7 @@ export default function Recommendations() {
       queryClient.invalidateQueries({ queryKey: ['rec-emails', id] })
       invalidate()
     } catch (e) {
-      setEmailState(prev => ({ ...prev, [id]: { sending: false, result: { ok: false, text: 'Request failed.' } } }))
+      setEmailState(prev => ({ ...prev, [id]: { sending: false, result: { ok: false, text: e.message || 'Request failed.' } } }))
     }
   }
 

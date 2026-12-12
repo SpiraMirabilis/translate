@@ -1,3 +1,4 @@
+import { resolveChapter } from '../lib/readerAnchors'
 import { useState, useEffect, useMemo, lazy, Suspense } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link, useNavigate } from 'react-router-dom'
@@ -78,7 +79,7 @@ export default function BookDetail() {
       ? {
           initialData: {
             chapters: inlineBook.data.chapters.map(c =>
-              Array.isArray(c) ? { chapter: c[0], title: c[1] ?? null } : c
+              Array.isArray(c) ? { chapter: c[0], title: c[1] ?? null, id: c[2] } : c
             ),
           },
           initialDataUpdatedAt: inlineBook.at,
@@ -89,7 +90,7 @@ export default function BookDetail() {
   const chapters = useMemo(() => chaptersQuery.data?.chapters || [], [chaptersQuery.data])
 
   // Count the visit (the server skips known crawlers). Once per book id per
-  // mount; the ViewLogger dedupes repeats.
+  // mount. This affects the lifetime counter only.
   useEffect(() => {
     if (!bookId) return
     publicApi.recordBookView(bookId).catch(() => {})
@@ -171,7 +172,7 @@ export default function BookDetail() {
   // A 'reader-progress' entry is either a bare chapter number (legacy) or
   // { chapter, scrollRatio } — handle both shapes.
   const storedProgress = progress?.[bookId]
-  const currentChapter = typeof storedProgress === 'number' ? storedProgress : storedProgress?.chapter
+  const currentChapter = resolveChapter(storedProgress, chapters)
   const storedScrollRatio = (storedProgress && typeof storedProgress === 'object' && storedProgress.scrollRatio > 0)
     ? storedProgress.scrollRatio : 0
   const currentIdx = currentChapter != null ? chapters.findIndex(ch => ch.chapter === currentChapter) : -1

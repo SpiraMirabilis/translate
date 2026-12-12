@@ -56,6 +56,24 @@ class WebInterface(UserInterface):
     # Abstract method implementations
     # ------------------------------------------------------------------
 
+    def prepare_receipt(self, settings, resume=None, fresh=False):
+        from db.recovery import Receipt
+        if self.entity_manager.backend.name != "sqlite":
+            return
+        job = self.job_manager
+        queue_id = (getattr(self, "_current_queue_item", None) or {}).get("id")
+        self.receipt = Receipt(self.entity_manager, job.book_id, job.chapter_number,
+                               job.pending_text, settings, queue_id, resume, fresh)
+        self.translator.receipt = self.receipt
+
+    def run_translation(self):
+        try:
+            return super().run_translation()
+        except BaseException as exc:
+            from db.recovery import interrupted
+            interrupted(self, exc)
+            raise
+
     def get_input(self) -> List[str]:
         """
         Return pre-loaded text from job_manager and set book context.
@@ -118,6 +136,15 @@ class WebInterface(UserInterface):
         which is exactly what such an update is about. Approved ones are left on
         self.reviewed_note_updates.
         """
+        from db.recovery import digest
+        receipt = getattr(self, "receipt", None)
+        if receipt:
+            signature = digest(entities, untranslated_text, note_updates)
+            previous = receipt.data.get(phase)
+            if previous and previous["signature"] == signature:
+                self.reviewed_note_updates = previous["notes"]
+                return previous["choices"]
+            receipt.save("Waiting for glossary review")
         note_updates = list(note_updates or [])
         # With review off the caller applies them directly; nothing to decide here.
         if getattr(self, 'no_review', False):
@@ -218,6 +245,9 @@ class WebInterface(UserInterface):
             note_payload, result.get("note_updates") if isinstance(result, dict) else None)
         if isinstance(result, dict) and "note_updates" in result:
             result = {k: v for k, v in result.items() if k != "note_updates"}
+        if receipt:
+            receipt.checkpoint(phase, dict(signature=signature, choices=result,
+                                          notes=self.reviewed_note_updates), "Review approved")
         return result
 
     def _resolve_note_decisions(self, proposed: List[Dict], decisions) -> List[Dict]:

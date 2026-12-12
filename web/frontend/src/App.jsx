@@ -1,6 +1,6 @@
 import {
   createBrowserRouter, createRoutesFromElements, RouterProvider,
-  Route, Navigate, Outlet, useLocation, useRouteError, Link,
+  Route, Navigate, useLocation, useRouteError, Link,
 } from 'react-router-dom'
 import {
   useState, useEffect, useLayoutEffect, useRef, useCallback, createContext, useContext,
@@ -34,6 +34,7 @@ const Dashboard       = lazy(() => import('./pages/Dashboard'))
 const Books           = lazy(() => import('./pages/Books'))
 const ChapterEditor   = lazy(() => import('./pages/ChapterEditor'))
 const WriteEditor     = lazy(() => import('./pages/WriteEditor'))
+const Studio          = lazy(() => import('./pages/Studio'))
 const Entities        = lazy(() => import('./pages/Entities'))
 const Queue           = lazy(() => import('./pages/Queue'))
 const Settings        = lazy(() => import('./pages/Settings'))
@@ -292,6 +293,7 @@ const router = createBrowserRouter(createRoutesFromElements(
         <Route path="books/:bookId/api-calls" element={lazyEl(<ApiCalls />)} />
         <Route path="api-logs" element={lazyEl(<ApiLogPage />)} />
         <Route path="reader-stats" element={lazyEl(<ReaderStats />)} />
+        <Route path="studio" element={lazyEl(<Studio />)} />
         <Route path="entities" element={lazyEl(<Entities />)} />
         <Route path="queue" element={lazyEl(<Queue />)} />
         <Route path="recommendations" element={lazyEl(<Recommendations />)} />

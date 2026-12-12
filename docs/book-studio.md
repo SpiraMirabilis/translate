@@ -1,0 +1,59 @@
+# Managing a large library
+
+## Finding a term
+
+Open **Entities** to see a directory with the size of each glossary. Type a title or ID, press Enter to open the first match, or return to one of the recent books. Choose **Global** for shared terms. **Search all books** waits for a query before loading matches. The Book column names the owner, includes the ID and opens that glossary with the current search intact.
+
+The server pages results in groups of 50. Search includes source, translation and notes. An origin filter accepts a chapter, a range such as `5-15`, or a comparison such as `>=20`. Select-all applies to the current page. JSON export includes every match in the selected book or global glossary. Keep the URL to return to the same search and page.
+
+In a book's entity editor, **Preview glossary impact** scans the stored chapters and shows matching passages, potentially overlapping names, notes and footnotes. Type a source alias and preview it before adding it. Alias changes take effect immediately, even if you later cancel the editor. The term keeps one identity and the chapter index is refreshed for that term. The historical reader still uses the note available at that chapter.
+
+## Book studio
+
+Select a book for history, continuity, comparisons and releases. Recovery can show interrupted work across the whole library.
+
+### History
+
+Each grouped operation shows chapter, glossary and footnote counts. Review it before restoring. If someone changed one of the fields an operation would restore, that row is skipped and listed as a conflict. Other fields keep their current values. Review publication changes and footnote warnings carefully. Restoring makes a new history entry.
+
+SQLite migration 45 starts recording book-scoped inserts and edits when installed. It does not reconstruct past activity. A normal chapter save groups its transactional glossary changes with the chapter. Book-wide replacement and glossary substitution each group their own writes. Separate operations such as accepting a glossary edit and then propagating it have separate entries. Updates outside a named operation appear individually, including direct maintenance and MCP writes. Newly created records are retained. Deletions, chapter renumbering, global terms and alias changes are outside this undo mechanism. The editor's existing revision panel remains available.
+
+### Recovery
+
+The web translator records source lines, settings, attempt, stage, review choices and completed chunks. Only interrupted attempts appear. On this single-host installation the inbox checks whether the owning worker process is still alive.
+
+- **Resume** reuses matching approved work. A chunk must still match the source, prompt, mode and model. An interrupted provider call with no valid saved response can be billed again.
+- **Retry** starts a fresh attempt and can incur the full cost again.
+- **Discard** removes the saved receipt. A queued chapter remains in the queue. Discarding a direct paste removes the recovery copy of its source.
+
+A successful save retires the receipt in the same database transaction. Restoring an interrupted queue item processes that item only. Recovery does not automatically restart a batch or roll back glossary edits already committed during a two-pass review.
+
+### Continuity
+
+Check the saved and published sequences and the latest scraped table of contents when available. Source ordering depends on recognizable chapter numbers. Review scans 40 chapters at a time. It flags unusual paragraph counts, missing illustrations and footnote anchors, repeated passages, possible untranslated text and inconsistent character names. A warning links into the chapter editor. Record a reason to mark it intentional. Content changes can invalidate exceptions.
+
+**Hold high-risk translations and imports as drafts** is off by default for each book. Enabling it can withdraw an already public chapter when a replacement fails a high-risk check. Inspect the warning and publish manually when satisfied. These are heuristics. A clean result does not establish that the translation is correct.
+
+### Compare
+
+Freeze source lines, a reference, prompt and relevant glossary entries for a passage. The glossary uses origin chapters and available note history through the previous chapter. Group examples by language and difficulty. Enter a variant label and paste recorded output to compare without sending anything to a model. A live comparison requires a model and explicit confirmation. The provider receives the passage, prompt and frozen glossary.
+
+Scores estimate word edits per 1,000 reference words, line deficit and exact matches for expected names. They cannot judge literary quality. Record costs, retries and latency when available. Missing provider measurements stay unknown. To compare module changes, record the output from each configuration against the same input.
+
+### Releases
+
+Review the reader publication time and neighbors, the stamped EPUB manifest, the last saved WordPress hash and the NovelUpdates release state. The preview uses server local time. For a scheduled chapter it accounts for other chapters that will be public by that time. Recent events show local state changes and ebook builds. Hashes describe the evidence T9 saved. A manual change on a remote site or an old cached edge response can differ. EPUBs built before migration have unknown content until rebuilt.
+
+After an ambiguous NovelUpdates submission, check the remote site. **Verified live** records confirmation. **Verified missing** schedules a forced resend. Resolve every uncertain chapter of a batch. A timeout alone is insufficient evidence to repost.
+
+## Reader activity and backups
+
+**Reader Stats** opens with aggregate counts, an activity chart, the last stored event and a searchable ranking. Select a book to see chapter counts. Open IP activity for per-address chapter ranges and downloads. Network enrichment runs on demand and can contact a third-party service. The chart displays local browser time. The server stores activity timestamps in UTC.
+
+A public reader sends a separate POST after three continuous visible seconds on a rendered chapter. Prefetches, rapid skips, identified crawlers and admin preview reads do not count. Cached reads can count. Repeated reads of the same chapter are suppressed for 30 minutes in the reader tab and by address in each server worker. A shared IP can represent many people and one person may use several IPs. Blocked requests and abrupt worker exits can lose events. Buffered writes normally flush every five seconds. Book detail visits affect only the lifetime book counter.
+
+Readers can open **Bookmarks** to save a position or export all progress and bookmarks as JSON. Files include short paragraph excerpts and stay on the device. Import merges bookmarks and replaces progress for books in the file. Use backups with the same library. Chapter IDs survive renumbering. A nearby paragraph anchors the position across many formatting changes, with scroll ratio as fallback.
+
+## Installation and storage
+
+Build the web client and run `./scripts/check` in a development checkout. The new studio requires SQLite. Before upgrading a live installation, take a consistent database backup, check available disk space and coordinate the admin, reader and worker versions. The application applies migration 45 at initialization. History includes before and after text, and recovery and comparison data can include unpublished material. Protect backups accordingly. History and comparison data have no automatic retention limit. Monitor database growth, especially for large imports and frequent autosaves. No build, test or CI command deploys this change.

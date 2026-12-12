@@ -3,9 +3,14 @@ Abstract base class for model providers in the translation system.
 """
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Any, Iterator, Union
+from typing import TypedDict, Dict, List, Optional, Any, Iterator, Union
 import json
 import re
+
+
+class Completion(TypedDict):
+    choices: list[dict[str, Any]]
+    usage: dict[str, Any]
 
 
 class OverloadedError(Exception):
@@ -341,7 +346,7 @@ class ModelProvider(ABC):
         stream: bool = False,
         thinking_effort: Optional[str] = None,
         **kwargs
-    ) -> Union[Dict[str, Any], StreamingResponse]:
+    ) -> Union[Completion, StreamingResponse]:
         """
         Perform a chat completion request.
 

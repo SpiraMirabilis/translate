@@ -491,7 +491,7 @@ def record_book_view(book_id: int, request: Request):
 
 @router.get("/books/{book_id}/chapters")
 def list_chapters(book_id: int, request: Request, response: Response,
-                        limit: Optional[int] = None, offset: int = 0):
+                        limit: Optional[int] = None, offset: int = 0, include_ids: bool = False):
     _guard(request)
     book = _get_public_book(book_id)
     _cache(response, _CACHE_SHORT, *book_edge(book))
@@ -499,7 +499,7 @@ def list_chapters(book_id: int, request: Request, response: Response,
         limit = max(1, min(int(limit), 5000))
     if hasattr(_db, "list_chapter_titles"):
         chapters = _db.list_chapter_titles(book_id, limit=limit, offset=max(0, int(offset)),
-                                           published_only=True)
+                                           published_only=True, **({"include_ids": True} if include_ids else {}))
         return {"chapters": chapters}
     chapters = _db.list_chapters(book_id, limit=limit, offset=max(0, int(offset)),
                                  published_only=True)
@@ -518,6 +518,8 @@ def shape_public_chapter(ch: dict, book_id: int = None,
         "title": ch.get("title"),
         "content": content,
     }
+    if ch.get("id") is not None:
+        result["id"] = ch["id"]
     src_lines = None
     if ch.get("untranslated"):
         # Strip only a LEADING heading line, mirroring the translated side —
@@ -632,8 +634,7 @@ def record_chapter_view(book_id: int, chapter_number: int, request: Request):
     # cannot forge stats or bypass ViewLogger's per-chapter deduplication.
     if chapter_number <= 0:
         raise HTTPException(status_code=400, detail="Invalid chapter number")
-    if not _db.get_chapter(book_id=book_id, chapter_number=chapter_number,
-                           published_only=True):
+    if not _db.chapter_published_at(book_id, chapter_number):
         raise HTTPException(status_code=404, detail="Chapter not found")
     if not _is_crawler(request):
         _log_view(book_id, chapter_number, client_ip(request))
@@ -817,6 +818,8 @@ def _build_public_epub_locked(book_id: int, book: dict, version_basis) -> str:
     if not output_path or not os.path.exists(cached_path):
         raise HTTPException(status_code=500, detail="Failed to generate EPUB")
     ebook_build.write_stamp(cached_path, version_basis)
+    from db.releases import record_epub
+    record_epub(_db, book_id, all_chapters, version_basis)
     return cached_path
 
 

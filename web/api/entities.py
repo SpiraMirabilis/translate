@@ -107,6 +107,13 @@ def list_entities(
     origin_chapter: Optional[int] = Query(None),
     limit: Optional[int] = Query(None, ge=1, le=5000),
     offset: int = Query(0, ge=0),
+    origin_min: Optional[int] = None,
+    origin_max: Optional[int] = None,
+    noted: bool = False,
+    sort: str = "category",
+    descending: bool = False,
+    entity_id: Optional[int] = None,
+    facets: bool = False,
 ):
     with _entity_manager._conn(dict_rows=True) as conn:
         cursor = conn.cursor()
@@ -130,17 +137,40 @@ def list_entities(
             # doesn't act as a pattern. '!' as the escape char parses the same
             # on SQLite and MySQL (backslash literals don't).
             esc = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-            where += " AND (untranslated LIKE ? ESCAPE '!' OR translation LIKE ? ESCAPE '!')"
-            params.extend([f"%{esc}%", f"%{esc}%"])
+            where += " AND (untranslated LIKE ? ESCAPE '!' OR translation LIKE ? ESCAPE '!' OR note LIKE ? ESCAPE '!')"
+            params.extend([f"%{esc}%"] * 3)
         if origin_chapter is not None:
             where += " AND origin_chapter = ?"
             params.append(origin_chapter)
 
+        if entity_id is not None:
+            where += " AND id = ?"
+            params.append(entity_id)
+        if origin_min is not None:
+            where += " AND origin_chapter >= ?"
+            params.append(origin_min)
+        if origin_max is not None:
+            where += " AND origin_chapter <= ?"
+            params.append(origin_max)
+        if noted:
+            where += " AND COALESCE(note, '') <> ''"
+        if sort not in {"book", "category", "untranslated", "translation", "origin_chapter", "last_chapter", "gender"}:
+            raise HTTPException(422, "Unknown glossary sort column")
+        if sort == "book":
+            sort = "COALESCE((SELECT b.title FROM books b WHERE b.id=entities.book_id), 'Global')"
+        direction = "DESC" if descending else "ASC"
         query = ("SELECT id, category, untranslated, translation, last_chapter, gender, "
                  "incorrect_translation, book_id, origin_chapter, note FROM entities"
-                 + where + " ORDER BY category, untranslated")
+                 + where + f" ORDER BY {sort} {direction}, untranslated, id")
 
         out = {}
+        if facets:
+            cursor.execute("SELECT category, COUNT(*) AS n, "
+                           "SUM(CASE WHEN COALESCE(note, '') <> '' THEN 1 ELSE 0 END) AS noted "
+                           "FROM entities" + where + " GROUP BY category", params)
+            groups = cursor.fetchall()
+            out["categories"] = {r["category"]: r["n"] for r in groups}
+            out["noted"] = sum(int(r["noted"]) for r in groups)
         if limit is not None:
             # Paginated mode: include the unpaginated total so clients can page.
             # Alias the count: dict-row cursors (MySQL) key by column name,
@@ -153,6 +183,23 @@ def list_entities(
         cursor.execute(query, params)
         out["entities"] = [dict(r) for r in cursor.fetchall()]
     return out
+
+
+@router.get("/directory")
+def glossary_directory():
+    """One count per book including empty glossaries. Never send the terms here."""
+    with _entity_manager._conn(dict_rows=True) as conn:
+        c = conn.cursor()
+        c.execute("""
+            SELECT b.id, b.title, b.author, b.source_language, b.modified_date,
+                   COALESCE(t.n, 0) AS entries
+            FROM books b LEFT JOIN (
+                SELECT book_id, COUNT(*) AS n FROM entities GROUP BY book_id
+            ) t ON t.book_id=b.id ORDER BY b.modified_date DESC, b.id DESC
+        """)
+        books = [dict(row) for row in c.fetchall()]
+        c.execute("SELECT COUNT(*) AS n FROM entities WHERE book_id IS NULL")
+        return {"books": books, "global_count": c.fetchone()["n"]}
 
 
 @router.get("/origin-chapters")
@@ -230,10 +277,12 @@ def update_entity(entity_id: int, req: EntityUpdate):
     # `gender` below is diverted the same way by update_entity_by_id, into
     # entity_gender_revisions.
     if req.note is not None:
-        _entity_manager.set_entity_note(entity_id, req.note, author='human')
+        updates["note"] = req.note
 
     if updates:
         _entity_manager.update_entity_by_id(entity_id, **updates)
+        if entity_book_id:
+            _entity_manager.enqueue_book_purge(entity_book_id)
 
     return {"status": "ok"}
 
@@ -268,7 +317,9 @@ def decase_entity(req: DecaseRequest):
             if t and t != word and word in t:
                 protected.add(t)
 
-    with _entity_manager._conn() as conn:
+    from datetime import datetime
+    from db.editorial import operation
+    with _entity_manager._conn() as conn, operation(_entity_manager, conn.cursor(), "Lowercase " + word[:60]):
         cursor = conn.cursor()
         cursor.execute(
             "SELECT id, translated_content FROM chapters WHERE book_id = ?",
@@ -291,8 +342,8 @@ def decase_entity(req: DecaseRequest):
             if n_changed:
                 chapters_changed += 1
                 cursor.execute(
-                    "UPDATE chapters SET translated_content = ? WHERE id = ?",
-                    (json.dumps(new_lines, ensure_ascii=False), ch_id),
+                    "UPDATE chapters SET translated_content = ?, translation_date = ? WHERE id = ?",
+                    (json.dumps(new_lines, ensure_ascii=False), datetime.now().isoformat(), ch_id),
                 )
 
     if chapters_changed:
@@ -535,7 +586,12 @@ def propagate_change(req: PropagateRequest, background_tasks: BackgroundTasks):
     if req.action not in ("substitute", "requeue", "pronoun_repair"):
         raise HTTPException(status_code=400, detail=f"Unknown action: {req.action}")
 
-    with _entity_manager._conn(dict_rows=True) as conn:
+    from contextlib import nullcontext
+    from db.editorial import operation
+    with _entity_manager._conn(dict_rows=True) as conn, (
+        operation(_entity_manager, conn.cursor(), "Rename " + (req.old_translation or "")[:60])
+        if req.action == "substitute" else nullcontext()
+    ):
         cursor = conn.cursor()
 
         # Look up the entity to get its untranslated text and book_id
@@ -604,8 +660,9 @@ def propagate_change(req: PropagateRequest, background_tasks: BackgroundTasks):
 
                 if n_changed or title_changed:
                     cursor.execute(
-                        "UPDATE chapters SET translated_content = ?, title = ? WHERE id = ?",
-                        (json.dumps(new_content, ensure_ascii=False), new_title, ch["id"]),
+                        "UPDATE chapters SET translated_content = ?, title = ?, translation_date = ? WHERE id = ?",
+                        (json.dumps(new_content, ensure_ascii=False), new_title,
+                         datetime.datetime.now().isoformat(), ch["id"]),
                     )
                     if n_changed:
                         affected += 1

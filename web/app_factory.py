@@ -504,6 +504,8 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         )
         app.include_router(translation.router)
         app.include_router(books.router)
+        from web.api import studio
+        app.include_router(studio.router)
         app.include_router(revisions.router)
         app.include_router(grammar.router)
         app.include_router(entities.router)
@@ -938,7 +940,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 ):
                     return _redirect_with_query(canonical_path, request)
                 chapters = (
-                    em.list_chapter_titles(book_id, published_only=True)
+                    em.list_chapter_titles(book_id, published_only=True, include_ids=True)
                     if hasattr(em, "list_chapter_titles")
                     else em.list_chapters(book_id, published_only=True)
                 )
@@ -948,9 +950,9 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 inline_tag = _inline_json("book-data", {
                     "bookId": book_id,
                     "book": shaped_book,
-                    # Compact [chapter_num, title] tuples keep multi-thousand-chapter
+                    # Compact [chapter_num, title, id] tuples keep multi-thousand-chapter
                     # book shells lean; BookDetail.jsx normalizes both shapes.
-                    "chapters": [[c["chapter"], c.get("title")] for c in chapters],
+                    "chapters": [[c["chapter"], c.get("title"), c.get("id")] for c in chapters],
                 })
                 ttl, tags = public.book_edge(book)
                 edge = cdn_cache.edge_headers(ttl, [cdn_cache.HTML_TAG, *tags])

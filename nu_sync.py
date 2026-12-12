@@ -517,21 +517,24 @@ def resolve_release(db, book_id, chapter, action):
     state = db.get_book_nu(book_id)
     if action == "sent":
         now = _iso(datetime.datetime.now())
-        db.upsert_nu_release(book_id, chapter, status="sent", submitted_at=now,
-                             message="confirmed on NovelUpdates by hand", error=None)
+        if not db.reconcile_nu_release(book_id, chapter, sent_at=now):
+            raise NuActionError("The release changed. Refresh before reconciling.")
         fields = {"last_release_label": row["label"], "last_release_at": now}
         if state["state"] in ("linked", "series_submitted"):
             fields.update(state="first_release_sent", first_release_label=row["label"],
                           first_release_at=now)
     elif action == "resend":
-        db.upsert_nu_release(book_id, chapter, status="queued", error=None)
-        if not db.open_nu_task(book_id, "release") and not db.open_nu_task(book_id, "release_batch"):
-            db.create_nu_task(book_id, "release", priority=PRIORITY_RELEASE,
-                              options={"chapter": chapter, "force": True})
+        if db.open_nu_task(book_id, "release") or db.open_nu_task(book_id, "release_batch"):
+            raise NuActionError("Wait for the current release job before scheduling another resend.")
+        if not db.reconcile_nu_release(book_id, chapter, priority=PRIORITY_RELEASE):
+            raise NuActionError("The release changed. Refresh before reconciling.")
         fields = {}
     else:
         raise NuActionError("action must be 'sent' or 'resend'")
-    if state.get("hold_reason") in ("check_nu", "refused", "failing"):
+    # A timeout on a batch creates a separate uncertainty for each chapter.
+    if db.list_nu_releases(book_id, statuses=("check",), limit=1):
+        fields.update(hold_reason="check_nu", hold_detail="Verify the remaining uncertain releases.")
+    elif state.get("hold_reason") in ("check_nu", "refused", "failing"):
         fields.update(hold_reason=None, hold_detail=None, alerted_at=None, consecutive_failures=0)
     db.update_book_nu(book_id, **fields)
     return db.get_book_nu(book_id)
@@ -842,6 +845,9 @@ class NuEngine:
             nxt = self.db.published_chapters_from(book_id, int(r["start_chapter"]), limit=size)
             if not nxt:
                 continue
+            if (self.db.get_nu_release(book_id, nxt[0]["chapter"]) or {}).get("status") == "check":
+                # A manual clearing of the hold cannot confirm delivery.
+                continue
             # Oldest first, as NU asks; a backlog chapter past the rate-limit
             # budget ends the batch there (order is never broken).
             budget = self._backlog_budget(book_id, now)
@@ -1009,7 +1015,7 @@ class NuEngine:
                 return not automatic or (
                     number >= int(state["start_chapter"])
                     and (self.db.get_nu_release(book_id, number) or {}).get("status")
-                    not in ("sent", "exists", "manual"))
+                    not in ("sent", "exists", "manual", "check"))
 
         if kind == "release":
             chapter = opts["chapter"]
@@ -1095,6 +1101,10 @@ class NuEngine:
             self._on_error(task, str(e), permanent=True)
             return
         except (urllib.error.URLError, OSError) as e:
+            if (task["kind"] in ("release", "release_batch")
+                    and isinstance(getattr(e, "reason", e), (TimeoutError, ConnectionResetError))):
+                self._on_error(task, f"submit may have gone through: {e}", permanent=True)
+                return
             self.db.update_nu_task(task["id"], last_error=f"scraper unreachable: {e}",
                                    not_before=self._later(minutes=UNREACHABLE_RETRY_MINUTES))
             self._release_back_to_queue(task)

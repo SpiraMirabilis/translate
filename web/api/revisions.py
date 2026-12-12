@@ -60,6 +60,7 @@ def restore_revision(book_id: int, chapter_number: int, revision_id: int):
             translated_content=revision["content"],
             summary=chapter.get("summary"),
             translation_model=chapter.get("model"), expected=chapter, return_version=True,
+            change_label="Restore editor revision",
         )
         if not saved:
             raise HTTPException(status_code=500, detail="Failed to restore revision.")

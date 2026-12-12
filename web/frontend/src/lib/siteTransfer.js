@@ -13,7 +13,7 @@
 // "https://<site>/#t9-transfer=…" and plant a commenter identity or prefs.
 
 // Mirrored in web/services/site_transfer.py (TRANSFER_KEYS).
-export const TRANSFER_KEYS = ['reader-progress', 'reader-prefs', 'library.sort', 't9-commenter-identity']
+export const TRANSFER_KEYS = ['reader-progress', 'reader-bookmarks', 'reader-prefs', 'library.sort', 't9-commenter-identity']
 export const STATE_KEY = 'site-transfer'           // 'done' | 'dismissed'
 export const NONCE_KEY = 'site-transfer-nonce'
 const FRAGMENT = '#t9-transfer='
@@ -52,14 +52,17 @@ export function mergeItems(items, storage) {
     const incoming = items[key]
     if (typeof incoming !== 'string' || parseJson(incoming) === undefined) continue
     const existing = storage.getItem(key)
-    if (key === 'reader-progress') {
+    if (key === 'reader-progress' || key === 'reader-bookmarks') {
       const theirs = parseJson(incoming)
       if (!isPlainObject(theirs)) continue
       const ours = existing !== null ? parseJson(existing) : {}
       const base = isPlainObject(ours) ? ours : {}
       const merged = { ...base }
       for (const [bookId, entry] of Object.entries(theirs)) {
-        if (!(bookId in base)) { merged[bookId] = entry; books++ }
+        if (!(bookId in base)) {
+          merged[bookId] = entry
+          if (key === 'reader-progress') books++
+        }
       }
       storage.setItem(key, JSON.stringify(merged))
     } else if (existing === null) {

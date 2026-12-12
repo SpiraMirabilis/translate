@@ -12,6 +12,7 @@ async function request(method, path, body, isFormData = false, extraHeaders = un
     },
     body: body ? (isFormData ? body : JSON.stringify(body)) : undefined,
   }
+  if (method === 'POST' && path.endsWith('/view')) opts.keepalive = true
   let url = BASE + path
   if (isNoCache()) {
     opts.cache = 'no-store'
@@ -52,6 +53,7 @@ const postForm = (path, formData) => request('POST', path, formData, true)
 // Translation
 // ------------------------------------------------------------------
 export const api = {
+  studio: (path, data) => data === undefined ? get('/api/studio/' + path) : post('/api/studio/' + path, data),
   // Translation
   // Every control call carries the book it refers to, since several books can
   // be translating at once. Omitting book_id still works (the backend falls
@@ -136,9 +138,13 @@ export const api = {
   getAllTags:    ()                   => get('/api/books/tags'),
 
   // Entities
+  glossaryDirectory: () => get('/api/entities/directory'),
   listEntities:   (params = {}) => {
     const q = new URLSearchParams()
-    if (params.book_id === 'global') q.set('global_only', 'true')
+    for (const key of ['limit', 'offset', 'origin_min', 'origin_max', 'entity_id', 'noted', 'sort', 'descending', 'facets']) {
+      if (params[key] != null) q.set(key, params[key])
+    }
+    if (params.book_id === 'global' || params.global_only) q.set('global_only', 'true')
     else if (params.book_id != null) {
       q.set('book_id', params.book_id)
       if (params.include_global) q.set('include_global', 'true')
@@ -344,8 +350,10 @@ export const api = {
   setBookCommentsEnabled: (bookId, enabled) => put(`/api/comments/book/${bookId}/comments_enabled`, { enabled }),
 
   // Reader stats
-  getReaderStats:   (duration, groupBy = 'ip') =>
-    get(`/api/reader-stats?duration=${encodeURIComponent(duration)}&group_by=${encodeURIComponent(groupBy)}`),
+  readerOverview: (duration, bookId) =>
+    get('/api/reader-stats/overview?' + new URLSearchParams({duration, ...(bookId ? {book_id: bookId} : {})})),
+  getReaderStats: (duration, groupBy = 'ip', bookId) =>
+    get('/api/reader-stats?' + new URLSearchParams({duration, group_by:groupBy, ...(bookId ? {book_id: bookId} : {})})),
   getReaderStatsIpInfo: (ips) => post('/api/reader-stats/ip-info', { ips }),
 
   // Auth
@@ -367,7 +375,7 @@ export const publicApi = {
   // the NU lane's first vocabulary fetch.
   getNuTags:        ()             => get('/api/public/nu-tags.json'),
   getBook:          (id)           => get(`/api/public/books/${id}`),
-  listChapters:     (bookId)       => get(`/api/public/books/${bookId}/chapters`),
+  listChapters:     (bookId)       => get(`/api/public/books/${bookId}/chapters?include_ids=true`),
   getChapter:       (bookId, num)  => get(`/api/public/books/${bookId}/chapters/${num}`),
   getChaptersBatch: (bookId, nums) => get(`/api/public/books/${bookId}/chapters/batch?nums=${nums.join(',')}`),
   // The chapter's glossary — entities the chapter actually mentions, with the

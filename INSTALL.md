@@ -154,7 +154,12 @@ If the health check reports `"frontend":"missing"`, step 4's build hasn't run
 yet or didn't finish. In development mode on port 5173 the app still works, but
 the health check stays "unhealthy" until you build.
 
-To run the test suites:
+Run `./scripts/check` from a clone with Python 3.12 and Node 22 to reproduce
+the pull request checks. It copies tracked files into a temporary directory,
+installs the dependencies there, builds the client, and runs both suites and
+lint. Untracked files and production data stay outside the copy.
+
+To run the test suites with an existing environment and frontend build:
 
 ```bash
 pip install pytest pytest-xdist

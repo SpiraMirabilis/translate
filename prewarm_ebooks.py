@@ -202,6 +202,8 @@ def _build_published_epub(db, config, logger, book, epub_path, version_basis):
     if not output_path or not os.path.exists(epub_path):
         return False
     ebook_build.write_stamp(epub_path, version_basis)
+    from db.releases import record_epub
+    record_epub(db, book_id, all_chapters, version_basis)
     return True
 
 

@@ -53,6 +53,11 @@ class ChapterEntitiesRepo:
                     "SELECT id, untranslated, book_id FROM entities "
                     "WHERE book_id = ? OR book_id IS NULL", (book_id,))
                 rows = cursor.fetchall()
+                if self.backend.name == "sqlite":
+                    cursor.execute("SELECT a.entity_id, a.alias, a.book_id FROM term_aliases a "
+                                   "JOIN entities e ON e.id=a.entity_id AND e.book_id=a.book_id "
+                                   "WHERE a.book_id=?", (book_id,))
+                    rows.extend(cursor.fetchall())
         except Exception as e:
             self.logger.error(f"Error loading entity index rows for book {book_id}: {e}")
             return []
@@ -85,12 +90,12 @@ class ChapterEntitiesRepo:
             return []
         text = unicodedata.normalize('NFC', text)
 
-        hits = []
+        hits = {}
         for entity_id, key in index_rows:
             n = text.count(key)
             if n:
-                hits.append((entity_id, n))
-        return hits
+                hits[entity_id] = hits.get(entity_id, 0) + n
+        return list(hits.items())
 
     def index_chapter_entities(self, chapter_id, book_id, source_lines, index_rows=None,
                                refresh_last_chapter=True):

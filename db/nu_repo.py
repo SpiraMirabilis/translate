@@ -251,6 +251,26 @@ class NuRepo:
 
     # -- nu_tasks ------------------------------------------------------------
 
+    def reconcile_nu_release(self, book_id, chapter, *, sent_at=None, priority=50):
+        """Resolve exactly one uncertain attempt. A resend and its task commit together."""
+        with self._conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE nu_releases SET status=?, error=NULL, updated_at=?, "
+                "submitted_at=?, message=? WHERE book_id=? AND chapter_number=? "
+                "AND status IN ('check','failed')",
+                ("sent" if sent_at else "queued", now_iso(), sent_at,
+                 "confirmed on NovelUpdates by hand" if sent_at else "verified missing by hand",
+                 book_id, chapter))
+            if not cursor.rowcount:
+                return False
+            if not sent_at:
+                cursor.execute(
+                    "INSERT INTO nu_tasks (book_id, kind, priority, status, options, created_at) "
+                    "VALUES (?, 'release', ?, 'queued', ?, ?)",
+                    (book_id, priority, json.dumps({"chapter": chapter, "force": True}), now_iso()))
+        return True
+
     def create_nu_task(self, book_id, kind: str, *, priority: int = 50, options: dict = None,
                        not_before: str = None) -> int:
         with self._conn() as conn:

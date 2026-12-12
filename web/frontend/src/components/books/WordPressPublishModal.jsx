@@ -43,7 +43,7 @@ export default function WordPressPublishModal({ book, onClose }) {
         setError('Publish cancelled.')
       }
     })
-  }, [subscribe])
+  }, [subscribe, book.id])
 
   const handlePublish = async () => {
     setPublishing(true)

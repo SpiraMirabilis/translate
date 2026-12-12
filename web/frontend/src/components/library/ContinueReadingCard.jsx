@@ -10,7 +10,7 @@ export default function ContinueReadingCard({ book, chapter, t, themeName, onDis
   const unread = latest > chapter ? latest - chapter : 0
   return (
     <div className="group relative min-w-0">
-      <Link to={`/library/read/${book.id}/${chapter}`} className="block min-w-0">
+      <Link state={{ resumeReading: true }} to={`/library/read/${book.id}/${chapter}`} className="block min-w-0">
         <BookCover book={book} t={t} themeName={themeName}>
           <div className="absolute inset-0 flex items-center justify-center bg-black/0 group-hover:bg-black/30 transition-colors">
             <span className="w-10 h-10 rounded-full bg-white/90 text-indigo-600 flex items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 scale-90 group-hover:scale-100 transition-all">

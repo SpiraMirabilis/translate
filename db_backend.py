@@ -197,6 +197,12 @@ class SQLiteBackend:
     def __init__(self, db_path):
         self.db_path = db_path
 
+    def get_readonly_connection(self):
+        """Open an existing DB for reporting, without migrations or writable pragmas."""
+        from pathlib import Path
+        uri = Path(self.db_path).resolve().as_uri()
+        return sqlite3.connect(uri + "?mode=ro", uri=True, timeout=1.0)
+
     def get_connection(self):
         """Return a sqlite3 connection hardened for concurrent access.
 

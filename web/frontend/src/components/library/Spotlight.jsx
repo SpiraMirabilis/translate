@@ -45,7 +45,7 @@ export default function Spotlight({ book, chapter, t, themeName }) {
             </ul>
           )}
           <div className="mt-3.5 flex flex-wrap items-center gap-x-4 gap-y-2 sm:mt-4">
-            <Link to={chapter ? `/library/read/${book.id}/${chapter}` : bookUrl}
+            <Link state={{ resumeReading: true }} to={chapter ? `/library/read/${book.id}/${chapter}` : bookUrl}
               className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-sm font-medium text-slate-900 transition-colors hover:bg-white/90">
               {chapter ? `Continue · Ch. ${chapter}` : 'Open book'} <ArrowRight size={15} />
             </Link>

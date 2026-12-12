@@ -812,7 +812,7 @@ def apply_proposal(db, report: dict, *, edit_ids=None, footnotes=None,
                 untranslated_content=chapter.get("untranslated", []),
                 translated_content=content,
                 summary=chapter.get("summary"),
-                translation_model=chapter.get("model")):
+                translation_model=chapter.get("model"), change_label="Report auto-fix"):
             raise AutofixError("Saving the chapter failed.")
     elif fn_ok:
         db.add_chapter_revision(book_id, n, title, ctx["lines"], kind="manual")

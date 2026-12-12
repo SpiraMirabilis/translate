@@ -752,3 +752,38 @@ def test_batch_job_failure_retries_the_same_list(db, nu, engine, monkeypatch):
     sent = nu.posted("/nu/releases/batch")
     assert [r["release"] for r in sent[-1]["releases"]] == ["c1", "c2", "c3"]
     assert all(r["status"] == "sent" for r in db.list_nu_releases(book))
+
+
+def test_submit_timeout_holds_until_manual_reconciliation(db, nu, engine, monkeypatch):
+    book = make_book(db, chapters=[(1, PAST)])
+    go_active(db, book, start=1)
+    calls = []
+
+    def timeout(method, path, body=None):
+        calls.append(path)
+        raise TimeoutError("response lost")
+
+    monkeypatch.setattr(nu, "_req", timeout)
+    drain(engine)
+    assert calls == ["/nu/releases"]
+    assert db.get_nu_release(book, 1)["status"] == "check"
+    assert db.get_book_nu(book)["hold_reason"] == "check_nu"
+    nu_sync.resolve_release(db, book, 1, "sent")
+    drain(engine)
+    assert len(calls) == 1
+
+
+def test_batch_requires_individual_confirmation(db, nu, engine, monkeypatch):
+    monkeypatch.setitem(SETTINGS, "nu_batch_size", 3)
+    book = make_book(db, chapters=[(n, PAST) for n in range(1, 4)])
+    go_active(db, book, start=1)
+    nu.errors["/nu/releases/batch"] = ["submit may have gone through"]
+    drain(engine)
+    nu_sync.resolve_release(db, book, 1, "sent")
+    drain(engine)
+    assert db.get_book_nu(book)["hold_reason"] == "check_nu"
+    assert len(nu.posted("/nu/releases/batch")) == 1
+    assert not db.reconcile_nu_release(book, 1)
+    nu_sync.resolve_release(db, book, 2, "sent")
+    nu_sync.resolve_release(db, book, 3, "sent")
+    assert db.get_book_nu(book)["hold_reason"] is None

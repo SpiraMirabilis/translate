@@ -355,7 +355,7 @@ def repair_pronouns_for_entity(
                 untranslated_content=chapter["untranslated"],
                 translated_content=paragraphs,
                 summary=chapter.get("summary"),
-                translation_model=chapter.get("model"),
+                translation_model=chapter.get("model"), change_label="Pronoun repair",
             )
 
     if progress_cb:

@@ -11,6 +11,7 @@ from typing import Optional
 
 from modules import module_activity
 from translation_engine import TranslationCancelled
+from db.recovery import interrupted
 
 router = APIRouter(prefix="/api/queue")
 
@@ -945,7 +946,7 @@ def process_next(req: ProcessNextRequest = ProcessNextRequest()):
     return result
 
 
-def start_now(req: ProcessNextRequest):
+def start_now(req: ProcessNextRequest, *, queue_id=None, resume=None, fresh=False):
     """Claim a slot and start the run, or raise (409 busy / 404 nothing queued).
     What the start queue calls when a waiting request reaches a free slot."""
     import threading
@@ -973,9 +974,11 @@ def start_now(req: ProcessNextRequest):
             job = _begin_job_or_409(book_id)
 
     queue_item = None
+    web_interface = None
     try:
         # Atomic claim so CLI --resume / another worker cannot take the same row.
-        queue_item = _entity_manager.claim_next_queue_item(book_id=book_id)
+        queue_item = _entity_manager.claim_next_queue_item(
+            book_id=book_id, **({"queue_id": queue_id} if queue_id is not None else {}))
         if not queue_item:
             if _entity_manager.get_queue_count(book_id):
                 raise HTTPException(status_code=409, detail="This book is already translating.")
@@ -1007,6 +1010,8 @@ def start_now(req: ProcessNextRequest):
         )
 
         _setup_job(job, web_interface, queue_item, settings)
+        if hasattr(web_interface, "prepare_receipt"):
+            web_interface.prepare_receipt(settings, resume, fresh)
 
         if req.auto_process:
             job.start_auto_process(max_chapters=req.max_chapters)
@@ -1033,7 +1038,8 @@ def start_now(req: ProcessNextRequest):
             message=f'Translation started: {book_name or "No book"} — Chapter {ch or "auto"}…{remaining}',
             book_id=queue_item.get("book_id"), chapter=ch, book_name=book_name,
         )
-    except BaseException:
+    except BaseException as exc:
+        interrupted(web_interface, exc)
         # Anything failing before the worker thread owns the flag would
         # otherwise leave is_running stuck True (every request 409s).
         if queue_item and queue_item.get("id"):
@@ -1061,6 +1067,8 @@ def start_now(req: ProcessNextRequest):
 
                 current = next_item
                 _setup_job(job, web_interface, next_item, settings)
+                if hasattr(web_interface, "prepare_receipt"):
+                    web_interface.prepare_receipt(settings)
                 _translate_one(job, web_interface, next_item)
             else:
                 # Loop ended because should_continue_auto() returned False
@@ -1102,7 +1110,8 @@ def start_now(req: ProcessNextRequest):
         thread = threading.Thread(
             target=run, daemon=True, name=f"translate-book{book_id}")
         thread.start()
-    except BaseException:
+    except BaseException as exc:
+        interrupted(web_interface, exc)
         try:
             _entity_manager.release_queue_item(queue_item["id"], queue_item.get("claimed_at"))
         except Exception:
@@ -1149,7 +1158,7 @@ def stop_auto_process(req: StopAutoRequest = StopAutoRequest()):
         job.stop_auto_process()
         job.log_activity(type='info', message='Auto-process will stop after current chapter.')
         job.send_message_sync({"type": "auto_process_stopping"})
-    return {"status": "stopping", "stopped": [j.book_id for j in targets],
+    return {"status": "stopping", "job_ids": [j.job_id for j in targets], "stopped": [j.book_id for j in targets],
             "dropped_waiting": len(dropped)}
 
 

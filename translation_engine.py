@@ -2078,9 +2078,22 @@ class TranslationEngine:
                 progress_callback({"chunk": chunk_index, "total": len(split_text), "phase": "start"})
             chunk_str = "\n".join(chunk)
             user_text = "Translate the following into English: \n" + chunk_str
-            total_input_chars += len(chunk_str)
-            self.logger.debug(f"TransEng> Stream mode is {stream}")
-            if stream:
+            receipt = getattr(self, "receipt", None)
+            if receipt:
+                from copy import deepcopy
+                from db.recovery import digest
+                signature = digest(self.config.translation_model, system_prompt, user_text, _mode)
+                saved = receipt.data.get(f"chunk-{chunk_index}")
+            reused = receipt and saved and saved["signature"] == signature
+            if not reused:
+                total_input_chars += len(chunk_str)
+                if receipt:
+                    receipt.save(f"Translating chunk {chunk_index} of {len(split_text)}")
+            if reused:
+                # combine_json_chunks mutates its first argument. Keep receipts immutable.
+                parsed_chunk = deepcopy(saved["reply"])
+                self.logger.info(f"Reusing validated chunk {chunk_index}")
+            elif stream:
                 print(f"\nTranslating chunk {chunk_index} of {len(split_text)}")
 
                 expected_tokens = len(chunk_str) * average_ratio
@@ -2521,6 +2534,9 @@ class TranslationEngine:
                     f"without a valid translation response.")
 
             self.normalize_reply_metadata(parsed_chunk)
+            if receipt and not reused and parsed_chunk.get("content"):
+                receipt.checkpoint(f"chunk-{chunk_index}", dict(signature=signature, reply=parsed_chunk),
+                                   f"Validated chunk {chunk_index} of {len(split_text)}")
             self.logger.info(f"Translation of chunk {chunk_index} complete.")
             self.logger.debug(f"API call completed for chunk {chunk_index}")
 

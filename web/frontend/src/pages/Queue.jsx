@@ -41,7 +41,7 @@ export default function Queue() {
   // Stale localStorage can have both set, which disables both checkboxes. Reset to neither.
   useEffect(() => {
     if (noReview && twoPass) { setNoReviewRaw(false); setTwoPassRaw(false) }
-  }, [])
+  }, [noReview, twoPass, setNoReviewRaw, setTwoPassRaw])
   const [noClean, setNoClean]                     = useLocalStorage('queue.noClean', false)
   const [noStream, setNoStream]                   = useLocalStorage('queue.noStream', false)
   const [saveAsDraft, setSaveAsDraft]             = useLocalStorage('queue.saveAsDraft', false)

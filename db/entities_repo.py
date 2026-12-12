@@ -60,6 +60,14 @@ class EntitiesRepo:
 
                 rows = cursor.fetchall()
 
+                if book_id is not None and self.backend.name == "sqlite":
+                    # An alias shares its rendering but never borrows a future note.
+                    cursor.execute("SELECT e.category,a.alias,e.translation,e.last_chapter,NULL,"
+                                   "e.gender,e.book_id,NULL FROM term_aliases a JOIN entities e "
+                                   "ON e.id=a.entity_id AND a.book_id=e.book_id WHERE a.book_id=?",
+                                   (book_id,))
+                    rows = cursor.fetchall() + rows
+
                 # Process results
                 entities = default_entities.copy()
                 for row in rows:
@@ -1157,7 +1165,8 @@ class EntitiesRepo:
         gender_write = fields.pop('gender', _UNSET)
         if note_write is _UNSET and gender_write is _UNSET and not fields:
             return False
-        with self._conn() as conn:
+        from db.editorial import operation
+        with self._conn() as conn, operation(self, conn.cursor(), "Glossary edit"):
             cursor = conn.cursor()
             cursor.execute("SELECT id FROM entities WHERE id = ?", (entity_id,))
             if cursor.fetchone() is None:

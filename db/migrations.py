@@ -1328,6 +1328,9 @@ def _m044_revision_identity(conn, cursor, backend, logger):
     """)
 
 
+from db.editorial import install as _m045_editorial
+
+
 MIGRATIONS = [
     Migration(1, "baseline_schema", _m001_baseline),
     Migration(2, "entities_origin_chapter", _m002_entities_origin_chapter),
@@ -1373,6 +1376,7 @@ MIGRATIONS = [
     Migration(42, "chapters_title_covering_index", _m042_chapters_title_covering_index),
     Migration(43, "api_calls_cache_and_thinking_tokens", _m043_api_calls_cache_and_thinking_tokens),
     Migration(44, "chapter_revision_identity", _m044_revision_identity),
+    Migration(45, "editorial", _m045_editorial),
 ]
 
 

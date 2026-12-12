@@ -3,6 +3,9 @@ import re
 import datetime
 import hashlib
 import uuid
+from contextlib import nullcontext
+from db.editorial import operation
+from db.results import ChapterSummary, FullChapter
 import traceback
 from modules import apply_source_ingest, fire_new_chapter_saved
 
@@ -28,7 +31,7 @@ class ChaptersRepo:
     # Chapter management section
     def save_chapter(self, book_id, chapter_number, title, untranslated_content, translated_content,
                     summary=None, translation_model=None, publish=None, *,
-                     expected=_UNCHECKED, before_commit=None, return_version=False):
+                    expected=_UNCHECKED, before_commit=None, return_version=False, change_label="Chapter save"):
         """
         Save a chapter to the database.
 
@@ -46,7 +49,7 @@ class ChaptersRepo:
             publish: Publish state for NEWLY created chapters — True publishes
                 immediately, False saves a draft, None (default) publishes
                 unless the book is an original work (drafts by default).
-                Re-saves of existing chapters never touch publish state.
+                Only the opt-in continuity hold can withdraw an existing chapter.
 
         Returns:
             int: Chapter ID if successful, None otherwise
@@ -92,6 +95,13 @@ class ChaptersRepo:
             else:
                 translated_text = translated_content
             
+            hold = False
+            if change_label in ("Translation", "Import"):
+                from db.continuity import should_hold
+                hold = should_hold(self, book_id, chapter_number, untranslated_content, translated_content)
+                if hold:
+                    publish = False
+
             # Current timestamp
             timestamp = datetime.datetime.now().isoformat()
             
@@ -119,56 +129,60 @@ class ChaptersRepo:
                     if (tuple(existing) if existing else None) != prior:
                         raise ChapterConflict(f"Chapter {chapter_number} changed or is already occupied.")
 
-                if existing:
-                    # Update existing chapter
-                    chapter_id = existing[0]
+                withdraw = hold and existing and self._withdraws_live(cursor, book_id, [(chapter_number, None)])
+                with operation(self, cursor, change_label):
+                    if existing:
+                        # Update existing chapter
+                        chapter_id = existing[0]
 
-                    cursor.execute('''
-                    UPDATE chapters
-                    SET title = ?, untranslated_content = ?, translated_content = ?,
-                        summary = ?, translation_date = ?, translation_model = ?,
-                        source_heading = COALESCE(?, source_heading)
-                    WHERE id = ?
-                    ''', (title, untranslated_text, translated_text, summary, timestamp,
-                        translation_model, source_heading, chapter_id))
+                        cursor.execute('''
+                        UPDATE chapters
+                        SET title = ?, untranslated_content = ?, translated_content = ?,
+                            summary = ?, translation_date = ?, translation_model = ?,
+                            source_heading = COALESCE(?, source_heading)
+                        WHERE id = ?
+                        ''', (title, untranslated_text, translated_text, summary, timestamp,
+                            translation_model, source_heading, chapter_id))
 
-                    # Update book modified date
-                    cursor.execute('''
-                    UPDATE books
-                    SET modified_date = ?
-                    WHERE id = ?
-                    ''', (timestamp, book_id))
+                        # Update book modified date
+                        cursor.execute('''
+                        UPDATE books
+                        SET modified_date = ?
+                        WHERE id = ?
+                        ''', (timestamp, book_id))
 
-                    self.logger.info(f"Updated chapter {chapter_number} for book ID {book_id}")
-                else:
-                    # Insert new chapter. Publish state is decided only here —
-                    # updates (retranslation, editor saves) never change it.
-                    if publish is None:
-                        publish = not book.get("is_original", False)
-                    published_at = timestamp if publish else None
-                    cursor.execute('''
-                    INSERT INTO chapters
-                    (book_id, chapter_number, title, untranslated_content, translated_content,
-                    summary, translation_date, translation_model, published_at, source_heading)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ''', (book_id, chapter_number, title, untranslated_text, translated_text,
-                        summary, timestamp, translation_model, published_at, source_heading))
+                        self.logger.info(f"Updated chapter {chapter_number} for book ID {book_id}")
+                    else:
+                        # Insert new chapter. Publish state is decided only here —
+                        # updates (retranslation, editor saves) never change it.
+                        if publish is None:
+                            publish = not book.get("is_original", False)
+                        published_at = timestamp if publish else None
+                        cursor.execute('''
+                        INSERT INTO chapters
+                        (book_id, chapter_number, title, untranslated_content, translated_content,
+                        summary, translation_date, translation_model, published_at, source_heading)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ''', (book_id, chapter_number, title, untranslated_text, translated_text,
+                            summary, timestamp, translation_model, published_at, source_heading))
 
-                    chapter_id = cursor.lastrowid
+                        chapter_id = cursor.lastrowid
 
-                    # Update book modified date
-                    cursor.execute('''
-                    UPDATE books
-                    SET modified_date = ?
-                    WHERE id = ?
-                    ''', (timestamp, book_id))
+                        # Update book modified date
+                        cursor.execute('''
+                        UPDATE books
+                        SET modified_date = ?
+                        WHERE id = ?
+                        ''', (timestamp, book_id))
 
-                    self.logger.info(f"Added chapter {chapter_number} to book ID {book_id}")
+                        self.logger.info(f"Added chapter {chapter_number} to book ID {book_id}")
 
-                if before_commit:
-                    before_commit(cursor)
+                    if hold:
+                        cursor.execute("UPDATE chapters SET published_at=NULL WHERE id=?", (chapter_id,))
+                    if before_commit:
+                        before_commit(cursor)
 
-            self.invalidate_epub_cache(book_id, cdn=None)
+            self.invalidate_epub_cache(book_id, purge=bool(withdraw), cdn=None)
             # Invalidate both published neighbors and the chapter list/feed.
             self.enqueue_chapter_purge(book_id, chapter_number)
 
@@ -236,7 +250,7 @@ class ChaptersRepo:
                 raise
             return None
 
-    def get_chapter(self, chapter_id=None, book_id=None, chapter_number=None, published_only=False):
+    def get_chapter(self, chapter_id=None, book_id=None, chapter_number=None, published_only=False) -> FullChapter | None:
         """
         Get chapter data from the database.
 
@@ -407,7 +421,7 @@ class ChaptersRepo:
                 raise
             return []
 
-    def list_chapters(self, book_id, limit=None, offset=0, published_only=False):
+    def list_chapters(self, book_id, limit=None, offset=0, published_only=False) -> list[ChapterSummary]:
         """
         List chapters for a specific book (all of them unless limit is given).
 
@@ -463,9 +477,11 @@ class ChaptersRepo:
 
         except Exception as e:
             self.logger.error(f"Error listing chapters: {e}")
+            if self.strict_writes:
+                raise
             return []
 
-    def list_chapter_titles(self, book_id, limit=None, offset=0, published_only=False):
+    def list_chapter_titles(self, book_id, limit=None, offset=0, published_only=False, include_ids=False):
         """Lightweight (chapter, title) list for public book pages and API.
 
         Avoids the redundant get_book() check and selects only columns present
@@ -476,7 +492,7 @@ class ChaptersRepo:
             with self._conn() as conn:
                 cursor = conn.cursor()
                 query = f'''
-            SELECT chapter_number, title
+            SELECT chapter_number, title, id
             FROM chapters
             WHERE book_id = ?{f" AND {pub_clause}" if published_only else ""}
             ORDER BY chapter_number
@@ -487,7 +503,8 @@ class ChaptersRepo:
                     params.extend([int(limit), int(offset)])
                 cursor.execute(query, params)
                 rows = cursor.fetchall()
-            return [{"chapter": num, "title": title} for num, title in rows]
+            return [dict(chapter=num, title=title, **({"id": cid} if include_ids else {}))
+                    for num, title, cid in rows]
         except Exception as e:
             self.logger.error(f"Error listing chapter titles: {e}")
             return []
@@ -669,10 +686,12 @@ class ChaptersRepo:
             if max_chapter is not None:
                 gate += " AND chapter_number >= 1 AND chapter_number <= ?"
                 gate_params += (max_chapter,)
+            source = "NULL" if scope == "translated" else "untranslated_content"
+            target = "NULL" if scope == "untranslated" else "translated_content"
             with self._conn() as conn:
                 cursor = conn.cursor()
                 cursor.execute(f'''
-                SELECT chapter_number, title, untranslated_content, translated_content
+                SELECT chapter_number, title, {source}, {target}
                 FROM chapters WHERE book_id = ?{gate} ORDER BY chapter_number
             ''', (book_id,) + gate_params)
                 rows = cursor.fetchall()
@@ -748,11 +767,8 @@ class ChaptersRepo:
         sql = ("SELECT id, chapter_number, translated_content, title, translation_date "
                "FROM chapters WHERE book_id = ?")
         suffix = " ORDER BY chapter_number"
-        if lock:
-            if self.backend.name == "sqlite":
-                cursor.execute("BEGIN IMMEDIATE")
-            else:
-                suffix += " FOR UPDATE"
+        if lock and self.backend.name != "sqlite":
+            suffix += " FOR UPDATE"
         if chapter_numbers is None:
             cursor.execute(sql + suffix, (book_id,))
             yield from cursor.fetchall()
@@ -790,41 +806,54 @@ class ChaptersRepo:
                 with self._conn() as conn:
                     cursor = conn.cursor()
                     stamp = datetime.datetime.now().isoformat()
-                    for row in self._replace_rows(cursor, book_id, chapter_numbers, lock=not preview):
-                        ch_id, num, raw, title, version = row
-                        try:
-                            lines = json.loads(raw) if raw else []
-                        except (json.JSONDecodeError, TypeError):
-                            lines = raw.split('\n')
-                        new_lines = []
-                        count = 0
-                        for i, line in enumerate(lines):
-                            new_line, n = pattern.subn(repl, line)
-                            if n and len(samples) < max_samples:
-                                samples.append(dict(chapter=num, line=i, before=line, after=new_line))
-                            new_lines.append(new_line)
-                            count += n
-                        new_title, hits = pattern.subn(repl, title) if include_titles else (title, 0)
-                        if not count and not hits:
-                            continue
-                        plan.update(self._replace_digest(ch_id, num, raw, title, version))
-                        total += count
-                        title_total += hits
-                        if preview:
-                            if max_samples:
-                                if hits and len(samples) < max_samples:
-                                    samples.append(dict(chapter=num, line="title", before=title, after=new_title))
-                                details.append(dict(chapter=num, replacements=count, title_replacements=hits))
-                            snapshots[num] = None
-                            continue
-                        body = json.dumps(new_lines, ensure_ascii=False) if count else raw
-                        snapshots[num] = (raw, title, self._replace_digest(ch_id, num, body, new_title, stamp))
-                        cursor.execute("UPDATE chapters SET translated_content = ?, title = ?, "
-                                       "translation_date = ? WHERE id = ?", (body, new_title, stamp, ch_id))
+                    token = uuid.uuid4().hex
+                    if self.backend.name == "sqlite":
+                        cursor.execute("BEGIN" if preview else "BEGIN IMMEDIATE")
+                    with (nullcontext() if preview else operation(self, cursor, "Replace " + query[:60], token)):
+                        for row in self._replace_rows(cursor, book_id, chapter_numbers, lock=not preview):
+                            ch_id, num, raw, title, version = row
+                            try:
+                                lines = json.loads(raw) if raw else []
+                            except (json.JSONDecodeError, TypeError):
+                                lines = raw.split('\n')
+                            new_lines = []
+                            count = 0
+                            for i, line in enumerate(lines):
+                                new_line, n = pattern.subn(repl, line)
+                                if n and len(samples) < max_samples:
+                                    samples.append(dict(chapter=num, line=i, before=line, after=new_line))
+                                new_lines.append(new_line)
+                                count += n
+                            new_title, hits = pattern.subn(repl, title) if include_titles else (title, 0)
+                            if not count and not hits:
+                                continue
+                            plan.update(self._replace_digest(ch_id, num, raw, title, version))
+                            total += count
+                            title_total += hits
+                            if preview:
+                                if max_samples:
+                                    if hits and len(samples) < max_samples:
+                                        samples.append(dict(chapter=num, line="title", before=title, after=new_title))
+                                    cursor.execute(
+                                        "SELECT anchor, occurrence FROM footnotes WHERE chapter_id=? AND is_source=0",
+                                        (ch_id,))
+                                    notes = cursor.fetchall()
+                                    prose = "\n".join(new_lines)
+                                    details.append(dict(
+                                        chapter=num, replacements=count, title_replacements=hits,
+                                        title_change=[title, new_title] if hits else None,
+                                        orphan_risk=[anchor for anchor, occurrence in notes
+                                                     if prose.count(anchor) < occurrence]))
+                                snapshots[num] = None
+                                continue
+                            body = json.dumps(new_lines, ensure_ascii=False) if count else raw
+                            snapshots[num] = (raw, title, self._replace_digest(ch_id, num, body, new_title, stamp))
+                            cursor.execute("UPDATE chapters SET translated_content = ?, title = ?, "
+                                           "translation_date = ? WHERE id = ?", (body, new_title, stamp, ch_id))
 
-                    # A mismatch rolls back all rows, even if the last hit changed.
-                    if plan_id is not None and plan_id != plan.hexdigest():
-                        raise ChapterConflict("Chapters changed. Preview the replacement again.")
+                        # A mismatch rolls back all rows, even if the last hit changed.
+                        if plan_id is not None and plan_id != plan.hexdigest():
+                            raise ChapterConflict("Chapters changed. Preview the replacement again.")
 
                 result = {'affected_chapters': len(snapshots), 'total_replacements': total,
                           'title_replacements': title_total, 'can_undo': False}
@@ -833,7 +862,6 @@ class ChaptersRepo:
                         result.update(chapters=details, samples=samples)
                     return dict(result, plan_id=plan.hexdigest())
                 if snapshots:
-                    token = uuid.uuid4().hex
                     self._replace_undo.pop(book_id, None)
                     self._replace_undo[book_id] = (token, snapshots)
                     while len(self._replace_undo) > self._REPLACE_UNDO_MAX:
@@ -862,16 +890,19 @@ class ChaptersRepo:
                     cursor = conn.cursor()
                     stamp = datetime.datetime.now().isoformat()
                     restored = 0
-                    for row in self._replace_rows(cursor, book_id, snapshots, lock=True):
-                        ch_id, num = row[:2]
-                        raw, title, expected = snapshots[num]
-                        if self._replace_digest(*row) != expected:
-                            raise ChapterConflict(f"Chapter {num} has changed. Undo cancelled.")
-                        cursor.execute("UPDATE chapters SET translated_content = ?, title = ?, "
-                                       "translation_date = ? WHERE id = ?", (raw, title, stamp, ch_id))
-                        restored += 1
-                    if restored != len(snapshots):
-                        raise ChapterConflict("A chapter was removed or moved. Undo cancelled.")
+                    if self.backend.name == "sqlite":
+                        cursor.execute("BEGIN IMMEDIATE")
+                    with operation(self, cursor, "Undo replacement"):
+                        for row in self._replace_rows(cursor, book_id, snapshots, lock=True):
+                            ch_id, num = row[:2]
+                            raw, title, expected = snapshots[num]
+                            if self._replace_digest(*row) != expected:
+                                raise ChapterConflict(f"Chapter {num} has changed. Undo cancelled.")
+                            cursor.execute("UPDATE chapters SET translated_content = ?, title = ?, "
+                                           "translation_date = ? WHERE id = ?", (raw, title, stamp, ch_id))
+                            restored += 1
+                        if restored != len(snapshots):
+                            raise ChapterConflict("A chapter was removed or moved. Undo cancelled.")
                 del self._replace_undo[book_id]
             self.invalidate_epub_cache(book_id)
             return {'restored_chapters': restored}

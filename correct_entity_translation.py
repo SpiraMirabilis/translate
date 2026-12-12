@@ -212,8 +212,12 @@ def substitute_in_chapters(db_manager: DatabaseManager, book_id: int,
     pattern = build_substitution_pattern(old_translation, word_boundary)
     match_case = build_case_preserving_replacer(old_translation, new_translation)
 
+    from datetime import datetime
+    from db.editorial import operation
     affected = 0
-    with db_manager._conn(dict_rows=True) as conn:
+    with db_manager._conn(dict_rows=True) as conn, operation(
+        db_manager, conn.cursor(), "Rename " + old_translation[:60]
+    ):
         cursor = conn.cursor()
         cursor.execute(
             "SELECT id, chapter_number, translated_content, title FROM chapters "
@@ -248,21 +252,22 @@ def substitute_in_chapters(db_manager: DatabaseManager, book_id: int,
                 new_title = pattern.sub(match_case, old_title)
                 title_changed = new_title != old_title
 
+            stamp = datetime.now().isoformat()
             if changed and title_changed:
                 cursor.execute(
-                    "UPDATE chapters SET translated_content = ?, title = ? "
+                    "UPDATE chapters SET translated_content = ?, title = ?, translation_date = ? "
                     "WHERE id = ?",
-                    (json.dumps(content, ensure_ascii=False), new_title, r["id"]),
+                    (json.dumps(content, ensure_ascii=False), new_title, stamp, r["id"]),
                 )
             elif changed:
                 cursor.execute(
-                    "UPDATE chapters SET translated_content = ? WHERE id = ?",
-                    (json.dumps(content, ensure_ascii=False), r["id"]),
+                    "UPDATE chapters SET translated_content = ?, translation_date = ? WHERE id = ?",
+                    (json.dumps(content, ensure_ascii=False), stamp, r["id"]),
                 )
             elif title_changed:
                 cursor.execute(
-                    "UPDATE chapters SET title = ? WHERE id = ?",
-                    (new_title, r["id"]),
+                    "UPDATE chapters SET title = ?, translation_date = ? WHERE id = ?",
+                    (new_title, stamp, r["id"]),
                 )
 
             if changed or title_changed:

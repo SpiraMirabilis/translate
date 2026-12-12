@@ -193,6 +193,44 @@ function PropagateModal({ entityId, oldTranslation, newTranslation, oldGender, n
   )
 }
 
+function ImpactPreview({ entity, form }) {
+  const [alias, setAlias] = useState('')
+  const [result, setResult] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const book = entity?.book_id || form.book_id
+  const source = form.untranslated.trim()
+  if (!book || !source) return null
+  const path = book + '/'
+  async function preview(action, key = alias) {
+    setBusy(true)
+    setError('')
+    const body = { source, translation: entity?.translation || form.translation, alias: key, entity_id: entity?.id }
+    try {
+      if (action) await api.studio(path + 'aliases/' + action, body)
+      setResult(await api.studio(path + 'impact', body))
+    } catch (e) { setError(e.message) }
+    finally { setBusy(false) }
+  }
+  return <div className="border-t border-slate-700 pt-3 space-y-2 text-sm">
+    {entity?.id && <input className="input" placeholder="Optional source alias" value={alias}
+      disabled={busy} onChange={e => { setAlias(e.target.value); setResult(null) }}/>}
+    <button className="btn-secondary" disabled={busy} onClick={() => preview()}>{busy ? 'Checking…' : 'Preview glossary impact'}</button>
+    {error && <p role="alert" className="text-rose-300">{error}</p>}
+    {result && <div className="space-y-2 text-xs text-slate-300">
+      <p>{result.affected.length} chapters · {result.counts.source || 0} source lines · {result.counts.translation || 0} translated lines or titles</p>
+      {['overlaps','notes','footnotes'].map(k => result[k].length > 0 && <p key={k}><b>{k}</b> · {result[k].join(' · ')}</p>)}
+      <details><summary>Matching passages</summary>{result.samples.map((s,i) => <p className="my-1" key={i}>
+        <a target="_blank" rel="noreferrer" className="text-indigo-300" href={'/books/' + book + '/chapters/' + s.chapter + '/edit?line=' + s.line}>
+          Ch. {s.chapter} · {s.field} {s.line || 'title'}</a> {s.text}</p>)}</details>
+      {entity?.id && alias.trim() && !result.aliases.includes(alias.trim()) &&
+        <button className="btn-secondary" disabled={busy} onClick={() => preview('add')}>Add alias and reindex now</button>}
+      {result.aliases.map(a => <button className="desk-pill" key={a} disabled={busy}
+        onClick={() => { if (window.confirm('Remove this alias and reindex now?')) preview('remove',a) }}>{a} ×</button>)}
+    </div>}
+  </div>
+}
+
 export default function EntityFormModal({ entity, books = [], categories: parentCategories = DEFAULT_CATEGORIES, onClose, onSaved, onDelete }) {
   const [form, setForm] = useState({
     category: entity?.category || 'characters',
@@ -485,6 +523,7 @@ export default function EntityFormModal({ entity, books = [], categories: parent
               </div>
             </div>
           )}
+          <ImpactPreview key={[form.book_id,form.untranslated,form.translation].join("|")} entity={entity} form={form}/>
           <div><label className="label">Note <span className="text-slate-500 font-normal">(translation guidance for AI)</span></label>
             <input className="input" value={form.note} onChange={e => setForm(f => ({...f, note: e.target.value}))} placeholder="e.g. Use female pronouns in narration" />
           </div>

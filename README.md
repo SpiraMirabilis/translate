@@ -272,9 +272,13 @@ Split-pane proofreading view with source text on the left (read-only) and editab
 
 WYSIWYG editor for original fiction (and any translation chapter you open it on). Formatting toolbar and bubble menu, tables, underline/color, inline illustrations, footnotes, live word count and daily goal, focus/typewriter mode, grammar checking with LLM polish, revision history slide-over, and autosave with conflict protection. Storage stays Markdown under the hood, and a round-trip guard blocks any save the serializer can't reproduce exactly.
 
+### Book studio
+
+[Book studio](docs/book-studio.md) provides book history, conflict-aware restore, recovery for interrupted web translations, continuity review, recorded translation comparisons, and release tracking. It requires SQLite.
+
 ### Entities
 
-Browse, search, edit, and manage the entity glossary. Per-entity categories, gender tracking, translation notes (included in AI prompts), AI advice from a secondary model, dictionary lookup, duplicate detection, and propagation — change an entity's translation and find-and-replace it across all chapters or requeue affected chapters.
+Select a glossary by book title or ID, browse global terms, or search across the library. The Book column identifies each match. Preview the impact of a change or add an alias in the entity editor. Per-entity categories, gender tracking, translation notes (included in AI prompts), AI advice from a secondary model, dictionary lookup, duplicate detection, and propagation — change an entity's translation and find-and-replace it across all chapters or requeue affected chapters.
 
 ### Queue
 
@@ -290,7 +294,7 @@ Reader-submitted recommendations from the public form, with admin review.
 
 ### Stats & Logs
 
-Reader statistics (views per book/chapter), the API call log with per-call token counts and costs, and the persistent activity log.
+Reader Stats shows recent activity, chapter reads, reader IPs and ebook downloads. Select a book for chapter rankings or open IP activity for individual ranges. See [how visits are counted](docs/book-studio.md#reader-activity-and-backups). API Logs and the activity log cover translation calls, costs and jobs.
 
 ### Settings
 
@@ -298,7 +302,7 @@ Configure provider API keys (with test buttons), default models, site branding f
 
 ### Reader & Library
 
-The same Reader and Library that the public sees, accessible from the admin UI. When the public library is enabled, unauthenticated visitors can browse published books, read published chapters, comment, subscribe to RSS, and download EPUBs — with drafts and scheduled chapters invisible until they go live.
+The admin UI also opens the Reader and Library. Readers can save bookmarks and transfer their reading positions with a local JSON file. When the public library is enabled, unauthenticated visitors can browse published books, read published chapters, comment, subscribe to RSS, and download EPUBs — with drafts and scheduled chapters invisible until they go live.
 
 ## The Public Site
 

@@ -271,17 +271,20 @@ class TestMigrationBackfill:
         from tests.conftest import FakeLogger
 
         backend = SQLiteBackend(str(tmp_path / "pub.db"))
-        run_migrations(backend, FakeLogger())
+        # Start with the legacy chapter schema, independent of today's indexes/triggers.
         conn = backend.get_connection()
         cur = conn.cursor()
-        cur.execute("DROP TABLE schema_migrations")
-        # A real pre-publishing DB has neither the column nor the rollup index
-        # that references it; SQLite refuses the column drop while the index
-        # exists. Migrations 17/40 recreate them after 11 re-adds the column.
-        cur.execute("DROP INDEX IF EXISTS idx_chapters_book_pub_td")
-        cur.execute("DROP INDEX IF EXISTS idx_chapters_book_num_pub")
-        cur.execute("DROP INDEX IF EXISTS idx_chapters_book_num_pub_title")
-        cur.execute("ALTER TABLE chapters DROP COLUMN published_at")
+        cur.execute("""CREATE TABLE chapters (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, chapter_number INTEGER NOT NULL,
+            title TEXT NOT NULL, untranslated_content TEXT NOT NULL, translated_content TEXT NOT NULL,
+            summary TEXT, translation_date TEXT, translation_model TEXT,
+            UNIQUE(book_id, chapter_number))""")
+        conn.commit()
+        conn.close()
+        from db.migrations import _m001_baseline
+        conn = backend.get_connection()
+        cur = conn.cursor()
+        _m001_baseline(conn, cur, backend, FakeLogger())
         cur.execute("INSERT INTO books (title) VALUES ('Legacy')")
         book_id = cur.lastrowid
         cur.execute(

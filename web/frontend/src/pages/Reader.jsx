@@ -1,13 +1,16 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom'
+import { useParams, useSearchParams, useNavigate, useLocation, Link } from 'react-router-dom'
 import { api, publicApi } from '../services/api'
 import { bustUrl } from '../services/cacheBust'
 import { useLocalStorage } from '../hooks/useLocalStorage'
 import { useBookFeedLink } from '../hooks/useBookFeedLink'
+import { useReaderView } from '../hooks/useReaderView'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useErrorReportsEnabled } from '../hooks/useErrorReportsEnabled'
 import { useUrlModal } from '../hooks/useUrlState'
+import { capturePosition, restorePosition, resolveChapter } from '../lib/readerAnchors'
+const ReaderBookmarks = lazy(() => import('../components/ReaderBookmarks'))
 const ReaderTOC = lazy(() => import('../components/ReaderTOC'))
 const ReaderSettings = lazy(() => import('../components/ReaderSettings'))
 const ReaderSearch = lazy(() => import('../components/ReaderSearch'))
@@ -24,7 +27,7 @@ import FootnotePopover from '../components/FootnotePopover'
 import ErrorState from '../components/ErrorState'
 import { useSite } from '../App'
 import {
-  ArrowLeft, List, Settings2, ChevronLeft, ChevronRight, Loader2, Maximize, Minimize, Search, MessageCircle, Languages, Flag, MoreVertical, BookOpen
+  ArrowLeft, List, Bookmark, Settings2, ChevronLeft, ChevronRight, Loader2, Maximize, Minimize, Search, MessageCircle, Languages, Flag, MoreVertical, BookOpen
 } from 'lucide-react'
 import { libraryHome, isPublicOnly } from '../lib/libraryHome'
 import { takeInlineJson } from '../lib/inlineData'
@@ -36,11 +39,6 @@ const BOT_UA_RE = /bot|crawl|spider|slurp|inspectiontool|googleother|mediapartne
 const isCrawlerClient = () =>
   typeof navigator !== 'undefined' &&
   (navigator.webdriver === true || BOT_UA_RE.test(navigator.userAgent || ''))
-
-// How long a chapter must stay open (and visible) before it counts as read.
-// Short enough that skimming counts; long enough that tapping through to a
-// later chapter does not.
-const VIEW_DWELL_MS = 3000
 
 // A 'reader-progress' localStorage entry is either a bare chapter number
 // (legacy shape) or { chapter, scrollRatio }. Read both shapes forever —
@@ -96,11 +94,13 @@ export default function Reader({ isPublic = false }) {
   // use the canonical /library/read/{bookId} form.
   const readBase = !isPublic ? `/books/${bookId}/read` : `/library/read/${bookId}`
 
+  const resumeReading = useLocation().state?.resumeReading
   const [currentNum, setCurrentNum] = useState(
-    () => parseCh(chapterNumParam) ?? parseCh(searchParams.get('chapter'))
+    () => resumeReading ? null : parseCh(chapterNumParam) ?? parseCh(searchParams.get('chapter'))
   )
   // Drawer overlays — URL-driven so the browser back button closes them
   const tocModal = useUrlModal('toc')
+  const bookmarks = useUrlModal('bookmarks')
   const settingsModal = useUrlModal('settings')
   const searchModal = useUrlModal('search')
   const commentsModal = useUrlModal('comments')
@@ -175,7 +175,7 @@ export default function Reader({ isPublic = false }) {
     !isPublic ||
     !matchedInlineCh ||
     currentNum == null ||
-    tocOpen ||
+    bookmarks.isOpen || tocOpen ||
     reportOpen ||
     (hasInteracted && !isCrawlerClient())
 
@@ -220,17 +220,17 @@ export default function Reader({ isPublic = false }) {
     if (initializedBookRef.current === bookId) return
     const fromRoute = parseCh(chapterNumParam)
     const fromQuery = parseCh(searchParams.get('chapter'))
-    const explicit = fromRoute ?? fromQuery
+    const explicit = resumeReading ? null : fromRoute ?? fromQuery
     if (explicit == null && chaptersQuery.data == null) return
     initializedBookRef.current = bookId
     const stored = progress[bookId]
-    const fromStorage = progressChapter(stored)
+    const fromStorage = chapters.length ? resolveChapter(stored, chapters) : progressChapter(stored)
     const initial = explicit ?? fromStorage ?? chapters[0]?.chapter ?? 1
     setCurrentNum(prev => (prev === initial ? prev : initial))
     // Restore the reading position only when landing back on the saved chapter.
     const ratio = progressScrollRatio(stored)
     if (ratio > 0 && initial === fromStorage) {
-      pendingScrollRef.current = { chapter: initial, ratio }
+      pendingScrollRef.current = { ...stored, chapter: initial }
     }
   }, [bookId, chaptersQuery.data, chapters]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -303,6 +303,7 @@ export default function Reader({ isPublic = false }) {
     retryDelay: 600,
   })
   const chapter = chapterQuery.data ?? null
+  const chapterId = chapter?.id ?? chapters.find(c => c.chapter === currentNum)?.id
   const chapterError = chapterQuery.error
   const chapterLoading = currentNum == null || chapterQuery.isPending
 
@@ -341,36 +342,7 @@ export default function Reader({ isPublic = false }) {
   // all. Tapping through faster than the dwell never counts (the cleanup
   // cancels the timer). Admin-side reading is not public reader traffic, so
   // only the public reader beacons.
-  const beaconedRef = useRef(new Set())
-  useEffect(() => {
-    if (!isPublic || currentNum == null || !chapterQuery.data || isCrawlerClient()) return
-    const key = `${bookId}:${currentNum}`
-    if (beaconedRef.current.has(key)) return
-    // The dwell timer only counts while the tab is visible; a chapter opened
-    // (or left) in a background tab re-arms on visibilitychange rather than
-    // being dropped forever.
-    let timer = null
-    const arm = () => {
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        if (document.visibilityState !== 'visible') return  // re-armed by onVis
-        beaconedRef.current.add(key)
-        // Best-effort: a dropped view (429 from the public rate limiter, offline,
-        // navigation mid-flight) is not worth surfacing to the reader.
-        publicApi.recordChapterView(bookId, currentNum).catch(() => {})
-        document.removeEventListener('visibilitychange', onVis)
-      }, VIEW_DWELL_MS)
-    }
-    const onVis = () => {
-      if (document.visibilityState === 'visible' && !beaconedRef.current.has(key)) arm()
-    }
-    document.addEventListener('visibilitychange', onVis)
-    if (document.visibilityState === 'visible') arm()
-    return () => {
-      clearTimeout(timer)
-      document.removeEventListener('visibilitychange', onVis)
-    }
-  }, [isPublic, bookId, currentNum, chapterQuery.data])
+  useReaderView(isPublic && !isCrawlerClient(), bookId, currentNum, chapter?.chapter)
 
   // Page title — match seo_html.chapter_page() on public pages and never
   // overwrite the SSR <title> with a placeholder while loading.
@@ -401,17 +373,16 @@ export default function Reader({ isPublic = false }) {
     if (currentNum != null) {
       setProgress(prev => {
         const old = prev[bookId]
-        // Same chapter (e.g. initial mount): keep the saved scroll position;
-        // a new chapter starts back at the top.
-        const scrollRatio = progressChapter(old) === currentNum ? progressScrollRatio(old) : 0
-        return { ...prev, [bookId]: { chapter: currentNum, scrollRatio } }
+        const same = chapterId && old?.chapterId ? old.chapterId === chapterId : progressChapter(old) === currentNum
+        const position = same && typeof old === 'object' ? old : { scrollRatio: 0 }
+        return { ...prev, [bookId]: { ...position, chapter: currentNum, chapterId: chapterId ?? position.chapterId } }
       })
       const path = `${readBase}/${currentNum}${window.location.search}${window.location.hash}`
       if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== path) {
         navigate(path, { replace: true })
       }
     }
-  }, [currentNum, bookId, setProgress, readBase, navigate])
+  }, [currentNum, bookId, chapterId, setProgress, readBase, navigate])
 
   // External URL changes (back/forward through a search deep link, a Link to
   // another chapter of the same book) flow route-param → state. Internal navs
@@ -419,10 +390,10 @@ export default function Reader({ isPublic = false }) {
   // no-ops for them.
   useEffect(() => {
     const fromRoute = parseCh(chapterNumParam)
-    if (fromRoute != null) {
+    if (!resumeReading && fromRoute != null) {
       setCurrentNum(prev => (prev === fromRoute ? prev : fromRoute))
     }
-  }, [chapterNumParam, bookId])
+  }, [chapterNumParam, bookId, resumeReading])
 
   // Chapter selection from an open drawer (TOC, search) closes the drawer and
   // switches chapters in ONE history operation: navigate to the new chapter
@@ -490,7 +461,7 @@ export default function Reader({ isPublic = false }) {
     if (!el) return
     // rAF: let layout settle before measuring scrollHeight.
     requestAnimationFrame(() => {
-      el.scrollTop = pending.ratio * (el.scrollHeight - el.clientHeight)
+      if (!pending.chapterId || !chapter.id || pending.chapterId === chapter.id) restorePosition(el, bodyRef.current, pending)
     })
   }, [chapter])
 
@@ -518,7 +489,8 @@ export default function Reader({ isPublic = false }) {
         return
       }
       if (e.key === 'Escape') {
-        if (reportOpen) reportModal.close()
+        if (bookmarks.isOpen) bookmarks.close()
+        else if (reportOpen) reportModal.close()
         else if (searchOpen) searchModal.close()
         else if (termsOpen) termsModal.close()
         else if (commentsOpen) commentsModal.close()
@@ -527,7 +499,7 @@ export default function Reader({ isPublic = false }) {
         else if (entityModal.isOpen) entityModal.close()
         return
       }
-      if (tocOpen || settingsOpen || searchOpen || commentsOpen || termsOpen || reportOpen || entityModal.isOpen) return
+      if (bookmarks.isOpen || tocOpen || settingsOpen || searchOpen || commentsOpen || termsOpen || reportOpen || entityModal.isOpen) return
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
       const el = document.activeElement
       const tag = el?.tagName
@@ -546,17 +518,20 @@ export default function Reader({ isPublic = false }) {
   // the chapter at fire time, not the one captured when scrolling started.
   const currentNumRef = useRef(currentNum)
   currentNumRef.current = currentNum
+  const currentIdRef = useRef(chapterId)
+  currentIdRef.current = chapterId
+  const capture = useCallback(() => {
+    if (contentRef.current && bodyRef.current && currentNumRef.current != null) {
+      return capturePosition(contentRef.current, bodyRef.current, currentNumRef.current, currentIdRef.current)
+    }
+  }, [])
   const scrollSaveTimer = useRef(null)
   const flushScrollRatio = useCallback(() => {
     clearTimeout(scrollSaveTimer.current)
     scrollSaveTimer.current = null
-    const c = contentRef.current
-    const num = currentNumRef.current
-    if (!c || num == null) return
-    const max = c.scrollHeight - c.clientHeight
-    const ratio = max > 0 ? Math.min(1, Math.max(0, c.scrollTop / max)) : 0
-    setProgress(prev => ({ ...prev, [bookId]: { chapter: num, scrollRatio: ratio } }))
-  }, [bookId, setProgress])
+    const saved = capture()
+    if (saved) setProgress(prev => ({ ...prev, [bookId]: saved }))
+  }, [bookId, setProgress, capture])
 
   useEffect(() => {
     const onHide = () => {
@@ -628,7 +603,7 @@ export default function Reader({ isPublic = false }) {
   const touchStart = useRef(null)
   const touchStartY = useRef(null)
   const touchStartTime = useRef(null)
-  const anyOverlayOpen = tocOpen || settingsOpen || searchOpen || commentsOpen || termsOpen || reportOpen || entityModal.isOpen
+  const anyOverlayOpen = bookmarks.isOpen || tocOpen || settingsOpen || searchOpen || commentsOpen || termsOpen || reportOpen || entityModal.isOpen
   const handleTouchStart = useCallback((e) => {
     if (anyOverlayOpen || e.touches.length !== 1) {
       touchStart.current = null
@@ -1080,6 +1055,9 @@ export default function Reader({ isPublic = false }) {
               </div>
             )}
           </div>
+          <button type="button" onClick={() => bookmarks.open()} className={'p-1.5 rounded ' + barText + ' ' + barHover} title="Bookmarks" aria-label="Bookmarks">
+            <Bookmark size={19} />
+          </button>
           <button type="button" onClick={() => settingsModal.open()} className={`${barText} ${barHover} p-1.5 rounded`} title="Settings" aria-label="Reading settings">
             <Settings2 size={20} />
           </button>
@@ -1272,6 +1250,14 @@ export default function Reader({ isPublic = false }) {
           />
         </Suspense>
       )}
+      {bookmarks.isOpen && <Suspense fallback={null}>
+        <ReaderBookmarks t={pt} {...{ bookId, chapters, capture, progress, setProgress }} close={bookmarks.close}
+          jump={(n, mark) => {
+            if (n === currentNum) restorePosition(contentRef.current, bodyRef.current, mark)
+            else pendingScrollRef.current = { ...mark, chapter: n }
+            selectChapter(n)
+          }} />
+      </Suspense>}
       {settingsOpen && (
         <Suspense fallback={null}>
           <ReaderSettings

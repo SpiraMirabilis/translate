@@ -10,6 +10,7 @@ import pytest
 
 from providers.claude_code_provider import ClaudeCodeProvider, mcp_tools_section
 from translation_engine import TranslationEngine
+from modules import module_task_runner
 from modules.claude_code_tools_module import MODULE_ID
 
 
@@ -38,6 +39,8 @@ def book(db):
 
 def _set_module(db, book, value):
     db.update_book(book["id"], modules={MODULE_ID: value})
+    # Each temporary database reuses book 1, but the runner is process-wide.
+    assert module_task_runner.join(book["id"], timeout=10)
     return db.get_book(book["id"])
 
 

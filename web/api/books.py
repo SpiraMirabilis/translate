@@ -798,7 +798,7 @@ def _book_replace(book_id, req, *, preview):
         book_id, req.query, req.replacement,
         chapter_numbers=req.chapter_numbers, is_regex=req.is_regex or False,
         include_titles=True if req.include_titles is None else req.include_titles,
-        preview=preview, plan_id=req.plan_id,
+        preview=preview, plan_id=req.plan_id, max_samples=5 if preview else 0,
     )
     return {"status": "ok", **result}
 
@@ -838,11 +838,9 @@ def get_chapters_batch(book_id: int, nums: str):
         return {"chapters": []}
     if len(wanted) > _BATCH_CHAPTER_MAX:
         raise HTTPException(status_code=400, detail=f"At most {_BATCH_CHAPTER_MAX} chapters per batch")
-    out = []
-    for n in wanted:
-        ch = _entity_manager.get_chapter(book_id=book_id, chapter_number=n)
-        if ch:
-            out.append(_attach_illustrations(book_id, ch))
+    rows = _entity_manager.get_chapters_bulk(book_id, sorted(set(wanted)), include_untranslated=True)
+    by_number = {ch["chapter"]: _attach_illustrations(book_id, ch) for ch in rows}
+    out = [by_number[n] for n in wanted if n in by_number]
     return {"chapters": out}
 
 
@@ -921,6 +919,7 @@ def update_chapter_translation(book_id: int, chapter_number: int, req: ChapterCo
             translated_content=req.content,
             summary=chapter.get("summary"),
             translation_model=chapter.get("model"), expected=chapter, return_version=True,
+            change_label="Autosave" if req.autosave else "Editor",
         )
         if not saved:
             raise HTTPException(status_code=500, detail="Failed to update chapter.")

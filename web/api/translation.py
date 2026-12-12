@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List
 
 from translation_engine import TranslationCancelled
+from db.recovery import interrupted
 from web.services.job_manager import JobBusyError, JobCapacityError
 
 router = APIRouter()
@@ -223,7 +224,7 @@ def start_translation(req: TranslateRequest):
     return result
 
 
-def start_now(req: TranslateRequest):
+def start_now(req: TranslateRequest, *, resume=None, fresh=False):
     """Claim a slot and start translating the text, or raise 409. What the
     start queue calls when a waiting request reaches a free slot."""
     lines = req.text.splitlines()
@@ -232,6 +233,7 @@ def start_now(req: TranslateRequest):
 
     _resolve_default_book(req)  # also handles pending requests saved before upgrade
     job = _begin_job_or_409(req.book_id)
+    web_interface = None
     try:
 
         # This run gets its own WebInterface, engine and config clone, so the
@@ -257,6 +259,9 @@ def start_now(req: TranslateRequest):
         web_interface.stream = not req.no_stream
         web_interface.save_as_draft = req.save_as_draft
 
+        if hasattr(web_interface, "prepare_receipt"):
+            web_interface.prepare_receipt(req.model_dump(exclude={"text", "priority", "queue"}), resume, fresh)
+
         # Resolve book name for the activity log
         book_name = None
         if req.book_id:
@@ -269,7 +274,8 @@ def start_now(req: TranslateRequest):
             message=f'Translation started: {book_name or "No book"} — Chapter {req.chapter_number or "auto"}…',
             book_id=req.book_id, chapter=req.chapter_number, book_name=book_name,
         )
-    except BaseException:
+    except BaseException as exc:
+        interrupted(web_interface, exc)
         # A failure before the worker thread owns the slot would leave this
         # book permanently un-startable (every later request 409s).
         _registry.end(req.book_id)
@@ -302,7 +308,8 @@ def start_now(req: TranslateRequest):
         thread = threading.Thread(
             target=run, daemon=True, name=f"translate-book{req.book_id}")
         thread.start()
-    except BaseException:
+    except BaseException as exc:
+        interrupted(web_interface, exc)
         _registry.end(req.book_id)
         raise
 
@@ -573,5 +580,5 @@ async def cancel_translation(req: CancelRequest = CancelRequest()):
         _cancel_job(job)
         await job.log_activity_async(type='info', message='Translation cancelled.')
 
-    return {"status": "cancelled", "cancelled": [j.book_id for j in targets],
+    return {"status": "cancelled", "job_ids": [j.job_id for j in targets], "cancelled": [j.book_id for j in targets],
             "dropped_waiting": len(dropped)}

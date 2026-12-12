@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { api } from '../../services/api'
 import { X, Check, Loader2, Settings, RefreshCw, AlertTriangle } from 'lucide-react'
 
@@ -18,11 +18,11 @@ export default function BookModulesModal({ book, onClose, onSaved }) {
   // close the modal via onSaved() instead of just unlocking.
   const closeWhenDone = useRef(false)
 
-  const reloadModules = async () => {
+  const reloadModules = useCallback(async () => {
     const d = await api.getModules(book.id)
     setAvailable(d.modules || [])
     setTask(d.task || null)
-  }
+  }, [book.id])
 
   useEffect(() => {
     (async () => {
@@ -34,12 +34,13 @@ export default function BookModulesModal({ book, onClose, onSaved }) {
         setLoading(false)
       }
     })()
-  }, [])
+  }, [reloadModules])
 
   // Poll the task endpoint while a backfill is running.
   const running = task?.running || null
+  const polling = !!running
   useEffect(() => {
-    if (!running) return
+    if (!polling) return
     const id = setInterval(async () => {
       try {
         const t = await api.getModuleTask(book.id)
@@ -56,7 +57,7 @@ export default function BookModulesModal({ book, onClose, onSaved }) {
       } catch { /* transient poll failure — keep polling */ }
     }, 2000)
     return () => clearInterval(id)
-  }, [running?.started_at, running?.label])
+  }, [book.id, polling, onSaved])
 
   const stateOf = (id) => overrides?.[id] === true ? 'on' : overrides?.[id] === false ? 'off' : 'auto'
   const setState = (id, state) => {
@@ -228,7 +229,7 @@ function ModuleSettingsModal({ book, module, onClose, onSaved }) {
         setCatOptions(d.categories || [])
       } catch { setCatOptions([]) }
     })()
-  }, [])
+  }, [book.id, needsCategories])
 
   const visible = (f) => !f.show_if || Object.entries(f.show_if).every(([k, v]) => form[k] === v)
   const setField = (key, value) => setForm(s => ({ ...s, [key]: value }))

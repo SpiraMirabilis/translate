@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 # Reader-side keys only — everything else in localStorage belongs to the admin
 # host. Mirrored in web/frontend/src/lib/siteTransfer.js.
-TRANSFER_KEYS = ("reader-progress", "reader-prefs", "library.sort", "t9-commenter-identity")
+TRANSFER_KEYS = ("reader-progress", "reader-bookmarks", "reader-prefs", "library.sort", "t9-commenter-identity")
 
 _NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 

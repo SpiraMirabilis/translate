@@ -1,365 +1,381 @@
-import { useState, useEffect, useMemo } from 'react'
-import { useQuery, keepPreviousData } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
+import { Activity, BookOpen, Download, Globe, RefreshCw, ChevronRight, Search, ArrowLeft } from 'lucide-react'
 import { api } from '../services/api'
-import {
-  ChevronDown, ChevronRight, Loader2, RefreshCw, Globe, Server, Eye, Download, BookOpen
-} from 'lucide-react'
 
-const DURATION_RE = /^\d+\s*[dhm]$/i
-const PRESETS = ['1h', '24h', '7d', '30d']
-const GROUP_OPTIONS = [
-  { id: 'ip',   label: 'By IP'   },
-  { id: 'book', label: 'By book' },
-]
-
-// Pull every IP out of a stats response, regardless of group_by shape.
-function collectIps(resp) {
-  if (!resp) return []
-  const ips = new Set()
-  if (resp.group_by === 'book') {
-    (resp.books || []).forEach(b => (b.readers || []).forEach(r => ips.add(r.ip)))
-  } else {
-    (resp.ips || []).forEach(e => ips.add(e.ip))
-  }
-  return [...ips]
-}
-
-export default function ReaderStats() {
-  const [duration, setDuration] = useState('24h')
-  const [groupBy, setGroupBy] = useState('ip')
-  const [customInput, setCustomInput] = useState('')
-  const [customError, setCustomError] = useState('')
-  const [expanded, setExpanded] = useState(new Set())
-
-  const statsQuery = useQuery({
-    queryKey: ['reader-stats', duration, groupBy],
-    queryFn: () => api.getReaderStats(duration, groupBy),
-    // Match the old behavior: keep showing the previous window's table while
-    // the new window loads (the header says "Loading activity…" via !data).
-    placeholderData: keepPreviousData,
+const count = (n) => n.toLocaleString()
+const time = (stamp, long = true) =>
+  new Date(stamp).toLocaleString([], {
+    ...(long && { month: 'short', day: 'numeric' }),
+    hour: '2-digit',
+    minute: '2-digit',
   })
-  const data = statsQuery.data ?? null
-  const loading = statsQuery.isFetching
-  const error = statsQuery.error ? (statsQuery.error.message || 'Failed to load reader stats') : ''
+const presets = ['1h', '24h', '7d', '30d']
+const sum = (items, field) => items.reduce((n, item) => n + item[field], 0)
 
-  // Paint the table immediately, then fill in hostname/geo as the
-  // (parallelized, server-cached) reverse-DNS + IPInfo lookups return.
-  const ips = useMemo(() => collectIps(data), [data])
-  const ipInfoQuery = useQuery({
-    queryKey: ['reader-stats', 'ip-info', ips],
-    queryFn: () => api.getReaderStatsIpInfo(ips),
-    enabled: ips.length > 0,
-  })
-  const ipInfo = ipInfoQuery.data || {}
-  const enriching = ipInfoQuery.isFetching
-
-  useEffect(() => { setExpanded(new Set()) }, [groupBy])
-
-  const toggle = (key) => {
-    setExpanded(prev => {
-      const next = new Set(prev)
-      next.has(key) ? next.delete(key) : next.add(key)
-      return next
-    })
-  }
-
-  const applyCustom = () => {
-    const v = customInput.trim().toLowerCase()
-    if (!v) { setCustomError(''); return }
-    if (!DURATION_RE.test(v)) {
-      setCustomError('Use a format like 7d, 12h, 30m')
-      return
-    }
-    setCustomError('')
-    setDuration(v)
-  }
-
-  const activeGroup = data?.group_by || groupBy
-  const entries = (activeGroup === 'ip' ? data?.ips : data?.books) || []
-  const entryKey = (e) => activeGroup === 'ip' ? e.ip : `book-${e.book_id}`
-
-  const expandAll = () => {
-    if (!entries?.length) return
-    setExpanded(new Set(entries.map(entryKey)))
-  }
-  const collapseAll = () => setExpanded(new Set())
-
-  const isPresetActive = (p) => p === duration
-
+function Timeline({ data }) {
+  const [hover, setHover] = useState(null)
+  const { buckets, step } = data
+  const peak = Math.max(1, ...buckets.map((b) => b.views + b.downloads))
+  const selected = buckets[hover] || buckets.at(-1)
+  const interval = step < 3600 ? step / 60 + 'm' : step < 86400 ? step / 3600 + 'h' : step / 86400 + 'd'
   return (
-    <div className="max-w-6xl mx-auto p-4 md:p-6">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-lg font-semibold text-slate-100">Reader Stats</h1>
-          <p className="text-sm text-slate-400">
-            {data
-              ? <>
-                  {data.total_views.toLocaleString()} view{data.total_views !== 1 ? 's' : ''} across{' '}
-                  {data.unique_ips} unique IP{data.unique_ips !== 1 ? 's' : ''} &middot; window: {data.duration}
-                  {enriching && <span className="text-slate-500"> &middot; resolving locations…</span>}
-                </>
-              : <>Loading activity…</>}
-          </p>
+    <section className="card p-5">
+      <div className="flex flex-wrap justify-between items-center gap-2">
+        <h2 className="font-semibold">
+          Reading activity <span className="text-xs text-slate-400 font-normal ml-1">per {interval}</span>
+        </h2>
+        <div className="flex flex-wrap gap-3 text-xs">
+          <span className="text-slate-400">{time(selected.at)}</span>
+          <span className="text-indigo-300">● {count(selected.views)} reads</span>
+          <span className="text-teal-300">● {count(selected.downloads)} downloads</span>
         </div>
-        <button
-          className="btn-ghost flex items-center gap-1 text-xs"
-          onClick={() => statsQuery.refetch()}
-          disabled={loading}
-          title="Refresh"
-        >
-          <RefreshCw size={12} className={loading ? 'animate-spin' : ''} /> Refresh
-        </button>
       </div>
-
-      {/* Controls */}
-      <div className="flex flex-wrap items-center gap-2 mb-3">
-        <span className="text-xs text-slate-500 mr-1">Window:</span>
-        {PRESETS.map(p => (
-          <button
-            key={p}
-            onClick={() => { setCustomInput(''); setCustomError(''); setDuration(p) }}
-            className={`px-2.5 py-1 text-xs rounded transition-colors ${
-              isPresetActive(p)
-                ? 'bg-indigo-600 text-white'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            {p}
-          </button>
-        ))}
-        <div className="flex items-center gap-1 ml-2">
-          <input
-            type="text"
-            placeholder="custom (e.g. 3d)"
-            value={customInput}
-            onChange={(e) => { setCustomInput(e.target.value); setCustomError('') }}
-            onKeyDown={(e) => { if (e.key === 'Enter') applyCustom() }}
-            onBlur={applyCustom}
-            className="input text-xs py-1 px-2 w-32"
+      <div
+        className="flex items-stretch gap-1 h-36 mt-5 border-b border-slate-600 relative"
+        onMouseLeave={() => setHover(null)}
+      >
+        {[0, 1, 2].map((i) => (
+          <span
+            key={i}
+            className="absolute w-full border-t border-dashed border-slate-700 pointer-events-none"
+            style={{ top: i * 33 + '%' }}
           />
-          {customError && (
-            <span className="text-xs text-rose-400">{customError}</span>
-          )}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2 mb-4">
-        <span className="text-xs text-slate-500 mr-1">Group:</span>
-        {GROUP_OPTIONS.map(opt => (
+        ))}
+        {buckets.map((b, i) => (
           <button
-            key={opt.id}
-            onClick={() => setGroupBy(opt.id)}
-            className={`px-2.5 py-1 text-xs rounded transition-colors ${
-              groupBy === opt.id
-                ? 'bg-indigo-600 text-white'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
+            type="button"
+            key={b.at}
+            aria-label={time(b.at) + ' · ' + b.views + ' reads · ' + b.downloads + ' downloads'}
+            className="flex-1 flex flex-col justify-end hover:bg-slate-700/60 relative"
+            onFocus={() => setHover(i)}
+            onMouseEnter={() => setHover(i)}
+            onClick={() => setHover(i)}
           >
-            {opt.label}
+            <span
+              className="w-full rounded-t-sm bg-teal-400"
+              style={{ height: (100 * b.downloads) / peak + '%' }}
+            />
+            <span
+              className="w-full bg-indigo-400"
+              style={{ height: (100 * b.views) / peak + '%', borderRadius: b.downloads ? 0 : '3px 3px 0 0' }}
+            />
           </button>
         ))}
-        {entries.length > 0 && (
-          <div className="ml-auto flex items-center gap-2">
-            <button className="text-xs text-slate-400 hover:text-slate-200" onClick={expandAll}>
-              Expand all
-            </button>
-            <span className="text-slate-700">|</span>
-            <button className="text-xs text-slate-400 hover:text-slate-200" onClick={collapseAll}>
-              Collapse all
-            </button>
-          </div>
+        {!buckets.some((b) => b.views || b.downloads) && (
+          <span className="absolute inset-0 grid place-items-center text-slate-400 text-sm">
+            No activity in this window
+          </span>
         )}
       </div>
+      <div className="flex justify-between text-xs text-slate-400 mt-2">
+        <span>{time(buckets[0].at)}</span>
+        <span>{time(data.now)}</span>
+      </div>
+    </section>
+  )
+}
 
-      {/* Body */}
-      {loading && !data ? (
-        <div className="flex items-center justify-center h-64 text-slate-400">
-          <Loader2 className="animate-spin mr-2" size={18} /> Loading reader stats…
-        </div>
-      ) : error ? (
-        <div className="text-sm text-rose-400 mt-8 text-center">{error}</div>
-      ) : entries.length === 0 ? (
-        <div className="text-sm text-slate-500 mt-8 text-center">
-          No reader activity in the last {data?.duration || duration}.
-        </div>
-      ) : activeGroup === 'ip' ? (
-        <IpView entries={entries} expanded={expanded} toggle={toggle} ipInfo={ipInfo} />
+function Address({ ip }) {
+  const [lookup, setLookup] = useState(false)
+  const info = useQuery({
+    queryKey: ['ip-info', ip],
+    queryFn: () => api.getReaderStatsIpInfo([ip]),
+    enabled: lookup,
+    staleTime: Infinity,
+  })
+  const entry = info.data?.[ip]
+  return (
+    <div className="flex flex-wrap gap-3 items-center text-xs">
+      <code className="break-all">{ip}</code>
+      {!lookup ? (
+        <button className="text-indigo-300 hover:underline" onClick={() => setLookup(true)}>
+          Look up network
+        </button>
+      ) : info.isFetching ? (
+        'Looking up…'
       ) : (
-        <BookView entries={entries} expanded={expanded} toggle={toggle} ipInfo={ipInfo} />
+        [entry?.hostname, entry?.org, entry?.city, entry?.region, entry?.country].filter(Boolean).join(' · ') ||
+        'No network details'
       )}
     </div>
   )
 }
 
-function IpView({ entries, expanded, toggle, ipInfo }) {
+function Networks({ duration, bookId, updated }) {
+  const [search, setSearch] = useState('')
+  const [limit, setLimit] = useState(25)
+  const query = useQuery({
+    queryKey: ['reader-networks', duration, bookId, updated],
+    queryFn: () => api.getReaderStats(duration, 'ip', bookId),
+  })
+  const rows = (query.data?.ips || []).filter((r) => r.ip.includes(search.trim()))
   return (
-    <div className="space-y-2">
-      {entries.map(entry => {
-        const isExpanded = expanded.has(entry.ip)
-        const info = ipInfo[entry.ip] || entry
-        const hostname = info.hostname
-        const org = info.org
-        const geoText = [info.city, info.region, info.country].filter(Boolean).join(', ')
-        return (
-          <div key={entry.ip} className="border border-slate-700 rounded-lg overflow-hidden">
-            <button
-              className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-slate-800/50 transition-colors"
-              onClick={() => toggle(entry.ip)}
-            >
-              {isExpanded
-                ? <ChevronDown size={14} className="text-slate-400 shrink-0" />
-                : <ChevronRight size={14} className="text-slate-400 shrink-0" />}
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-sm font-mono font-medium text-slate-200">{entry.ip}</span>
-                  {hostname && (
-                    <span className="text-xs px-1.5 py-0.5 rounded bg-slate-700 text-slate-300 flex items-center gap-1">
-                      <Server size={10} /> {hostname}
-                    </span>
-                  )}
-                  {geoText && (
-                    <span className="text-xs px-1.5 py-0.5 rounded bg-slate-700 text-slate-300 flex items-center gap-1">
-                      <Globe size={10} /> {geoText}
-                    </span>
-                  )}
-                  {org && (
-                    <span className="text-xs px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
-                      {org}
-                    </span>
-                  )}
-                  <span className="ml-auto text-xs px-1.5 py-0.5 rounded bg-indigo-900/40 text-indigo-300 flex items-center gap-1">
-                    <Eye size={10} /> {entry.view_count}
-                  </span>
-                </div>
+    <section className="card p-5">
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-3">
+        <h2 className="font-semibold">Activity by IP</h2>
+        <label className="desk-find">
+          <Search size={15} />
+          <input placeholder="Filter IP addresses" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </label>
+      </div>
+      <p className="text-xs text-slate-400 mb-4">
+        Network lookup runs only on request and may contact an external service.
+      </p>
+      {query.isPending ? 'Loading…' : query.error?.message || (!rows.length && 'No matching activity.')}
+      {rows.slice(0, limit).map((r) => (
+        <details key={r.ip} className="border-t border-slate-700 py-3 text-sm">
+          <summary className="cursor-pointer break-all">
+            <span className="float-right ml-3 text-slate-400">{count(r.view_count)} events</span>
+            {r.ip}
+          </summary>
+          <div className="p-3 space-y-3">
+            <Address ip={r.ip} />
+            {r.books.map((b) => (
+              <div key={b.book_id}>
+                <span>{b.title}</span>
+                <p className="text-slate-400 text-xs">
+                  {b.chapter_views} reads · {b.epub_downloads} EPUB · {b.azw3_downloads} AZW3
+                </p>
+                {b.chapter_ranges && <p className="text-indigo-200 text-xs mt-1">Ch. {b.chapter_ranges}</p>}
               </div>
-            </button>
-
-            {isExpanded && (
-              <div className="border-t border-slate-700 divide-y divide-slate-800">
-                {entry.books.map(book => (
-                  <div key={book.book_id} className="px-4 py-2.5 flex items-baseline gap-3 flex-wrap">
-                    <span className="text-sm text-slate-200 font-medium">{book.title}</span>
-                    {book.chapter_views > 0 && (
-                      <span className="text-xs text-slate-400">
-                        ch <span className="font-mono text-slate-300">{book.chapter_ranges}</span>
-                        <span className="text-slate-500"> ({book.chapter_views} view{book.chapter_views !== 1 ? 's' : ''})</span>
-                      </span>
-                    )}
-                    {book.epub_downloads > 0 && (
-                      <span className="text-xs px-1.5 py-0.5 rounded bg-emerald-900/40 text-emerald-300 flex items-center gap-1">
-                        <Download size={10} /> EPUB &times;{book.epub_downloads}
-                      </span>
-                    )}
-                    {book.azw3_downloads > 0 && (
-                      <span className="text-xs px-1.5 py-0.5 rounded bg-amber-900/40 text-amber-300 flex items-center gap-1">
-                        <Download size={10} /> AZW3 &times;{book.azw3_downloads}
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
+            ))}
           </div>
-        )
-      })}
-    </div>
+        </details>
+      ))}
+      {rows.length > limit && (
+        <button className="desk-pill" onClick={() => setLimit(limit + 25)}>
+          Show more
+        </button>
+      )}
+    </section>
   )
 }
 
-function BookView({ entries, expanded, toggle, ipInfo }) {
+function Ranking({ books, select }) {
+  const [filter, setFilter] = useState('')
+  const [order, setOrder] = useState('views')
+  const [limit, setLimit] = useState(20)
+  const filtered = books.filter((b) => (b.title + ' #' + b.id).toLowerCase().includes(filter.trim().toLowerCase()))
+  const metric = (b) => (order === 'downloads' ? b.epub + b.azw3 : b[order])
+  filtered.sort((a, b) => (order === 'last' ? b.last.localeCompare(a.last) : metric(b) - metric(a)))
+  const peak = Math.max(1, ...filtered.map((b) => b.views))
   return (
-    <div className="space-y-2">
-      {entries.map(entry => {
-        const key = `book-${entry.book_id}`
-        const isExpanded = expanded.has(key)
-        return (
-          <div key={key} className="border border-slate-700 rounded-lg overflow-hidden">
-            <button
-              className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-slate-800/50 transition-colors"
-              onClick={() => toggle(key)}
-            >
-              {isExpanded
-                ? <ChevronDown size={14} className="text-slate-400 shrink-0" />
-                : <ChevronRight size={14} className="text-slate-400 shrink-0" />}
-              <BookOpen size={14} className="text-slate-400 shrink-0" />
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-sm font-medium text-slate-200">{entry.title}</span>
-                  {entry.chapter_views > 0 && (
-                    <span className="text-xs text-slate-400">
-                      ch <span className="font-mono text-slate-300">{entry.chapter_ranges}</span>
-                    </span>
-                  )}
-                  {entry.epub_downloads > 0 && (
-                    <span className="text-xs px-1.5 py-0.5 rounded bg-emerald-900/40 text-emerald-300 flex items-center gap-1">
-                      <Download size={10} /> EPUB &times;{entry.epub_downloads}
-                    </span>
-                  )}
-                  {entry.azw3_downloads > 0 && (
-                    <span className="text-xs px-1.5 py-0.5 rounded bg-amber-900/40 text-amber-300 flex items-center gap-1">
-                      <Download size={10} /> AZW3 &times;{entry.azw3_downloads}
-                    </span>
-                  )}
-                  <span className="ml-auto flex items-center gap-2">
-                    <span className="text-xs px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
-                      {entry.unique_ips} IP{entry.unique_ips !== 1 ? 's' : ''}
-                    </span>
-                    <span className="text-xs px-1.5 py-0.5 rounded bg-indigo-900/40 text-indigo-300 flex items-center gap-1">
-                      <Eye size={10} /> {entry.view_count}
-                    </span>
-                  </span>
-                </div>
-              </div>
-            </button>
-
-            {isExpanded && (
-              <div className="border-t border-slate-700 divide-y divide-slate-800">
-                {entry.readers.map(reader => {
-                  const info = ipInfo[reader.ip] || reader
-                  const hostname = info.hostname
-                  const org = info.org
-                  const geoText = [info.city, info.region, info.country].filter(Boolean).join(', ')
-                  return (
-                    <div key={reader.ip} className="px-4 py-2.5 flex items-baseline gap-3 flex-wrap">
-                      <span className="text-sm font-mono text-slate-200">{reader.ip}</span>
-                      {hostname && (
-                        <span className="text-xs px-1.5 py-0.5 rounded bg-slate-700 text-slate-300 flex items-center gap-1">
-                          <Server size={10} /> {hostname}
-                        </span>
-                      )}
-                      {geoText && (
-                        <span className="text-xs px-1.5 py-0.5 rounded bg-slate-700 text-slate-300 flex items-center gap-1">
-                          <Globe size={10} /> {geoText}
-                        </span>
-                      )}
-                      {org && (
-                        <span className="text-xs px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
-                          {org}
-                        </span>
-                      )}
-                      {reader.chapter_views > 0 && (
-                        <span className="text-xs text-slate-400">
-                          ch <span className="font-mono text-slate-300">{reader.chapter_ranges}</span>
-                          <span className="text-slate-500"> ({reader.chapter_views} view{reader.chapter_views !== 1 ? 's' : ''})</span>
-                        </span>
-                      )}
-                      {reader.epub_downloads > 0 && (
-                        <span className="text-xs px-1.5 py-0.5 rounded bg-emerald-900/40 text-emerald-300 flex items-center gap-1">
-                          <Download size={10} /> EPUB &times;{reader.epub_downloads}
-                        </span>
-                      )}
-                      <span className="ml-auto text-xs px-1.5 py-0.5 rounded bg-indigo-900/40 text-indigo-300 flex items-center gap-1">
-                        <Eye size={10} /> {reader.view_count}
-                      </span>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
+    <section className="card p-5">
+      <div className="flex flex-wrap gap-3 items-center mb-4">
+        <h2 className="font-semibold mr-auto">
+          Books <span className="text-sm text-slate-400">{filtered.length}</span>
+        </h2>
+        <label className="desk-find">
+          <Search size={15} />
+          <input value={filter} placeholder="Search books" onChange={(e) => setFilter(e.target.value)} />
+        </label>
+        <select
+          className="input !w-auto text-sm"
+          aria-label="Rank by"
+          value={order}
+          onChange={(e) => setOrder(e.target.value)}
+        >
+          <option value="views">Most read</option>
+          <option value="addresses">Most reader IPs</option>
+          <option value="downloads">Most downloaded</option>
+          <option value="last">Latest activity</option>
+        </select>
+      </div>
+      <div className="stats-book desk-label">
+        <span>Book</span>
+        <span>Reads</span>
+        <span>Reader IPs</span>
+        <span>EPUB / AZW3</span>
+        <span>Last event</span>
+      </div>
+      {filtered.slice(0, limit).map((b) => (
+        <button className="stats-book hover:bg-slate-700/30" key={b.id} onClick={() => select(b)}>
+          <div className="min-w-0 text-left">
+            <div className="flex items-center gap-2">
+              <span className="truncate">{b.title}</span>
+              <ChevronRight size={13} className="shrink-0 text-indigo-300" />
+            </div>
+            <div className="h-1 bg-slate-700 rounded-full mt-2">
+              <div className="h-full rounded-full bg-indigo-400" style={{ width: (100 * b.views) / peak + '%' }} />
+            </div>
           </div>
-        )
-      })}
+          <span>
+            {count(b.views)}
+            <small> reads</small>
+          </span>
+          <span>
+            {count(b.addresses)}
+            <small> IPs</small>
+          </span>
+          <span>
+            {b.epub} / {b.azw3}
+            <small> EPUB / AZW3</small>
+          </span>
+          <span>{time(b.last)}</span>
+        </button>
+      ))}
+      {!filtered.length && <p className="text-slate-400 text-sm mt-4">No books match this selection.</p>}
+      {filtered.length > limit && (
+        <button className="desk-pill mt-3" onClick={() => setLimit(limit + 20)}>
+          Show more books
+        </button>
+      )}
+    </section>
+  )
+}
+
+export default function ReaderStats() {
+  const [duration, setDuration] = useState('24h')
+  const [custom, setCustom] = useState('')
+  const [book, select] = useState(null)
+  const [networks, setNetworks] = useState(false)
+  const [auto, setAuto] = useState(false)
+  const query = useQuery({
+    queryKey: ['reader-overview', duration, book?.id],
+    queryFn: () => api.readerOverview(duration, book?.id),
+    refetchInterval: auto ? 60000 : false,
+    retry: false,
+  })
+  const { data } = query
+  const cards = data && [
+    [BookOpen, 'Chapter reads', sum(data.books, 'views'), 'text-indigo-300'],
+    [Globe, 'Reader IPs', data.addresses, 'text-sky-300'],
+    [Download, 'EPUB downloads', sum(data.books, 'epub'), 'text-teal-300'],
+    [Download, 'AZW3 downloads', sum(data.books, 'azw3'), 'text-amber-300'],
+  ]
+  return (
+    <div className="desk-page space-y-5">
+      <div className="flex items-center flex-wrap gap-3">
+        <div className="mr-auto">
+          <div className="desk-label mb-2">Community / Reader stats</div>
+          {book && (
+            <button className="text-indigo-300 text-sm flex gap-2 items-center mb-2" onClick={() => select(null)}>
+              <ArrowLeft size={15} />
+              All books
+            </button>
+          )}
+          <h1 className="desk-title">{book?.title || 'Reader activity'}</h1>
+        </div>
+        <label className="text-xs text-slate-400 flex gap-2 items-center">
+          <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+          Refresh every minute
+        </label>
+        <button className="desk-pill" aria-label="Refresh activity" onClick={() => query.refetch()}>
+          <RefreshCw size={16} className={query.isFetching ? 'animate-spin' : ''} />
+        </button>
+      </div>
+      <div className="flex gap-2 items-center flex-wrap">
+        {presets.map((p) => (
+          <button
+            key={p}
+            className="desk-pill"
+            aria-pressed={p === duration}
+            onClick={() => {
+              setDuration(p)
+              setCustom('')
+            }}
+          >
+            {p}
+          </button>
+        ))}
+        <form
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            setDuration(custom.trim())
+          }}
+        >
+          <input
+            required
+            className="input !w-24 text-sm"
+            aria-label="Custom period"
+            placeholder="e.g. 3d"
+            value={custom}
+            onChange={(e) => setCustom(e.target.value)}
+          />
+          <button className="desk-pill" aria-pressed={!presets.includes(duration)}>
+            Apply
+          </button>
+        </form>
+        {data && (
+          <span className="ml-auto text-xs text-slate-400 flex items-center gap-2">
+            <Activity size={15} className="text-teal-300" />
+            {data.latest ? 'Last saved event ' + time(data.latest) : 'No events saved yet'}
+          </span>
+        )}
+      </div>
+      {query.error && (
+        <p role="alert" className="text-orange-200">
+          {query.error.message}
+        </p>
+      )}
+      {query.isPending && <div className="desk-empty">Loading activity…</div>}
+      {data && (
+        <>
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+            {cards.map(([Icon, label, value, tone]) => (
+              <div className="card p-4" key={label}>
+                <div className="flex gap-2 items-center text-xs text-slate-300">
+                  <Icon size={16} className={tone} />
+                  {label}
+                </div>
+                <strong className="block mt-2 text-2xl font-semibold">{count(value)}</strong>
+              </div>
+            ))}
+          </div>
+          <Timeline data={data} key={duration} />
+          <details className="text-xs text-slate-400 leading-relaxed">
+            <summary className="cursor-pointer">
+              How visits are counted · times in {Intl.DateTimeFormat().resolvedOptions().timeZone}
+            </summary>
+            <p className="mt-2">
+              Public reader navigation counts after three visible seconds, including cached chapters. Repeat visits
+              from one IP to the same chapter are filtered for 30 minutes per worker. IPs can be shared or change.
+              Book detail visits only affect the separate lifetime book counter. Downloads are counted separately.
+              Tracking can miss offline or blocked requests. Writes normally appear within five seconds.
+            </p>
+          </details>
+          {!book ? (
+            <Ranking
+              books={data.books}
+              select={(b) => {
+                select(b)
+                setNetworks(false)
+              }}
+            />
+          ) : (
+            <section className="card p-5 space-y-3">
+              <h2 className="font-semibold">Most read chapters</h2>
+              {!data.top.length && <p className="text-sm text-slate-400">No chapter reads in this window.</p>}
+              {data.top.map((c) => (
+                <Link
+                  key={c.chapter}
+                  to={'/books/' + book.id + '/read/' + c.chapter}
+                  className="flex text-sm items-center gap-3"
+                >
+                  <span className="text-indigo-300 w-20">Ch. {c.chapter}</span>
+                  <span className="flex-1">
+                    <span
+                      className="block h-1.5 rounded bg-indigo-400"
+                      style={{ width: (100 * c.views) / data.top[0].views + '%' }}
+                    />
+                  </span>
+                  {count(c.views)} reads · {count(c.addresses)} IPs
+                </Link>
+              ))}
+            </section>
+          )}
+          <button className="desk-pill" aria-expanded={networks} onClick={() => setNetworks(!networks)}>
+            <Globe size={14} />
+            {networks ? 'Hide' : 'Show'} IP activity
+          </button>
+          {networks && (
+            <Networks updated={data.now} key={duration + '-' + book?.id} {...{ duration, bookId: book?.id }} />
+          )}
+        </>
+      )}
     </div>
   )
 }
