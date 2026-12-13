@@ -80,9 +80,31 @@ the files stay yours and you can edit them without `sudo`. If Docker created
 To choose explicitly, set `PUID` and `PGID` in the `.env` file next to
 `compose.yaml` (for example `PUID=1001`).
 
+## Install optional coding agents
+
+The image ships without Codex, Antigravity or Claude Code. On the first
+admin visit in each browser, choose **Install** for the tools you use, or
+close the dialog to use API-key providers. Reopen it under **Settings →
+API providers → Manage coding agents**. A translation that needs a missing
+tool opens the installer again before starting or entering the queue.
+Sign in after installation and retry the request.
+
+The admin downloads the Linux x64 or ARM64 release, verifies its checksum
+and stores the executable in `data/harnesses/`. Downloads require outbound
+HTTPS and space for both the archive and extracted executable. The data
+volume must allow execution. Installed tools and logins survive container
+recreation. Upgrading the image leaves existing downloads in place. To
+reinstall a tool, stop T9, remove only its executable (`codex`, `agy` or
+`claude`) from `data/harnesses/`, then restart and install it again.
+
+## Using Claude Code
+
+After installing Claude Code, run `docker compose exec -it t9 claude auth login`.
+The `claudecode` provider (alias `cc`) uses credentials stored in `data/claude/`.
+
 ## Using the Codex provider
 
-The image includes the Codex CLI, so the `codex` provider (`cx:gpt-6-luna` and
+The `codex` provider (`cx:gpt-6-luna` and
 so on) translates on a ChatGPT subscription. It needs a Codex login. Pick one:
 
 - **Reuse the host's login.** If you already use Codex on this machine, add
@@ -98,7 +120,10 @@ so on) translates on a ChatGPT subscription. It needs a Codex login. Pick one:
   user. Don't copy `auth.json` instead: two copies refresh separately and can
   log each other out.
 
-- **Log in inside the container.** The login is stored in `data/codex`:
+- **Sign in with Codex** in the coding agents dialog. Keep the dialog open,
+  follow the OpenAI link and enter the one-time code. Only do this for a
+  login you started on a server you trust. The login is stored in `data/codex`.
+  You can also start device login from the terminal.
 
   ```bash
   docker compose exec t9 codex login --device-auth
@@ -109,7 +134,7 @@ Check it with `docker compose exec t9 codex login status`, or with the
 
 ## Using the Antigravity provider
 
-The image also includes Google's Antigravity CLI (`agy`), so the `agy` provider
+Google's Antigravity CLI (`agy`) provider
 (`ag:gemini-4-neon-medium`, `ag:gemini-4-hydrogen-medium` and so on) translates
 on an Antigravity sign-in instead of a Gemini API key. agy keeps its sign-in
 under its home directory, which in the container is `data/agy`, so it survives
@@ -142,7 +167,6 @@ as T9. It shares T9's network namespace and binds only to loopback, so the exist
 `http://127.0.0.1:8766/mcp` endpoint works for both CLI providers without publishing
 an unauthenticated MCP port. The separate public reader cannot reach that listener.
 Keep the default MCP URL, or restore it in Settings if it points at a host service.
-The image includes Codex 0.170.0; Claude Code still requires installing its CLI.
 
 For a published release containing this feature, omit `--build`. Normal Compose
 upgrades also update the MCP service. Starting it does not enable research:
@@ -226,8 +250,6 @@ docker compose --profile public up -d
 
 ## Not available in the container
 
-- **The `claudecode` provider**: it needs the `claude` CLI, which the image
-  doesn't include. Use `codex` or an API-key provider instead.
 - **AZW3 (Kindle) export**: it needs Calibre's `ebook-convert`. EPUB export
   works.
 

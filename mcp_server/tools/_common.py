@@ -16,15 +16,15 @@ def ann(title: str, *, read_only: bool, destructive: bool = False,
                            openWorldHint=open_world)
 
 
-def tool(mcp, name: str, title: str, **flags):
+def tool(mcp, name: str, title: str, *, review_only: bool = False, **flags):
     """@mcp.tool with our defaults: text output only (no duplicated structured
     copy of a string result) and annotations on every tool.
 
     On a read-only server (build_server(read_only=True) — what a translation
-    run's model gets) tools that write are simply not registered, so they are
+    run's model gets) writes and review-only tools are skipped, so they are
     neither listed nor callable.
     """
-    if getattr(mcp, "t9_read_only", False) and not flags.get("read_only"):
+    if getattr(mcp, "t9_read_only", False) and (review_only or not flags.get("read_only")):
         return lambda fn: fn
     return mcp.tool(name=name, annotations=ann(title, **flags), structured_output=False)
 

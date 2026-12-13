@@ -14,8 +14,11 @@ are enforced by the server rather than remembered by the agent.
   `IdentifyingFootnotes.md` each open with a "With the t9 MCP tools" section (tool ↔ script
   map, what the server enforces) and keep the CLI route as the fallback.
   `--transport streamable-http --port N` for HTTP (loopback only unless `--allow-remote`
-  — there is no auth). `--read-only` registers only the getters (every tool annotated
-  `readOnlyHint`), for handing to a model mid-translation.
+  — there is no auth). `--read-only` registers only getters intended for mid-translation research.
+- **Continuity review** — `t9_list_continuity_warnings(book_id=12, chapters="7-12")`
+  runs Studio’s book checks. Use `chapters="7"` for one chapter, `show_exceptions=true`
+  to include accepted warnings, and pass `next_offset` as `offset` for subsequent pages.
+  This tool has `readOnlyHint` but is available only on the full review server.
 - **Install**: `mcp==1.12.4`, `pip install --user --break-system-packages` with a
   constraint pinning `starlette==0.31.1` / `uvicorn==0.27.1` (see requirements.txt).
   ⚠️ Newer `mcp` pulls starlette 1.x into `~/.local`, which shadows the apt copy the web

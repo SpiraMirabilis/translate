@@ -288,6 +288,8 @@ def retranslate(req: RetranslateRequest):
     if not _translator:
         raise HTTPException(status_code=503, detail="Translator not available.")
 
+    from web.api.harnesses import require_models
+    require_models(req.model or _translator.config.translation_model)
     try:
         provider, model_name = _translator.config.get_client(req.model)
     except Exception as e:

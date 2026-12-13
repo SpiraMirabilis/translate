@@ -161,7 +161,9 @@ def test_every_tool_is_prefixed_and_annotated(server):
 def test_read_only_server_exposes_only_getters(db, admin):
     full = tools_by_name(build_server(db=db, admin=admin))
     ro = tools_by_name(build_server(db=db, admin=admin, read_only=True))
-    assert set(ro) == {n for n, t in full.items() if t.annotations.readOnlyHint}
+    review_tool = "t9_list_continuity_warnings"
+    assert full[review_tool].annotations.readOnlyHint
+    assert set(ro) == {n for n, t in full.items() if t.annotations.readOnlyHint} - {review_tool}
     assert "t9_set_entity_note" not in ro
     assert "t9_list_books" in ro
 
@@ -170,6 +172,41 @@ def test_read_only_server_refuses_write_tools(db, admin):
     ro = build_server(db=db, admin=admin, read_only=True)
     with pytest.raises(ToolError):
         call(ro, "t9_set_entity_note", book_id=1, untranslated="x", note="y")
+
+
+def test_read_only_server_refuses_continuity_review(db, admin, book):
+    ro = build_server(db=db, admin=admin, read_only=True)
+    with pytest.raises(ToolError, match="Unknown tool"):
+        call(ro, "t9_list_continuity_warnings", book_id=book, chapters="1")
+
+
+def test_continuity_review_matches_studio(server, db, book):
+    from db.continuity import review
+
+    repeated = "A paragraph long enough to trigger repetition checks. " * 2
+    save_chapter(db, book, 1, ["一"], [repeated, "这段没有翻译"])
+    save_chapter(db, book, 2, ["二"], [repeated])
+    save_chapter(db, book, 4, ["四"], ["这段没有翻译"])
+    save_chapter(db, book, 6, ["六"], ["End"])
+    expected = [w for w in review(db, book, 0)["warnings"] if 2 <= w["chapter"] <= 4]
+    assert {w["kind"] for w in expected} == {"Repeated", "Order", "Untranslated"}
+    name = "t9_list_continuity_warnings"
+    result = call_json(server, name, book_id=book, chapters="2-4")
+    assert result == dict(book_id=book, chapters=[2, 4], warnings=expected, next_offset=None)
+    first = call_json(server, name, book_id=book, chapters="2-4", limit=1)
+    second = call_json(server, name, book_id=book, chapters="2-4", limit=1, offset=first["next_offset"])
+    assert second["chapters"] == [4] and second["next_offset"] is None
+    assert second["warnings"] == [w for w in expected if w["kind"] == "Untranslated"]
+
+    with db._conn() as conn:
+        conn.execute("INSERT INTO review_exceptions VALUES (?,?,?)",
+                     (book, expected[0]["fingerprint"], "Intentional refrain"))
+        conn.commit()
+    assert call_json(server, name, book_id=book, chapters="2")["warnings"] == []
+    shown = call_json(server, name, book_id=book, chapters="2", show_exceptions=True)
+    assert shown["warnings"] == [dict(expected[0], reason="Intentional refrain")]
+    with pytest.raises(ToolError, match="Bad chapters spec"):
+        call(server, name, book_id=book, chapters="2-")
 
 
 def test_tools_write_nothing_to_stdout(server, db, book, capsys):

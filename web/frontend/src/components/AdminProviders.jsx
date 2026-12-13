@@ -1,4 +1,5 @@
 import { Outlet } from 'react-router-dom'
+import HarnessDialog from './HarnessDialog'
 import WsQueryBridge from './WsQueryBridge'
 import { JobsProvider } from '../hooks/useJobs'
 
@@ -9,6 +10,7 @@ import { JobsProvider } from '../hooks/useJobs'
 export default function AdminProviders() {
   return (
     <>
+      <HarnessDialog />
       <WsQueryBridge />
       <JobsProvider>
         <Outlet />

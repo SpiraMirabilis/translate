@@ -392,6 +392,8 @@ def grammar_polish(req: PolishRequest):
                    f"(max {MAX_POLISH_CHARS:,} characters) — select a smaller range.")
 
     spec = req.model or getattr(_config, "polish_model", "claude:claude-sonnet-4-6")
+    from web.api.harnesses import require_models
+    require_models(spec)
     try:
         provider, model_name = _config.get_client(spec)
     except Exception as e:

@@ -297,6 +297,8 @@ def start_trial(book: int, req: ChapterTrial, tasks: BackgroundTasks):
         provider, _, model = spec.partition(":")
         if provider not in factory.config["providers"] or model not in factory.get_supported_models(provider):
             raise HTTPException(422, "Choose translation models from the provider list.")
+    from web.api.harnesses import require_models
+    require_models(*req.models, *req.reviewers)
     try:
         return chapter_comparison.start(database(), book, req, tasks)
     except ValueError as exc:

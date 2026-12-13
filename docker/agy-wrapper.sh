@@ -12,7 +12,8 @@
 #
 # `docker compose exec` runs as root and skips the entrypoint; as root, run agy
 # as whoever owns AGY_HOME so the files there never end up root-owned.
-BIN=/usr/local/lib/agy/agy
+BIN=/data/harnesses/agy
+[ -x "$BIN" ] || { echo "Install agy in T9 Settings → Providers first." >&2; exit 1; }
 AGY_HOME="${AGY_HOME:-/data/agy}"
 RUN_HOME="${AGY_CALL_HOME:-$AGY_HOME}"
 LOCK="$AGY_HOME/.gemini/antigravity-cli/.t9-login.lock"

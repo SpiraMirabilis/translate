@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { api } from '../services/api'
 import Settings from './Settings'
 
 vi.mock('../services/api', () => ({
   api: {
+    harnesses: vi.fn(async () => []),
     listProviders: vi.fn(async () => ({ providers: [] })),
     getSettings: vi.fn(async () => ({ site_name: 'T9', public_library: true })),
     updateSettings: vi.fn(async () => ({})),
@@ -21,7 +23,11 @@ afterEach(() => {
 })
 
 function mount(section = 'branding') {
-  render(<MemoryRouter initialEntries={['/settings?section=' + section]}><Settings /></MemoryRouter>)
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={['/settings?section=' + section]}><Settings /></MemoryRouter>
+    </QueryClientProvider>,
+  )
 }
 
 it('saves only the current section and keeps other drafts until discarded', async () => {

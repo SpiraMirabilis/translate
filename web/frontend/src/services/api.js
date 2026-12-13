@@ -33,6 +33,9 @@ async function request(method, path, body, isFormData = false, extraHeaders = un
   if (!res.ok) {
     let msg
     try { msg = (await res.json()).detail } catch { msg = res.statusText }
+    if (msg?.missing_harnesses) {
+      window.dispatchEvent(new CustomEvent('api:missing-harnesses', { detail: msg.missing_harnesses }))
+    }
     const err = new Error((typeof msg === 'string' && msg) || msg?.message || `HTTP ${res.status}`)
     err.status = res.status
     err.detail = msg
@@ -53,6 +56,10 @@ const postForm = (path, formData) => request('POST', path, formData, true)
 // Translation
 // ------------------------------------------------------------------
 export const api = {
+  harnesses: () => get('/api/harnesses'),
+  startCodexLogin: () => post("/api/harnesses/codex/login", {}),
+  pollCodexLogin: (ticket, cancel = false) => post("/api/harnesses/codex/login/status", { ticket, cancel }),
+  installHarness: (name) => post('/api/harnesses/' + name, {}),
   studio: (path, data) => data === undefined ? get('/api/studio/' + path) : post('/api/studio/' + path, data),
   // Translation
   // Every control call carries the book it refers to, since several books can

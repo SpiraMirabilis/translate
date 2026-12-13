@@ -12,6 +12,7 @@ from typing import Optional
 from modules import module_activity
 from translation_engine import TranslationCancelled
 from db.recovery import interrupted
+from web.api.harnesses import require_translation
 
 router = APIRouter(prefix="/api/queue")
 
@@ -940,6 +941,7 @@ def process_next(req: ProcessNextRequest = ProcessNextRequest()):
     """Start translating a book's queue. 200 = started; 202 = waiting for a
     free slot ({status: "queued", request_id, position}); queue=false gives
     the old 409 instead of waiting."""
+    require_translation(req)
     result = _submit(req)
     if result.get("status") == "queued":
         return JSONResponse(status_code=202, content=result)
@@ -949,6 +951,7 @@ def process_next(req: ProcessNextRequest = ProcessNextRequest()):
 def start_now(req: ProcessNextRequest, *, queue_id=None, resume=None, fresh=False):
     """Claim a slot and start the run, or raise (409 busy / 404 nothing queued).
     What the start queue calls when a waiting request reaches a free slot."""
+    require_translation(req)
     import threading
     from web.services.job_manager import JobBusyError, JobCapacityError
 
@@ -1176,6 +1179,7 @@ def process_all(req: ProcessAllRequest = ProcessAllRequest()):
     the button is "get everything moving", and a half-started sweep is more
     confusing than one that reports what it did.
     """
+    require_translation(req)
     started, queued, skipped = [], [], []
     running = _registry.running_book_ids()
 

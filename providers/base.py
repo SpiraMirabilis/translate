@@ -37,10 +37,18 @@ class CLISetupError(ClassifiedProviderError):
     """Non-retryable setup failure with a static message safe for the admin UI."""
 
 
+HARNESS_DIR = "/data/harnesses"
+
+
 def resolve_cli(name, env_var, product, bin_path=None):
     """Prefer explicit settings and PATH (including Docker wrappers) over user installs."""
     binary = (bin_path or os.environ.get(env_var) or shutil.which(name)
               or shutil.which(os.path.expanduser(f"~/.local/bin/{name}")))
+    # The image ships only privilege-dropping wrappers until admin installs a CLI.
+    if os.getenv("T9_DOCKER") == "1" and binary == f"/usr/local/bin/{name}":
+        target = os.path.join(HARNESS_DIR, name)
+        if not os.path.isfile(target) or not os.access(target, os.X_OK):
+            raise CLISetupError(f"Install {product} in T9 Settings → Providers first.")
     if not binary:
         raise CLISetupError(f"{name} CLI not found. Install {product} or set {env_var}.")
     return binary

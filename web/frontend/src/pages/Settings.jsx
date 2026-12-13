@@ -1,3 +1,4 @@
+import { ManageHarnesses } from '../components/HarnessDialog'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { BookOpen, Check, Download, Eye, EyeOff, Globe, Languages, Loader2, Plug, RefreshCw, Search, Server, X } from 'lucide-react'
@@ -193,6 +194,7 @@ export default function Settings() {
       {active === 'developer' && <DeveloperSection />}
       <div hidden={active !== 'providers'}>
         <h2 className="mb-3">API providers</h2>
+        <ManageHarnesses />
         <div className="grid lg:grid-cols-2 gap-4">
           {providers.map(p => <ProviderCard key={p.name} provider={p} onKeySaved={refreshProviders} />)}
         </div>

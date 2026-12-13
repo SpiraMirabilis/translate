@@ -10,6 +10,7 @@ from typing import Optional, List
 
 from translation_engine import TranslationCancelled
 from db.recovery import interrupted
+from web.api.harnesses import require_translation
 from web.services.job_manager import JobBusyError, JobCapacityError
 
 router = APIRouter()
@@ -213,6 +214,7 @@ def start_translation(req: TranslateRequest):
     # here can't stall the event loop (see the async-starvation punchlist item).
     if not req.text.strip():
         raise HTTPException(status_code=400, detail="No text provided.")
+    require_translation(req)
     _resolve_default_book(req)
     if not req.queue or _start_queue is None:
         return start_now(req)
@@ -231,6 +233,7 @@ def start_now(req: TranslateRequest, *, resume=None, fresh=False):
     if not lines:
         raise HTTPException(status_code=400, detail="No text provided.")
 
+    require_translation(req)
     _resolve_default_book(req)  # also handles pending requests saved before upgrade
     job = _begin_job_or_409(req.book_id)
     web_interface = None
