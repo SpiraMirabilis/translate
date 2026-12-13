@@ -2,6 +2,7 @@
 import { beforeEach, afterEach, it, expect, vi } from 'vitest'
 import { render, act, fireEvent, screen, cleanup, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
+import { EditorView } from '@codemirror/view'
 import ChapterEditor from './ChapterEditor'
 import { api } from '../services/api'
 
@@ -27,6 +28,8 @@ const key = 'chapterDraft:1:1'
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
+  Range.prototype.getClientRects = () => []
+  Range.prototype.getBoundingClientRect = () => new DOMRect()
   HTMLElement.prototype.scrollIntoView = () => {}
   api.getChapter.mockResolvedValue(chapter)
 })
@@ -48,21 +51,24 @@ function mount(query = '') {
 
 it('preserves source lines and keeps newer edits recoverable after a slow save', async () => {
   const ui = mount()
-  const t = await screen.findByDisplayValue('Hello\nGoodbye', { normalizer: v => v })
+  await screen.findByText('Goodbye')
+  const view = EditorView.findFromDOM(ui.container.querySelector('.cm-content'))
+  const edit = insert => act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } }))
+  expect(view.state.doc.toString()).toBe('Hello\nGoodbye')
   expect(ui.container.textContent).toContain('你好')
   expect(ui.container.textContent).toContain('# 分节')
   let resolve
   api.updateChapter.mockReturnValueOnce(new Promise(r => { resolve = r }))
   const btn = screen.getByRole('button', { name: /^Save/ })
-  fireEvent.change(t, { target: { value: 'sent' } })
+  edit('sent')
   fireEvent.click(btn)
-  fireEvent.keyDown(t, { key: 's', ctrlKey: true })
+  fireEvent.keyDown(view.contentDOM, { key: 's', ctrlKey: true })
   expect(api.updateChapter).toHaveBeenCalledTimes(1)
   expect(api.updateChapter.mock.calls[0][2].content).toEqual(['sent'])
-  fireEvent.change(t, { target: { value: 'newer' } })
+  edit('newer')
   await waitFor(() => expect(localStorage.getItem(key)).toContain('newer'), { timeout: 4000 })
   await act(async () => { resolve({ translation_date: 'v2' }) })
-  expect(t.value).toBe('newer')
+  expect(view.state.doc.toString()).toBe('newer')
   expect(btn.disabled).toBe(false)
   expect(localStorage.getItem(key)).toContain('newer')
   api.updateChapter.mockResolvedValueOnce({ translation_date: 'v3' })
@@ -75,7 +81,7 @@ it('offers a divergent draft independent of the browser clock', async () => {
   localStorage.setItem(key, JSON.stringify({ savedAt: 1, baseVersion: 'old', text: 'recover me' }))
   mount()
   fireEvent.click(await screen.findByText('Restore'))
-  expect(await screen.findByDisplayValue('recover me')).toBeTruthy()
+  expect(await screen.findByText('recover me')).toBeTruthy()
 })
 
 it('previews title-only hits, refreshes the open chapter and undoes only the applied operation', async () => {
@@ -110,5 +116,21 @@ it('uses local offsets after emoji and dotted I, preserving literal dollar signs
   mount('?search=Fox&searchBook=1')
   fireEvent.change(await screen.findByPlaceholderText('Replace...'), { target: { value: '$1' } })
   fireEvent.click(await screen.findByTitle('Replace current match'))
-  expect(await screen.findByDisplayValue('İ 🦊 $1')).toBeTruthy()
+  expect(await screen.findByText('İ 🦊 $1')).toBeTruthy()
+})
+
+it('reserves space for wrapped source text without adding whitespace to the document', async () => {
+  const rect = HTMLElement.prototype.getBoundingClientRect
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+    if (this.hasAttribute('data-source-text')) return new DOMRect(0, 0, 300, 68.25)
+    return rect.call(this)
+  })
+  const ui = mount()
+  await screen.findByText('Goodbye')
+  const view = EditorView.findFromDOM(ui.container.querySelector('.cm-content'))
+  expect(view.contentDOM.querySelector('.cm-line').style.minHeight).toBe('68.25px')
+  expect(view.state.doc.toString()).toBe('Hello\nGoodbye')
+  fireEvent.click(screen.getByTitle('Hide Chinese source'))
+  expect(view.contentDOM.querySelector('.cm-line').style.minHeight).toBe('')
+  expect(view.state.doc.toString()).toBe('Hello\nGoodbye')
 })

@@ -3,7 +3,7 @@
  * Left: read-only Chinese source text with line highlighting, dictionary lookup,
  *       inline retranslation annotations, and entity highlighting.
  * Right: editable English translation with synchronized scrolling and
- *        entity highlighting via overlay technique.
+ *        inline entity highlighting.
  * Reached via /books/:bookId/chapters/:chapterNum/edit
  */
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
@@ -18,13 +18,13 @@ import RetranslateModal from '../components/editor/RetranslateModal'
 import PronounRepairModal from '../components/editor/PronounRepairModal'
 import SelectionToolbar from '../components/editor/SelectionToolbar'
 import HighlightedChineseLine from '../components/editor/HighlightedChineseLine'
-import EnglishBackdrop from '../components/editor/EnglishBackdrop'
+import TranslationEditor from '../components/editor/TranslationEditor'
+import { EditorView } from '@codemirror/view'
 import { useSearch } from '../hooks/useSearch'
 import SearchBar from '../components/SearchBar'
 import EntityFormModal from '../components/EntityFormModal'
 import { CATEGORY_COLORS } from '../utils/categories'
-import { useUrlState, useUrlModal } from '../hooks/useUrlState'
-import { useDebouncedValue } from '../hooks/useDebouncedValue'
+import { useUrlModal } from '../hooks/useUrlState'
 import { useLocalStorage } from '../hooks/useLocalStorage'
 import { useTransientFlag } from '../hooks/useTransientFlag'
 import { useUnsavedGuard } from '../hooks/useUnsavedGuard'
@@ -55,14 +55,7 @@ export default function ChapterEditor() {
   const draftKey = `chapterDraft:${bookId}:${chapterNum}`
   const [draftOffer, setDraftOffer] = useState(null) // { text, title, savedAt } or null
   const [publishedAt, setPublishedAt] = useState(null) // chapter publish state (null = draft)
-  // activeLine tracked in URL (replace mode — rapid clicks shouldn't flood history)
-  const [activeLine, setActiveLine] = useUrlState('line', 0, {
-    serialize: String,
-    deserialize: (s) => {
-      const n = parseInt(s, 10)
-      return Number.isFinite(n) ? n : 0
-    },
-  })
+  const [activeLine, setActiveLine] = useState(0)
   const [providers, setProviders] = useState(null)
   const [entities, setEntities] = useState([])
   const [showEntities, setShowEntities] = useLocalStorage('editor.showEntities', true)
@@ -144,37 +137,11 @@ export default function ChapterEditor() {
   // Replace-all undo state
   const [undoInfo, flashUndoInfo, clearUndoInfo] = useTransientFlag(15000) // { type: 'local'|'book', prevText?, count }
 
-  // Overlay scroll sync — kept in a ref with direct DOM writes (gutter
-  // transform + backdrop scrollTop) so scroll events don't re-render the
-  // whole editor.
-  const overlayScrollRef = useRef(0)
-  const gutterInnerRef = useRef(null)
-  const backdropWrapRef = useRef(null)
-  const applyOverlayScroll = useCallback((top) => {
-    overlayScrollRef.current = top
-    if (gutterInnerRef.current) {
-      gutterInnerRef.current.style.transform = `translateY(-${top}px)`
-    }
-    // Translate EnglishBackdrop's content div directly instead of re-rendering
-    // the backdrop with a new scrollTop prop (and not via scrollTop, which
-    // clamps to the backdrop's own height).
-    const backdropContent = backdropWrapRef.current?.querySelector('[data-backdrop-content]')
-    if (backdropContent) backdropContent.style.transform = `translateY(-${top}px)`
-  }, [])
-
-  const textareaRef = useRef(null)
+  const editorRef = useRef(null)
   const chineseRef = useRef(null)
-  const mirrorRef = useRef(null)
   const lineRefs = useRef([])
-  const scrollSyncSource = useRef(null)
   const pendingSelection = useRef(null)
-  const [lineHeights, setLineHeights] = useState([])
   const textLines = useMemo(() => text.split('\n'), [text])
-
-  // Debounced text for the backdrop overlay (entity/search highlights)
-  // The textarea itself updates instantly; the backdrop can lag slightly
-  const debouncedText = useDebouncedValue(text, 200)
-  const debouncedTextLines = useMemo(() => debouncedText.split('\n'), [debouncedText])
 
   // Build matchers from entities
   const emptyMatcher = useMemo(() => ({ lookup: new Map(), regex: null, list: [] }), [])
@@ -269,12 +236,11 @@ export default function ChapterEditor() {
   useEffect(() => {
     const line = Number(searchParams.get('line'))
     if (loading || line < 1 || !Number.isInteger(line)) return
-    const area = textareaRef.current
-    if (!area) return
-    const start = textLines.slice(0, line - 1).reduce((n, t) => n + t.length + 1, 0)
-    area.focus()
-    area.setSelectionRange(start, start + (textLines[line - 1]?.length || 0))
-    area.scrollTop = area.scrollHeight * (line - 1) / textLines.length - area.clientHeight / 3
+    const view = editorRef.current
+    if (!view) return
+    const target = view.state.doc.line(Math.min(line, view.state.doc.lines))
+    view.dispatch({ selection: { anchor: target.from, head: target.to }, effects: EditorView.scrollIntoView(target.from, { y: 'center' }) })
+    view.focus()
     const next = new URLSearchParams(searchParams)
     next.delete('line')
     setSearchParams(next, { replace: true })
@@ -359,88 +325,7 @@ export default function ChapterEditor() {
     return () => window.removeEventListener('keydown', handler)
   }, [search])
 
-  // Measure wrapped line heights for the gutter (debounced to avoid per-keystroke DOM thrashing)
-  const measureTimerRef = useRef(null)
-  const textLinesRef = useRef(textLines)
-  textLinesRef.current = textLines
-
-  const measureLineHeightsNow = useCallback(() => {
-    const mirror = mirrorRef.current
-    const ta = textareaRef.current
-    if (!mirror || !ta) return
-    // Match the textarea's real wrapping geometry so the mirror wraps at exactly
-    // the same points. clientWidth already excludes the vertical scrollbar; the
-    // text wraps inside clientWidth minus the horizontal padding, and the wrap
-    // rules (font, letter-spacing, tab-size, word-break) must match too — otherwise
-    // long wrapped lines measure short and the gutter numbers drift.
-    const cs = getComputedStyle(ta)
-    const padL = parseFloat(cs.paddingLeft) || 0
-    const padR = parseFloat(cs.paddingRight) || 0
-    // clientWidth is rounded to an integer; use the fractional box width, or a
-    // line that just fits in the textarea can measure as wrapped.
-    const scrollbar = ta.offsetWidth - ta.clientWidth
-    mirror.style.width = (ta.getBoundingClientRect().width - scrollbar - padL - padR) + 'px'
-    mirror.style.font = cs.font
-    mirror.style.letterSpacing = cs.letterSpacing
-    mirror.style.lineHeight = cs.lineHeight
-    mirror.style.tabSize = cs.tabSize
-    mirror.style.whiteSpace = cs.whiteSpace
-    mirror.style.overflowWrap = cs.overflowWrap
-    mirror.style.wordBreak = cs.wordBreak
-    const lines = textLinesRef.current
-    // Batch DOM writes then reads: append every line's node first, measure
-    // them all, then clear \u2014 one reflow total instead of one per line.
-    mirror.textContent = ''
-    const nodes = []
-    const frag = document.createDocumentFragment()
-    for (const line of lines) {
-      const node = document.createElement('div')
-      node.textContent = line || '\u00A0'
-      frag.appendChild(node)
-      nodes.push(node)
-    }
-    mirror.appendChild(frag)
-    // Fractional heights: offsetHeight rounds each 22.75px row to 23, and the
-    // gutter crept ~1 line out of step per 100 lines.
-    const heights = nodes.map(node => node.getBoundingClientRect().height)
-    mirror.textContent = ''
-    setLineHeights(heights)
-  }, []) // stable — reads textLines from ref
-
-  const measureLineHeights = useCallback(() => {
-    clearTimeout(measureTimerRef.current)
-    measureTimerRef.current = setTimeout(measureLineHeightsNow, 300)
-  }, [measureLineHeightsNow])
-
-  // Resize: remeasure immediately. Same when a webfont finishes loading — the
-  // first measure can run against the fallback font (Firefox loads JetBrains
-  // Mono after the chapter arrives), which wraps more and stayed baked into
-  // the gutter until the next edit.
-  useEffect(() => {
-    window.addEventListener('resize', measureLineHeightsNow)
-    const fonts = document.fonts
-    fonts?.addEventListener?.('loadingdone', measureLineHeightsNow)
-    fonts?.ready?.then(measureLineHeightsNow)
-    return () => {
-      window.removeEventListener('resize', measureLineHeightsNow)
-      fonts?.removeEventListener?.('loadingdone', measureLineHeightsNow)
-      clearTimeout(measureTimerRef.current)
-    }
-  }, [measureLineHeightsNow])
-
-  // Text changes: debounced remeasure (immediate on first non-empty text)
-  const initialMeasureDone = useRef(false)
-  useEffect(() => {
-    if (!initialMeasureDone.current && text) {
-      initialMeasureDone.current = true
-      measureLineHeightsNow()
-    } else {
-      measureLineHeights()
-    }
-  }, [text, measureLineHeightsNow, measureLineHeights])
-
   const { searchBook, updateChapterMatches, syncBookIndexToChapter } = search
-  // Recompute chapter-level search matches when inputs change
   const searchDebounceRef = useRef(null)
   const prevIsBookWide = useRef(search.isBookWide)
 
@@ -677,14 +562,12 @@ export default function ChapterEditor() {
       const lineEl = lineRefs.current[match.line]
       if (lineEl) lineEl.scrollIntoView({ block: 'center', behavior: 'smooth' })
     } else if (match.field === 'translated') {
-      const ta = textareaRef.current
-      if (!ta) return
-      const lineHeight = ta.scrollHeight / Math.max(textLines.length, 1)
-      const targetScroll = match.line * lineHeight - ta.clientHeight / 2
-      ta.scrollTop = Math.max(0, targetScroll)
-      applyOverlayScroll(ta.scrollTop)
+      const view = editorRef.current
+      if (!view || match.line >= view.state.doc.lines) return
+      const line = view.state.doc.line(match.line + 1)
+      view.dispatch({ effects: EditorView.scrollIntoView(Math.min(line.to, line.from + match.col), { y: 'center' }) })
     }
-  }, [currentChapterActiveMatch, search.isOpen, applyOverlayScroll, textLines.length])
+  }, [currentChapterActiveMatch, search.isOpen])
 
   // Compute search matches for highlighting in the current chapter view
   const chineseSearchMatches = useMemo(() => {
@@ -709,19 +592,18 @@ export default function ChapterEditor() {
     return byLine
   }, [search.isOpen, search.query, search.chapterMatches])
 
-  const handleChange = (e) => {
-    setText(e.target.value)
+  const handleChange = (value) => {
+    setText(value)
     setDirty(true)
     clearSaved()
   }
 
-  // Wrap/prefix the current textarea selection with Markdown syntax.
+  // Wrap/prefix the current selection with Markdown syntax.
   const applyFormat = useCallback((kind) => {
-    const el = textareaRef.current
-    if (!el) return
-    const value = el.value
-    const start = el.selectionStart
-    const end = el.selectionEnd
+    const view = editorRef.current
+    if (!view) return
+    const value = view.state.doc.toString()
+    const { from: start, to: end } = view.state.selection.main
     const selected = value.slice(start, end)
     let newValue, selStart, selEnd
 
@@ -763,14 +645,12 @@ export default function ChapterEditor() {
       default: return
     }
 
-    setText(newValue)
-    setDirty(true)
-    clearSaved()
-    requestAnimationFrame(() => {
-      el.focus()
-      el.setSelectionRange(selStart, selEnd)
+    view.dispatch({
+      changes: { from: 0, to: value.length, insert: newValue },
+      selection: { anchor: selStart, head: selEnd }, scrollIntoView: true,
     })
-  }, [clearSaved])
+    view.focus()
+  }, [])
 
   // Illustration URL for the preview pane — prefer the CDN URL on the payload,
   // else the admin serve route (mirrors Reader.illustrationSrc).
@@ -822,54 +702,10 @@ export default function ChapterEditor() {
     }
     if (e.key === 'Tab') {
       e.preventDefault()
-      const start = e.target.selectionStart
-      const end = e.target.selectionEnd
-      const newText = text.substring(0, start) + '  ' + text.substring(end)
-      setText(newText)
-      setDirty(true)
-      requestAnimationFrame(() => {
-        if (textareaRef.current) {
-          textareaRef.current.selectionStart = start + 2
-          textareaRef.current.selectionEnd = start + 2
-        }
-      })
+      const view = editorRef.current
+      view.dispatch(view.state.replaceSelection('  '))
     }
   }
-
-  const textRef = useRef(text)
-  textRef.current = text
-
-  const updateActiveLine = useCallback(() => {
-    if (!textareaRef.current) return
-    const pos = textareaRef.current.selectionStart
-    const lineNum = textRef.current.substring(0, pos).split('\n').length - 1
-    setActiveLine(lineNum)
-  }, [setActiveLine])
-
-  const handleTextareaScroll = useCallback(() => {
-    const ta = textareaRef.current
-    if (ta) applyOverlayScroll(ta.scrollTop)
-
-    if (scrollSyncSource.current === 'chinese') return
-    scrollSyncSource.current = 'english'
-    const ch = chineseRef.current
-    if (!ta || !ch) return
-    const scrollRatio = ta.scrollTop / (ta.scrollHeight - ta.clientHeight || 1)
-    ch.scrollTop = scrollRatio * (ch.scrollHeight - ch.clientHeight || 1)
-    requestAnimationFrame(() => { scrollSyncSource.current = null })
-  }, [applyOverlayScroll])
-
-  const handleChineseScroll = useCallback(() => {
-    if (scrollSyncSource.current === 'english') return
-    scrollSyncSource.current = 'chinese'
-    const ta = textareaRef.current
-    const ch = chineseRef.current
-    if (!ta || !ch) return
-    const scrollRatio = ch.scrollTop / (ch.scrollHeight - ch.clientHeight || 1)
-    ta.scrollTop = scrollRatio * (ta.scrollHeight - ta.clientHeight || 1)
-    applyOverlayScroll(ta.scrollTop)
-    requestAnimationFrame(() => { scrollSyncSource.current = null })
-  }, [applyOverlayScroll])
 
   // ── Dictionary lookup ────────────────────────────────────────────
   const doLookup = useCallback(async (queryText, pos) => {
@@ -1355,25 +1191,19 @@ export default function ChapterEditor() {
       <div className="flex-1 overflow-hidden flex flex-col md:flex-row relative">
         {/* Chinese source panel (left) */}
         {hasSource && showSource && (
-          <div
-            ref={chineseRef}
-            onScroll={handleChineseScroll}
-            onMouseUp={handleChineseMouseUp}
-            onDoubleClick={handleChineseDblClick}
-            className="w-full md:w-1/2 h-1/2 md:h-auto overflow-y-auto bg-slate-950 border-b md:border-b-0 md:border-r border-slate-800 select-text"
-          >
-            <div className="p-4">
-              <div className="text-xs text-slate-600 uppercase tracking-wider mb-3 font-medium">
+          <div className="w-full md:w-1/2 h-1/2 md:h-auto flex flex-col bg-slate-950 md:border-r border-slate-800">
+            <div className="relative shrink-0 px-4 pt-4 pb-1 text-xs">
+              <div className="text-slate-600 uppercase tracking-wider font-medium">
                 Source ({untranslatedLines.length} lines)
               </div>
 
               {/* New entities discovered in this chapter */}
               {newInChapter.length > 0 && (
-                <details className="mb-3 text-xs">
+                <details className="absolute z-10 right-4 top-4 max-w-[60%] bg-slate-950">
                   <summary className="cursor-pointer text-indigo-400/70 hover:text-indigo-400 select-none">
                     {newInChapter.length} new entit{newInChapter.length === 1 ? 'y' : 'ies'} in this chapter
                   </summary>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  <div className="mt-1.5 flex flex-wrap gap-1.5 max-h-48 overflow-auto">
                     {newInChapter.map(ent => {
                       const colors = CATEGORY_COLORS[ent.category] || CATEGORY_COLORS.characters
                       return (
@@ -1395,23 +1225,30 @@ export default function ChapterEditor() {
                 </details>
               )}
 
+            </div>
+            <div
+              ref={chineseRef}
+              onMouseUp={handleChineseMouseUp}
+              onDoubleClick={handleChineseDblClick}
+              className="flex-1 overflow-y-auto px-4 pt-3 pb-4 select-text [overflow-anchor:none]"
+            >
               {untranslatedLines.map((line, i) => (
                 <div
                   key={i}
                   data-line-idx={i}
                   ref={el => lineRefs.current[i] = el}
-                  className={`group flex font-mono text-sm leading-relaxed transition-colors duration-100 ${
+                  className={`group flex items-start font-mono text-sm leading-relaxed transition-colors duration-100 ${
                     i === activeLine
                       ? 'bg-indigo-500/15 border-l-2 border-indigo-400 -ml-px'
                       : 'border-l-2 border-transparent -ml-px'
                   }`}
                 >
-                  <span className={`w-10 shrink-0 text-right pr-3 select-none text-xs leading-relaxed ${
+                  <span className={`w-10 shrink-0 text-right pr-3 select-none text-xs leading-[1.421875rem] ${
                     i === activeLine ? 'text-indigo-400' : 'text-slate-700'
                   }`}>
                     {i + 1}
                   </span>
-                  <span className={`flex-1 pr-4 py-px break-all ${
+                  <span data-source-text="" className={`flex-1 min-h-[1lh] pr-4 break-all ${
                     i === activeLine ? 'text-slate-100' : 'text-slate-400'
                   }`}>
                     <HighlightedChineseLine
@@ -1437,16 +1274,13 @@ export default function ChapterEditor() {
           </div>
         )}
 
-        {/* English translation panel (right) — with overlay for entity highlights */}
+        {/* English translation panel (right) */}
         <div className={`${hasSource && showSource ? 'w-full md:w-1/2 h-1/2 md:h-auto' : 'flex-1'} flex flex-col overflow-hidden`}>
           {hasSource && showSource && (
             <div className="px-4 pt-4 pb-1">
               <div className="text-xs text-slate-600 uppercase tracking-wider font-medium">
                 Translation (editable)
               </div>
-              {newInChapter.length > 0 && (
-                <div className="text-xs mb-3">&nbsp;</div>
-              )}
             </div>
           )}
           {showPreview ? (
@@ -1461,80 +1295,18 @@ export default function ChapterEditor() {
               </div>
             </div>
           ) : (
-          <div className="flex-1 relative overflow-hidden bg-slate-950 flex">
-            {/* Hidden mirror for measuring wrapped line heights */}
-            <div
-              ref={mirrorRef}
-              aria-hidden="true"
-              className="font-mono text-sm leading-relaxed whitespace-pre-wrap"
-              style={{
-                position: 'absolute', visibility: 'hidden', height: 0, overflow: 'hidden',
-                overflowWrap: 'break-word', wordBreak: 'break-word',
-              }}
+            <TranslationEditor
+              editorRef={editorRef}
+              sourceRef={chineseRef}
+              sourceLines={hasSource && showSource ? untranslatedLines : null}
+              value={text}
+              onChange={handleChange}
+              onLine={setActiveLine}
+              onKeyDown={handleKeyDown}
+              matcher={englishMatcher}
+              matches={translatedSearchMatches}
+              active={currentChapterActiveMatch}
             />
-            {/* Line number gutter */}
-            <div
-              className="shrink-0 select-none overflow-hidden text-right font-mono text-xs text-slate-700"
-              style={{
-                width: '2.5rem',
-                paddingTop: hasSource && showSource ? '0.75rem' : '1.25rem',
-                paddingRight: '0.5rem',
-              }}
-            >
-              <div ref={gutterInnerRef} style={{ transform: `translateY(-${overlayScrollRef.current}px)` }}>
-                {lineHeights.map((h, i) => (
-                  <div
-                    key={i}
-                    className={i === activeLine ? 'text-indigo-400' : ''}
-                    style={{ height: h + 'px', lineHeight: 'normal', paddingTop: '1px' }}
-                  >
-                    {i + 1}
-                  </div>
-                ))}
-              </div>
-            </div>
-            {/* Text area + overlay container */}
-            <div className="flex-1 relative overflow-hidden">
-              {/* Backdrop: renders entity highlights behind the textarea */}
-              {((showEntities && englishMatcher.list.length > 0) || Object.keys(translatedSearchMatches).length > 0) && (
-                <div ref={backdropWrapRef} className="absolute inset-0 pointer-events-none">
-                  <EnglishBackdrop
-                    text={debouncedText}
-                    textLines={debouncedTextLines}
-                    matcher={showEntities ? englishMatcher : emptyMatcher}
-                    scrollTop={overlayScrollRef.current}
-                    paddingClass={hasSource && showSource ? 'pr-4 pt-3 pb-4' : 'pr-5 pt-5 pb-5'}
-                    searchMatches={translatedSearchMatches}
-                    activeMatch={currentChapterActiveMatch?.field === 'translated' ? currentChapterActiveMatch : null}
-                  />
-                </div>
-              )}
-              <textarea
-                ref={textareaRef}
-                className={`absolute inset-0 w-full h-full text-slate-100 font-mono text-sm leading-relaxed
-                           resize-none outline-none border-0
-                           selection:bg-indigo-600/40 ${hasSource && showSource ? 'pr-4 pt-3 pb-4' : 'pr-5 pt-5 pb-5'}`}
-                style={{
-                  // Always transparent so the dark bg-slate-950 parent (and the
-                  // highlight backdrop, when present) shows through. Without this,
-                  // chapters with no entities — e.g. original works — render the
-                  // textarea's default white background.
-                  background: 'transparent',
-                  caretColor: '#e2e8f0',
-                  // Same gutter as EnglishBackdrop, so both wrap at one width.
-                  scrollbarGutter: 'stable',
-                }}
-                value={text}
-                onChange={handleChange}
-                onKeyDown={handleKeyDown}
-                onKeyUp={updateActiveLine}
-                onClick={updateActiveLine}
-                onScroll={handleTextareaScroll}
-                spellCheck={false}
-                placeholder="No translation content yet."
-              />
-            </div>
-          </div>
           )}
         </div>
 
