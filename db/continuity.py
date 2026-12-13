@@ -84,34 +84,100 @@ def should_hold(db, book_id, number, source, body):
     )
 
 
+def _references(conn, ids):
+    anchors, names = defaultdict(list), defaultdict(list)
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        for chapter_id, anchor, occurrence in conn.execute(
+            f"SELECT chapter_id,anchor,occurrence FROM footnotes WHERE is_source=0 AND chapter_id IN ({marks})",
+            ids,
+        ):
+            anchors[chapter_id].append((anchor, occurrence))
+        for chapter_id, original, translation in conn.execute(
+            f"""SELECT ce.chapter_id,e.untranslated,e.translation FROM chapter_entities ce
+                JOIN entities e ON e.id=ce.entity_id
+                WHERE ce.chapter_id IN ({marks}) AND e.category='characters'""",
+            ids,
+        ):
+            names[chapter_id].append((original, translation))
+    return anchors, names
+
+
+def _gap(number, message):
+    return dict(chapter=number, line=1, kind="Order", message=message,
+                high=False, fingerprint=digest(number, message))
+
+
+def recent_review(db, offset, limit=10):
+    """Page by chapter save time. Findings are computed on demand, not timestamped."""
+    now = datetime.now().isoformat()
+    with db._conn() as conn:
+        # Page the date index before fetching any text. Repetition checks need
+        # the preceding chapter in *book order*, even when it isn't on the page.
+        page = conn.execute(
+            """SELECT c.id,c.book_id,b.title,c.chapter_number,c.translation_date,
+                      (SELECT max(p.chapter_number) FROM chapters p
+                       WHERE p.book_id=c.book_id AND p.chapter_number<c.chapter_number),
+                      CASE WHEN c.published_at<=? THEN
+                        (SELECT max(p.chapter_number) FROM chapters p
+                         WHERE p.book_id=c.book_id AND p.chapter_number<c.chapter_number
+                           AND p.published_at<=?) END
+               FROM chapters c JOIN books b ON b.id=c.book_id
+               WHERE c.translation_date IS NOT NULL
+               ORDER BY c.translation_date DESC,c.id DESC LIMIT ? OFFSET ?""",
+            (now, now, limit + 1, offset),
+        ).fetchall()
+        rows = page[:limit]
+        anchors, names = _references(conn, [row[0] for row in rows])
+        needed = defaultdict(set)
+        for _, book, _, n, _, previous, _ in rows:
+            needed[book].add(n)
+            if previous is not None:
+                needed[book].add(previous)
+        ignored = {}
+        if needed:
+            marks = ",".join("?" for _ in needed)
+            ignored = {(book, key): reason for book, key, reason in conn.execute(
+                f"SELECT book_id,fingerprint,reason FROM review_exceptions WHERE book_id IN ({marks})",
+                list(needed),
+            )}
+
+    chapters = {
+        (book, ch["chapter"]): ch
+        for book, numbers in needed.items()
+        for ch in db.get_chapters_bulk(book, numbers, include_untranslated=True)
+    }
+    results = []
+    for cid, book, title, n, timestamp, previous, public_previous in rows:
+        ch = chapters.get((book, n))
+        if not ch or ch["id"] != cid:
+            continue
+        issues = list(findings(
+            n, ch["untranslated"], ch["content"], anchors=anchors[cid], names=names[cid],
+            previous=chapters.get((book, previous), {}).get("content", []),
+        ))
+        for label, before in [("Saved", previous), ("Public", public_previous)]:
+            if before is not None and n > before + 1:
+                issues.append(_gap(n, f"{label} sequence skips {before+1}–{n-1}"))
+        for issue in issues:
+            issue["reason"] = ignored.get((book, issue["fingerprint"]))
+        results.append(dict(book_id=book, book_title=title, chapter=n, title=ch["title"],
+                            translation_date=timestamp, warnings=issues))
+    return dict(chapters=results, offset=offset, next=offset + limit if len(page) > limit else None)
+
+
 def review(db, book_id, offset, limit=40):
     hold, ignored = policy(db, book_id)
     summaries = db.list_chapters(book_id)
     now = datetime.now().isoformat()
     numbers = [ch["chapter"] for ch in summaries]
     public = [ch["chapter"] for ch in summaries if ch["published_at"] and ch["published_at"] <= now]
-    part = numbers[offset : offset + limit]
     rows = db.get_chapters_bulk(
         book_id, numbers[max(0, offset - 1) : offset + limit], include_untranslated=True
     )
     previous = rows.pop(0)["content"] if offset and rows else []
-    anchors, names = defaultdict(list), defaultdict(list)
-    if part:
-        with db._conn() as conn:
-            for row in conn.execute(
-                """SELECT c.id,f.anchor,f.occurrence FROM chapters c JOIN footnotes f
-                    ON c.id=f.chapter_id WHERE c.book_id=? AND c.chapter_number BETWEEN ? AND ?
-                    AND f.is_source=0""",
-                (book_id, part[0], part[-1]),
-            ):
-                anchors[row[0]].append(row[1:])
-            for row in conn.execute(
-                """SELECT c.id,e.untranslated,e.translation FROM chapters c
-                    JOIN chapter_entities ce ON c.id=ce.chapter_id JOIN entities e ON e.id=ce.entity_id
-                    WHERE c.book_id=? AND c.chapter_number BETWEEN ? AND ? AND e.category='characters'""",
-                (book_id, part[0], part[-1]),
-            ):
-                names[row[0]].append(row[1:])
+    with db._conn() as conn:
+        anchors, names = _references(conn, [row["id"] for row in rows])
     warnings = []
     for ch in rows:
         warnings.extend(
@@ -131,16 +197,7 @@ def review(db, book_id, offset, limit=40):
         from scrape_sync import title_number
 
         def gap(n, message):
-            warnings.append(
-                dict(
-                    chapter=n,
-                    line=1,
-                    kind="Order",
-                    message=message,
-                    high=False,
-                    fingerprint=digest(n, message),
-                )
-            )
+            warnings.append(_gap(n, message))
 
         for label, sequence in [("Saved", numbers), ("Public", public)]:
             for a, b in zip(sequence, sequence[1:]):

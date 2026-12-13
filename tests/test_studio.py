@@ -279,3 +279,44 @@ def test_chapter_identity_follows_renumber(db):
     assert db.list_chapter_titles(b, published_only=True, include_ids=True) == [
         dict(id=cid, chapter=8, title="Chapter")
     ]
+
+
+def test_recent_continuity_pages_and_book_scoped_exceptions(web_app, admin_client):
+    db = web_app.state._t9_ctx["entity_manager"]
+    a, b = db.create_book("Alpha"), db.create_book("Beta")
+    url = "/api/studio/review"
+    assert admin_client.get(url).json()["chapters"] == []
+    repeated = "A long sentence. " * 6
+    db.save_chapter(a, 1, "First", ["原"], [repeated])
+    for n in range(1, 11):
+        db.save_chapter(b, n, f"Beta {n}", ["原"], [str(n)])
+    for book in (a, b):
+        db.save_chapter(book, 12, "Latest", ["原"] * 7, [repeated], publish=False)
+    with db._conn() as conn:
+        conn.execute("UPDATE chapters SET translation_date='2026-01-01'")
+        conn.execute("UPDATE chapters SET translation_date='2026-01-03' WHERE book_id=? AND chapter_number=12", (a,))
+    first = admin_client.get(url).json()
+    assert len(first["chapters"]) == 10 and first["next"] == 10
+    alpha, beta = first["chapters"][:2]
+    assert [alpha["book_title"], beta["book_title"]] == ["Alpha", "Beta"]
+    assert [alpha["chapter"], beta["chapter"]] == [12, 12]
+    # Alpha's previous chapter is on the next page. Beta must not compare
+    # against the adjacent (identical) translation from a different book.
+    assert {w["kind"] for w in alpha["warnings"]} >= {"Length", "Repeated", "Order"}
+    assert not any(w["kind"] == "Repeated" for w in beta["warnings"])
+    assert first["chapters"][2]["warnings"] == []
+    last = admin_client.get(url + "?offset=10").json()
+    assert len(last["chapters"]) == 3 and last["next"] is None
+    assert len({(ch["book_id"], ch["chapter"]) for ch in first["chapters"] + last["chapters"]}) == 13
+
+    def length(ch):
+        return next(w for w in ch["warnings"] if w["kind"] == "Length")
+
+    fingerprint = length(alpha)["fingerprint"]
+    assert fingerprint == length(beta)["fingerprint"]
+    assert admin_client.post(f"/api/studio/{a}/exceptions", json={
+        "fingerprint": fingerprint, "reason": "Intentional",
+    }).status_code == 200
+    alpha, beta = admin_client.get(url).json()["chapters"][:2]
+    assert length(alpha)["reason"] == "Intentional" and length(beta)["reason"] is None
+    assert length(admin_client.get(f"/api/studio/{a}/review").json()) == length(alpha)

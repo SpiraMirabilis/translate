@@ -64,6 +64,11 @@ def undo(book: int, token: str, action: Literal["preview", "restore"]):
     return editorial.restore(database(), book, token, apply=action == "restore")
 
 
+@router.get("/review")
+def recent_review(offset: int = Query(0, ge=0)):
+    return continuity.recent_review(database(), offset)
+
+
 @router.get("/{book}/review")
 def review(book: int, offset: int = Query(0, ge=0)):
     return continuity.review(database(), book, offset)

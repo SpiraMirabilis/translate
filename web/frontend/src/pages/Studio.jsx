@@ -158,19 +158,69 @@ function Journal({ data, act, book, navigate, cursor }) {
   )
 }
 
-function Continuity({ data, act, book }) {
+function Warning({ warning: w, book, act }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <span className={w.high ? 'text-orange-300' : 'text-sky-300'}>{w.kind}</span>
+      <Chapter book={book} n={w.chapter} line={w.line} />
+      <span className="break-words min-w-0">{w.message}</span>
+      {w.reason && <em>{w.reason}</em>}
+      <button
+        className="btn-secondary ml-auto"
+        onClick={() => {
+          const reason = w.reason ? '' : window.prompt('Why is this intentional?')
+          if (w.reason || reason?.trim()) act(book + '/exceptions', { fingerprint: w.fingerprint, reason })
+        }}
+      >
+        {w.reason ? 'Reopen' : 'Mark intentional'}
+      </button>
+    </div>
+  )
+}
+
+function Continuity({ data, act, book, navigate }) {
   const [show, setShow] = useState(false)
-  const entries = data.warnings.filter((w) => show || !w.reason)
+  const visible = (w) => show || !w.reason
+  const entries = book ? data.warnings.filter(visible) : []
+  const header = (
+    <div className="flex flex-wrap items-center gap-4">
+      <b>{book
+        ? `${data.source} source entries · ${data.saved} saved · ${data.public} published`
+        : 'Recent translations · newest first'}</b>
+      <label className="ml-auto">
+        <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} /> Show exceptions
+      </label>
+    </div>
+  )
+  if (!book) return (
+    <>
+      {header}
+      {!data.chapters.length && <p className="desk-empty">No translated chapters on this page.</p>}
+      {data.chapters.map((ch) => {
+        const flags = ch.warnings.filter(visible)
+        return (
+          <section key={ch.book_id + '-' + ch.chapter} className="card p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <button className="font-medium hover:underline text-left"
+                title="Filter by this book" onClick={() => navigate(0, 'review', ch.book_id)}>
+                {ch.book_title} <span className="text-slate-400">#{ch.book_id}</span>
+              </button>
+              <Chapter book={ch.book_id} n={ch.chapter} />
+              <span className="text-slate-400">{ch.title}</span>
+              <time className="ml-auto text-xs text-slate-400" dateTime={ch.translation_date}>
+                {ch.translation_date.slice(0, 16).replace('T', ' ')}
+              </time>
+            </div>
+            {!flags.length && <p className="text-xs text-slate-400">No outstanding flags</p>}
+            {flags.map((w, i) => <Warning key={i} warning={w} book={ch.book_id} act={act} />)}
+          </section>
+        )
+      })}
+    </>
+  )
   return (
     <>
-      <div className="flex flex-wrap items-center gap-4">
-        <b>
-          {data.source} source entries · {data.saved} saved · {data.public} published
-        </b>
-        <label className="ml-auto">
-          <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} /> Show exceptions
-        </label>
-      </div>
+      {header}
       <label className="card block p-4">
         <input
           type="checkbox"
@@ -185,20 +235,8 @@ function Continuity({ data, act, book }) {
       </label>
       {!entries.length && <p className="desk-empty">No outstanding warnings in this section.</p>}
       {entries.map((w, i) => (
-        <div key={i} className="card p-4 flex flex-wrap items-center gap-3">
-          <span className={w.high ? 'text-orange-300' : 'text-sky-300'}>{w.kind}</span>
-          <Chapter book={book} n={w.chapter} line={w.line} />
-          <span className="break-words min-w-0">{w.message}</span>
-          {w.reason && <em>{w.reason}</em>}
-          <button
-            className="btn-secondary ml-auto"
-            onClick={() => {
-              const reason = w.reason ? '' : window.prompt('Why is this intentional?')
-              if (w.reason || reason?.trim()) act(book + '/exceptions', { fingerprint: w.fingerprint, reason })
-            }}
-          >
-            {w.reason ? 'Reopen' : 'Mark intentional'}
-          </button>
+        <div key={i} className="card p-4">
+          <Warning warning={w} book={book} act={act} />
         </div>
       ))}
     </>
@@ -450,16 +488,18 @@ export default function Studio() {
   const [message, setMessage] = useState('')
   const qc = useQueryClient()
   const books = useQuery({ queryKey: ['books', 'minimal'], queryFn: () => api.listBooksMinimal() })
+  const recent = tab === 'review' && !book
+  const enabled = !!book || tab === 'inbox' || recent
   const path =
     tab === 'inbox'
       ? 'inbox' + (book ? '?book=' + book : '')
-      : book + '/' + tab + (cursor ? (tab === 'history' ? '?before=' : '?offset=') + cursor : '')
+      : (recent ? 'review' : book + '/' + tab) + (cursor ? (tab === 'history' ? '?before=' : '?offset=') + cursor : '')
   const query = useQuery({
     queryKey: ['studio', path],
     queryFn: () => api.studio(path),
     refetchInterval: (q) =>
       tab === 'trials' && q.state.data?.history.some((item) => item.status === 'running') ? 10000 : false,
-    enabled: !!book || tab === 'inbox',
+    enabled,
   })
   const navigate = (pos = 0, t = tab, b = book) => {
     setMessage('')
@@ -482,7 +522,7 @@ export default function Studio() {
     }
   }
   const Page = { inbox: Recovery, history: Journal, review: Continuity, trials: ChapterTrials, cases: Compare, releases: Releases }[tab]
-  const step = tab === 'review' ? 40 : 50
+  const step = recent ? 10 : tab === 'review' ? 40 : 50
   const error = query.error || books.error
   return (
     <div className="desk-page">
@@ -494,7 +534,7 @@ export default function Studio() {
           books={books.data?.books || []}
           value={book}
           onChange={(id) => navigate(0, tab, id)}
-          extraOptions={[{ value: '', label: 'All interrupted work' }]}
+          extraOptions={[{ value: '', label: tab === 'inbox' ? 'All interrupted work' : 'All books' }]}
         />
       </div>
       <div className="flex flex-wrap items-center gap-2 mb-5">
@@ -507,7 +547,7 @@ export default function Studio() {
         <button
           className="desk-pill ml-auto"
           aria-label="Refresh"
-          disabled={!book && tab !== 'inbox'}
+          disabled={!enabled}
           onClick={() => query.refetch()}
         >
           <RefreshCw size={15} />
@@ -519,7 +559,7 @@ export default function Studio() {
         </p>
       )}
       <fieldset disabled={busy} className="space-y-4 min-w-0 text-sm">
-        {!book && tab !== 'inbox' ? (
+        {!enabled ? (
           <p className="desk-empty">Select a book above to open this view.</p>
         ) : query.isPending ? (
           <p>Loading…</p>
@@ -533,15 +573,15 @@ export default function Studio() {
               disabled={!cursor}
               onClick={() => navigate(Math.max(0, cursor - step))}
             >
-              Previous
+              {recent ? 'Newer' : 'Previous'}
             </button>
             <span>Page {Math.floor(cursor / step) + 1}</span>
             <button
               className="btn-secondary"
-              disabled={cursor + step >= (query.data.saved ?? query.data.total)}
+              disabled={tab === 'review' ? query.data.next == null : cursor + step >= query.data.total}
               onClick={() => navigate(cursor + step)}
             >
-              Next
+              {recent ? 'Older' : 'Next'}
             </button>
           </div>
         )}

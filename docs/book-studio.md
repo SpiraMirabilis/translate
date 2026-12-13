@@ -16,7 +16,7 @@ In a book's entity editor, **Preview glossary impact** scans the stored chapters
 
 ## Book studio
 
-Select a book for history, continuity, comparisons and releases. Recovery can show interrupted work across the whole library.
+Recovery and Continuity open across the whole library. Select a book for history, comparisons and releases.
 
 ### History
 
@@ -36,7 +36,9 @@ A successful save retires the receipt in the same database transaction. Restorin
 
 ### Continuity
 
-Check the saved and published sequences and the latest scraped table of contents when available. Source ordering depends on recognizable chapter numbers. Review scans 40 chapters at a time. It flags unusual paragraph counts, missing illustrations and footnote anchors, repeated passages, possible untranslated text and inconsistent character names. A warning links into the chapter editor. Record a reason to mark it intentional. Content changes can invalidate exceptions.
+With **All books** selected, Continuity checks the ten most recently translated or edited chapters, including drafts. **Older** and **Newer** page through the library in groups of ten. Click a chapter number to edit it or a book title to filter by that book. Exceptions apply only to the book containing the flag.
+
+Select a book to check the saved and published sequences and the latest scraped table of contents when available. Source ordering depends on recognizable chapter numbers. Review scans 40 chapters at a time. It flags unusual paragraph counts, missing illustrations and footnote anchors, repeated passages, possible untranslated text and inconsistent character names. A warning links into the chapter editor. Record a reason to mark it intentional. Content changes can invalidate exceptions.
 
 **Hold high-risk translations and imports as drafts** is off by default for each book. Enabling it can withdraw an already public chapter when a replacement fails a high-risk check. Inspect the warning and publish manually when satisfied. These are heuristics. A clean result does not establish that the translation is correct.
 
