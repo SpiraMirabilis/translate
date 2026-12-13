@@ -240,6 +240,7 @@ export const api = {
   updateApiCall:   (id, body) => put(`/api/api-calls/detail/${id}`, body),
 
   // Dictionary
+  dictLine:         (text)       => post('/api/dict/line', { text }),
   dictLookup:       (q)          => get(`/api/dict/lookup?q=${encodeURIComponent(q)}`),
   retranslate:      (body)       => post('/api/dict/retranslate', body),
 

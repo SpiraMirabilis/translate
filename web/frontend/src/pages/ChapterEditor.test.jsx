@@ -18,6 +18,8 @@ vi.mock('../services/api', () => ({ api: {
   listChapterGenderedEntities: vi.fn(),
   previewPronounRepair: vi.fn(),
   retranslate: vi.fn(),
+  dictLine: vi.fn(),
+  dictLookup: vi.fn(),
   searchBook: vi.fn(async () => ({ results: [] })),
   previewReplace: vi.fn(),
   replaceInBook: vi.fn(),
@@ -261,4 +263,27 @@ it('keeps the source preference when editing a chapter with no source', async ()
   expect(screen.queryByText('Compare')).toBeNull()
   fireEvent.click(screen.getByText('Translation'))
   expect(localStorage.getItem('editor.showSource')).toBeNull()
+})
+
+it('opens a line dictionary with selectable words in a single request', async () => {
+  const source = '你好，世界！你好。'
+  api.getChapter.mockResolvedValueOnce({ ...chapter, untranslated: [source] })
+  api.dictLine.mockResolvedValueOnce({ matches: {
+    你好: [{ simplified: '你好', traditional: '你好', pinyin: 'ni3 hao3', definitions: ['hello'] }],
+    世界: [{ simplified: '世界', traditional: '世界', pinyin: 'shi4 jie4', definitions: ['world'] }],
+  } })
+  mount()
+  fireEvent.click(await screen.findByLabelText('Review'))
+  fireEvent.click(screen.getByText('Break down source line 1'))
+  await screen.findByRole('dialog', { name: 'Word breakdown for line 1' })
+  const buttons = await screen.findAllByRole('button', { name: '你好' })
+  expect(buttons.length).toBe(2)
+  fireEvent.click(buttons[1])
+  expect(buttons[0].getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByText('nǐ hǎo')).toBeTruthy()
+  expect(screen.getByText('world')).toBeTruthy()
+  expect(api.dictLine).toHaveBeenCalledExactlyOnceWith(source)
+  expect(api.dictLookup).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByLabelText('Close word breakdown'))
+  expect(screen.queryByRole('dialog')).toBeNull()
 })

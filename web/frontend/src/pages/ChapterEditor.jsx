@@ -16,6 +16,7 @@ import { FormatButtons, ToolPanel, Glossary, ConflictReview, SplitHandle } from 
 import '../components/editor/editor.css'
 import { renderSegment, splitSegments } from '../lib/chapterMarkdown'
 import { trimEmptyLines, buildMatcher } from '../lib/editorHighlights'
+import LineDictionary from '../components/editor/LineDictionary'
 import DictModal from '../components/editor/DictModal'
 import RetranslateModal from '../components/editor/RetranslateModal'
 import PronounRepairModal from '../components/editor/PronounRepairModal'
@@ -97,6 +98,7 @@ export default function ChapterEditor() {
   const [wpMessage, flashWpMessage, clearWpMessage] = useTransientFlag(5000) // { type: 'success'|'error', text }
 
   // Dictionary state
+  const [dictionaryLine, setDictionaryLine] = useState(null)
   const [dictQuery, setDictQuery] = useState(null)
   const [dictData, setDictData] = useState(null)
   const [dictLoading, setDictLoading] = useState(false)
@@ -141,8 +143,8 @@ export default function ChapterEditor() {
   // Build matchers from entities
   const emptyMatcher = useMemo(() => ({ lookup: new Map(), regex: null, list: [] }), [])
   const chineseMatcher = useMemo(
-    () => showEntities ? buildMatcher(entities, 'untranslated') : emptyMatcher,
-    [entities, showEntities, emptyMatcher]
+    () => buildMatcher(entities, 'untranslated'),
+    [entities]
   )
   const englishMatcher = useMemo(
     () => showEntities ? buildMatcher(entities, 'translation') : emptyMatcher,
@@ -173,6 +175,7 @@ export default function ChapterEditor() {
     setFormatPosition(null)
     setSelToolbar(null)
     setDictQuery(null)
+    setDictionaryLine(null)
     setLocalDraft(null)
     setChapter(null)
     setWpStatus(null)
@@ -788,7 +791,7 @@ export default function ChapterEditor() {
       if (!['s', 'f', 'h'].includes(key) || e.shiftKey) return
       if (key === 's') e.preventDefault()
       if (loading || !chapter || editingEntity || retranslateModal || pronounRepairOpen || remote ||
-          dictQuery || document.querySelector('[data-esc-guard], [aria-modal="true"]')) return
+          dictionaryLine != null || dictQuery || document.querySelector('[data-esc-guard], [aria-modal="true"]')) return
       e.preventDefault()
       closePanel()
       if (key === 's') {
@@ -1096,8 +1099,8 @@ export default function ChapterEditor() {
               <CheckCircle2 size={15} />{proofreadAt ? 'Clear proofread status' : 'Mark as proofread'}</button>
             <button onClick={startRepair} disabled={!canPublish || previewing}><Sparkles size={15} />Repair pronouns</button>
             {comparing && !previewing && untranslatedLines[activeLine] && <>
-              <button onClick={() => { closePanel(); doLookup(untranslatedLines[activeLine], { x: 60, y: 120 }) }}>
-                <BookOpen size={15} /> Look up source line {activeLine + 1}</button>
+              <button onClick={() => { closePanel(); setSelToolbar(null); setDictionaryLine(activeLine) }}>
+                <BookOpen size={15} /> Break down source line {activeLine + 1}</button>
               <button onClick={() => { closePanel(); handleRetranslateLine(activeLine) }}>
                 <Languages size={15} /> Retranslate line {activeLine + 1}</button>
             </>}
@@ -1175,7 +1178,7 @@ export default function ChapterEditor() {
                       }, 300)
                     }
                   }}>
-                    <HighlightedChineseLine line={line} matcher={chineseMatcher} onEntityClick={handleEntityClick}
+                    <HighlightedChineseLine line={line} matcher={showEntities ? chineseMatcher : emptyMatcher} onEntityClick={handleEntityClick}
                       searchMatches={chineseSearchMatches[i]}
                       activeMatch={currentChapterActiveMatch?.field === 'untranslated' && currentChapterActiveMatch.line === i ? currentChapterActiveMatch : null} />
                   </span>
@@ -1240,6 +1243,10 @@ export default function ChapterEditor() {
         <span className="wide-only truncate">{chapter?.model}</span>
         <span className="narrow-only" role="status">{status}</span>
       </footer>
+
+      {dictionaryLine != null && <LineDictionary source={untranslatedLines[dictionaryLine]}
+        translation={textLines[dictionaryLine]} line={dictionaryLine + 1}
+        matcher={chineseMatcher} close={() => setDictionaryLine(null)} />}
 
       {/* Retranslation modal */}
       {retranslateModal && (

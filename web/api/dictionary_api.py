@@ -7,7 +7,7 @@ import os
 import json
 import threading
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List
 
 router = APIRouter(prefix="/api/dict")
@@ -123,6 +123,60 @@ def _like_escape(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _require_dictionary():
+    # Lazy bootstrap (may download CC-CEDICT once) — runs here in the
+    # threadpool rather than at app init, with a lock so concurrent first
+    # lookups don't double-load.
+    global _dict_load_attempted
+    if not _dict_load_attempted:
+        with _dict_load_lock:
+            if not _dict_load_attempted:
+                _ensure_dict_loaded()
+                _dict_load_attempted = True
+    if not _dict_db_path or not os.path.exists(_dict_db_path):
+        raise HTTPException(status_code=503, detail="Dictionary not loaded.")
+
+
+class LineLookup(BaseModel):
+    text: str = Field(..., min_length=1, max_length=8192)
+
+
+@router.post("/line")
+def line_lookup(req: LineLookup):
+    """Batch exact matches for segmentation. Avoid the per-character compound scans."""
+    _require_dictionary()
+    # Bound the number of candidates per character, including on unpunctuated lines.
+    candidates = set()
+    for run in re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]+", req.text):
+        for start in range(len(run)):
+            for end in range(start + 1, min(start + 12, len(run)) + 1):
+                candidates.add(run[start:end])
+
+    matches = {}
+    terms = sorted(candidates)
+    conn = sqlite3.connect(_dict_db_path)
+    try:
+        # Two indexed IN clauses, kept below SQLite's common 999-parameter limit.
+        for i in range(0, len(terms), 400):
+            batch = terms[i:i + 400]
+            keys = set(batch)
+            placeholders = ",".join("?" * len(batch))
+            rows = conn.execute(
+                "SELECT traditional, simplified, pinyin, definitions FROM cedict "
+                f"WHERE simplified IN ({placeholders}) OR traditional IN ({placeholders}) "
+                "ORDER BY id", batch + batch,
+            )
+            for traditional, simplified, pinyin, definitions in rows:
+                for term in {traditional, simplified} & keys:
+                    matches.setdefault(term, []).append({
+                        "traditional": traditional, "simplified": simplified,
+                        "pinyin": pinyin, "definitions": definitions.split("/"),
+                    })
+    finally:
+        conn.close()
+    return {"matches": matches}
+
+
 @router.get("/lookup")
 def lookup(q: str = Query(..., min_length=1, max_length=50)):
     """
@@ -131,18 +185,7 @@ def lookup(q: str = Query(..., min_length=1, max_length=50)):
     - For single characters: also returns compound words containing that character
     - Character decomposition info for single chars
     """
-    # Lazy bootstrap (may download CC-CEDICT once) — runs here in the
-    # threadpool rather than at app init, with a lock so concurrent first
-    # lookups don't double-load.
-    global _dict_load_attempted
-    if not _dict_load_attempted:
-        with _dict_load_lock:
-            if not _dict_load_attempted:
-                _dict_load_attempted = True
-                _ensure_dict_loaded()
-    if not _dict_db_path or not os.path.exists(_dict_db_path):
-        raise HTTPException(status_code=503, detail="Dictionary not loaded.")
-
+    _require_dictionary()
     conn = sqlite3.connect(_dict_db_path)
     try:
         conn.row_factory = sqlite3.Row
