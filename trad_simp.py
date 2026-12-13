@@ -62,6 +62,22 @@ PROTECTED_TERMS = {
     "乾綱": "乾纲",
     "乾纲": "乾纲",
     # Given names built on the Qian hexagram's 元亨利貞.
+    # Qing palace and reign names (book 201, a Qianlong novel). 乾西二所/四所/五所
+    # and 乾東五所 are the princes' residences west and east of 乾清宫; 康雍乾 /
+    # 雍乾 abbreviate the Kangxi-Yongzheng-Qianlong reigns. t2s folds each to 干.
+    "乾西阿哥所": "乾西阿哥所",
+    "乾西二所": "乾西二所",
+    "乾西四所": "乾西四所",
+    "乾西五所": "乾西五所",
+    "乾西頭所": "乾西头所",
+    "乾西头所": "乾西头所",
+    "乾東五所": "乾东五所",
+    "乾东五所": "乾东五所",
+    "乾東頭所": "乾东头所",
+    "乾东头所": "乾东头所",
+    "康雍乾": "康雍乾",
+    "雍乾": "雍乾",
+    "康乾": "康乾",
     "乾亨": "乾亨",
     "徐乾學": "徐乾学",
     "徐乾学": "徐乾学",
