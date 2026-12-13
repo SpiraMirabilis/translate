@@ -146,7 +146,7 @@ export const api = {
     }
     if (params.book_id === 'global' || params.global_only) q.set('global_only', 'true')
     else if (params.book_id != null) {
-      q.set('book_id', params.book_id)
+      for (const id of [params.book_id].flat()) q.append('book_id', id)
       if (params.include_global) q.set('include_global', 'true')
     }
     if (params.category)             q.set('category', params.category)

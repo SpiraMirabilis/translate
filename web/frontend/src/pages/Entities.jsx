@@ -100,10 +100,14 @@ export default function Entities() {
   // shareable. Replace mode — avoids polluting history with every keystroke.
   const [params, setParams] = useSearchParams()
   const search = params.get('search') || ''
-  const filterBook = params.get('book') || (search ? 'all' : '')
+  const scope = params.get('book') || (search ? 'all' : '')
+  const bookIds = /^\d+(,\d+)*$/.test(scope) ? [...new Set(scope.split(','))] : []
+  const filterBook = bookIds.length ? bookIds.join(',') : scope
+  const multiple = bookIds.length > 1
+  const showBook = multiple || filterBook === 'all'
   const filterCat = params.get('cat') || ''
   const filterChapter = params.get('chapter') || ''
-  const sort = params.get('sort') || 'category'
+  const sort = !showBook && params.get('sort') === 'book' ? 'category' : params.get('sort') || 'category'
   const descending = params.get('dir') === 'desc'
   const noted = params.has('noted')
   const page = Math.max(1, parseInt(params.get('page')) || 1)
@@ -179,12 +183,14 @@ export default function Entities() {
 
   const directory = useQuery({ queryKey: ['entities', 'directory'], queryFn: api.glossaryDirectory })
   const books = directory.data?.books || []
+  const bookNames = new Map(books.map(b => [b.id, b.title]))
   const book = books.find(b => String(b.id) === filterBook)
+  const selectedBooksAvailable = bookIds.length > 0 && bookIds.every(id => bookNames.has(Number(id)))
   const all = filterBook === 'all'
   const global = filterBook === 'global'
-  const ready = !!(book || global || (all && debouncedSearch)) && !chapterFilterInvalid
+  const ready = !!(selectedBooksAvailable || global || (all && debouncedSearch)) && !chapterFilterInvalid
   const request = {
-    book_id: global ? 'global' : book?.id, category: filterCat, search: debouncedSearch,
+    book_id: global ? 'global' : multiple ? bookIds.map(Number) : book?.id, category: filterCat, search: debouncedSearch,
     ...chapterParams(chapterFilter), sort, descending, noted,
   }
   const entitiesQuery = useQuery({
@@ -303,6 +309,7 @@ export default function Entities() {
   }
 
   const fetchDuplicates = useCallback(async () => {
+    if (multiple || filterBook === 'all') return false
     const params = {}
     if (filterBook === 'global') params.scope = 'global'
     else if (filterBook) params.book_id = filterBook
@@ -318,7 +325,7 @@ export default function Entities() {
     } finally {
       setDupLoading(false)
     }
-  }, [filterBook])
+  }, [filterBook, multiple])
 
   const handleCheckDuplicates = async () => {
     if (await fetchDuplicates()) duplicatesModal.open()
@@ -333,8 +340,7 @@ export default function Entities() {
   }, [duplicatesModal.isOpen])
 
   const cols = [{key: 'category', label: 'Category'}, ...BASE_SORT_COLS.slice(0, 2),
-    {key: 'book', label: 'Book'}, GENDER_COL, ...BASE_SORT_COLS.slice(2)]
-  const bookNames = new Map(books.map(b => [b.id, b.title]))
+    ...(showBook ? [{key: 'book', label: 'Book'}] : []), GENDER_COL, ...BASE_SORT_COLS.slice(2)]
   const paging = <div className="flex items-center gap-3 text-xs text-slate-400">
     <span aria-live="polite">{total ? ((page - 1) * PAGE + 1).toLocaleString() + '–' + Math.min(page * PAGE, total).toLocaleString() + ' of ' + total.toLocaleString() : '0 entries'}</span>
     <button className="desk-pill" aria-label="Previous page" disabled={page <= 1} onClick={() => filter({page: page - 1})}><ChevronLeft size={14}/></button>
@@ -347,11 +353,11 @@ export default function Entities() {
         <button className="hover:text-white" onClick={() => choose('')}>Entities</button>
       </div>
       <div className="flex items-center justify-between mb-6 flex-wrap gap-4">
-        <div><h1 className="desk-title">{book?.title || (global ? 'Global entities' : all ? 'Search all books' : 'Entities')}</h1>
+        <div><h1 className="desk-title">{book?.title || (multiple ? `${bookIds.length} books` : global ? 'Global entities' : all ? 'Search all books' : 'Entities')}</h1>
           {!filterBook && <p className="mt-2 text-sm text-slate-400">Choose a book to browse names, translations and notes.</p>}
         </div>
         <div className="flex gap-2 flex-wrap">
-          {filterBook && !all && <>
+          {(book || global) && <>
           <button
             className="btn-secondary flex items-center gap-1.5 text-xs disabled:opacity-50"
             onClick={handleExportJson}
@@ -382,8 +388,14 @@ export default function Entities() {
         <Directory books={books} count={directory.data?.global_count || 0} choose={choose}/>)}
       {filterBook && <>
       <div className="desk-filters">
-        <BookPicker className="w-full sm:w-60" books={books} value={filterBook} onChange={choose}
-          extraOptions={[{ value: '', label: 'Book directory' }, {value: 'all', label: 'Search all books'}, {value: 'global', label: 'Global entities'}]}/>
+        <BookPicker className="w-full sm:w-60" books={books} value={filterBook} onChange={id => id ? filter({book: id}) : choose('')}
+          extraOptions={[
+            ...(multiple ? [{value: filterBook, label: `${bookIds.length} books selected`}] : []),
+            { value: '', label: 'Book directory' }, {value: 'all', label: 'Search all books'}, {value: 'global', label: 'Global entities'}]}/>
+        {bookIds.length > 0 && bookIds.length < books.length &&
+          <BookPicker className="w-full sm:w-44" placeholder="Add book…" value=""
+            books={books.filter(b => !bookIds.includes(String(b.id)))}
+            onChange={id => filter({book: [...bookIds, id].join(',')})}/>}
         <label className="desk-find grow"><Search size={16}/><input ref={searchRef} autoFocus type="search"
           placeholder="Find a name, translation or note" value={search} onChange={e => filter({search:e.target.value})}/>
           {search && <button aria-label="Clear search" onClick={() => filter({search:''})}><X size={15}/></button>}</label>
@@ -395,6 +407,13 @@ export default function Entities() {
           value={filterChapter} onChange={e => filter({chapter:e.target.value})}/>
         <button className="desk-pill" aria-pressed={noted} onClick={() => filter({noted: noted ? '' : '1'})}><StickyNote size={14}/> With notes</button>
       </div>
+      {multiple && <div className="flex flex-wrap gap-2 mb-4">
+        {bookIds.map(id => <button key={id} className="desk-pill"
+          aria-label={`Remove ${bookNames.get(Number(id)) || '#' + id}`}
+          onClick={() => filter({book: bookIds.filter(other => other !== id).join(',')})}>
+          {bookNames.get(Number(id)) || '#' + id} <X size={14}/>
+        </button>)}
+      </div>}
       {book && <div className="flex items-center gap-4 flex-wrap text-sm text-indigo-300 my-4">
         <Link to={'/studio?book=' + book.id}>Book studio →</Link>
         <Link to={'/books/' + book.id}>Chapters</Link>
@@ -443,12 +462,12 @@ export default function Entities() {
             </td>
             <td><button className="text-left hover:text-indigo-300" onClick={() => editEntityModal.open(e.id)}>{e.untranslated}</button></td>
             <td>{e.translation}{e.note && <details><summary>Note</summary>{e.note}</details>}</td>
-            <td className="desk-owner">
+            {showBook && <td className="desk-owner">
               <button className="text-left text-indigo-300 hover:underline"
                 onClick={() => filter({book: e.book_id ?? 'global'})}>
                 {e.book_id == null ? 'Global' : <>{bookNames.get(e.book_id) || 'Book'} <span className="text-slate-400">#{e.book_id}</span></>}
               </button>
-            </td>
+            </td>}
             <td>{e.gender || '—'}</td><td>{e.origin_chapter ?? '—'}</td><td>{e.last_chapter ?? '—'}</td>
             <td><div className="flex">
               <button className="btn-ghost p-2" aria-label={'Edit ' + e.untranslated} onClick={() => editEntityModal.open(e.id)}><Edit2 size={14}/></button>

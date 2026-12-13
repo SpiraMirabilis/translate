@@ -99,7 +99,7 @@ class PropagateRequest(BaseModel):
 
 @router.get("")
 def list_entities(
-    book_id: Optional[int] = Query(None),
+    book_id: Optional[List[int]] = Query(None),
     global_only: bool = Query(False),
     include_global: bool = Query(False),
     category: Optional[str] = Query(None),
@@ -123,12 +123,11 @@ def list_entities(
 
         if global_only:
             where += " AND book_id IS NULL"
-        elif book_id is not None and include_global:
-            where += " AND (book_id = ? OR book_id IS NULL)"
-            params.append(book_id)
-        elif book_id is not None:
-            where += " AND book_id = ?"
-            params.append(book_id)
+        elif book_id:
+            placeholders = ", ".join("?" for _ in book_id)
+            global_clause = " OR book_id IS NULL" if include_global else ""
+            where += f" AND (book_id IN ({placeholders}){global_clause})"
+            params.extend(book_id)
         if category:
             where += " AND category = ?"
             params.append(category)

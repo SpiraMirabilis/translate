@@ -377,13 +377,13 @@
     content: 'Book ';
     margin-right: 4px;
   }
-  .desk-table td:nth-child(6) {
+  .desk-table td:nth-last-child(4) {
     grid-column: 2;
   }
-  .desk-table td:nth-child(7):before {
+  .desk-table td:nth-last-child(3):before {
     content: 'Origin ';
   }
-  .desk-table td:nth-child(8):before {
+  .desk-table td:nth-last-child(2):before {
     content: 'Last ';
   }
   .desk-table td:last-child {

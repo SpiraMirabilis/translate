@@ -117,6 +117,14 @@ def test_glossary_scope_paging_and_book_sort(web_app, admin_client):
     ).json()
     assert response["total"] == response["noted"] == 2
     assert response["entities"][0]["book_id"] == ids[0]
+    db.add_entity("places", "水", "Water", book_id=ids[2])
+    result = admin_client.get(url, params={
+        "book_id": ids[:2], "limit": 1, "sort": "book", "facets": True,
+    }).json()
+    assert result["total"] == 2 and result["categories"] == {"places": 2}
+    assert [e["book_id"] for e in result["entities"]] == [ids[1]]
+    single = admin_client.get(url, params={"book_id": ids[0], "include_global": True}).json()
+    assert {e["book_id"] for e in single["entities"]} == {ids[0], None}
     assert admin_client.get(url + "?global_only=true").json()["entities"][0]["book_id"] is None
 
 
