@@ -203,6 +203,7 @@ class WebInterface(UserInterface):
             note_payload.append({**upd, "entity_id": entity_id})
 
         self.job_manager.await_prompt("review", {
+            "advice_model": getattr(self.translator.config, "advice_model", None),
             "entities": serializable, "context": context, "phase": phase,
             "gendered_categories": gendered_categories,
             "note_updates": note_payload,

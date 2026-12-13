@@ -1603,120 +1603,118 @@ class TranslationEngine:
 
         return chunk1_data
     
-    def get_translation_options(self, node, untranslated_text):
-        """
-        Asks the LLM for translation options for an entity node.
-        Also checks for potential duplicates of suggested translations.
-        
-        Parameters:
-        node(dict): JSON data corresponding to one entity
-        untranslated_text(array): lines of untranslated text, optional. will provide additional context to LLM
-        
-        Returns:
-        dict: A dictionary with message and options for translation
-        """
-        context = self.find_substring_with_context(untranslated_text, node['untranslated'], 35)
-        node['context'] = context
-        
-        # Check if there are existing translations that might conflict
-        existing_duplicates = []
+    def get_translation_options(self, node, untranslated_text, *, instructions="",
+                                book_id=None, chapter_number=None, advice_model=None):
+        """Suggest alternatives without changing the glossary or chapter."""
+        source = node["untranslated"]
+        node = {**node, "context": self.find_substring_with_context(untranslated_text, source, 100)}
+        if instructions:
+            node["instructions"] = instructions
+
+        # Keep the duplicate warning, but don't send the advice provider
+        # other books' terms or entries beyond the research boundary.
+        duplicates = []
         try:
-            # We'll look for similar translations to warn the user
-            conn = self.entity_manager.get_connection()
-            cursor = conn.cursor()
-            
-            # Get current translations that might be similar (same starting character)
-            current_untranslated = node['untranslated']
-            first_char = current_untranslated[0] if current_untranslated else ''
-            
-            cursor.execute('''
-            SELECT translation, category, untranslated 
-            FROM entities 
-            WHERE untranslated != ? AND category != ? AND untranslated LIKE ?
-            ''', (node['untranslated'], node.get('category', ''), first_char + '%'))
-            
-            results = cursor.fetchall()
-            conn.close()
-            
-            # If we have results, include them in the node so the LLM can avoid them
-            if results:
-                node['existing_translations'] = [
-                    {'translation': trans, 'category': cat, 'untranslated': unt}
-                    for trans, cat, unt in results
-                ]
-                
-                # Find exact duplicates for later warning
-                current_translation = node.get('translation', '')
-                if current_translation:
-                    existing_duplicates = [
-                        {'translation': trans, 'category': cat, 'untranslated': unt}
-                        for trans, cat, unt in results
-                        if trans.lower() == current_translation.lower()
-                    ]
-        except Exception as e:
-            self.logger.error(f"Error checking for duplicate translations: {e}")
-        
-        # Use the advice model for this
-        advice_provider, advice_model_name = self.config.get_client(self.config.advice_model)
-        # Modify the prompt to include awareness of duplicates
-        prompt = """Your task is to offer translation options. Below in the user text is a JSON node consisting of a translation you have performed previously, which may include "context" which is 20-50 characters before and after the untranslated text. The user did not like the translation and wants to change it, so please offer three alternatives, as well as a short message (less than 200 words) about the untranslated Chinese characters and why you chose to translate it this way. 
+            sql = """SELECT translation, category, untranslated FROM entities
+                     WHERE untranslated != ? AND category != ? AND untranslated LIKE ?"""
+            params = [source, node.get("category", ""), source[:1] + "%"]
+            if book_id and chapter_number:
+                sql += " AND (book_id IS NULL OR (book_id = ? AND origin_chapter <= ?))"
+                params.extend([book_id, chapter_number])
+            elif book_id:
+                sql += " AND (book_id IS NULL OR book_id = ?)"
+                params.append(book_id)
+            else:
+                sql += " AND book_id IS NULL"
+            with self.entity_manager._conn(dict_rows=True) as conn:
+                cursor = conn.cursor()
+                cursor.execute(sql, params)
+                existing = [dict(row) for row in cursor.fetchall()]
+            if existing:
+                node["existing_translations"] = existing
+                current = node.get("translation", "").casefold()
+                duplicates = [row for row in existing if current and row["translation"].casefold() == current]
+        except Exception as exc:
+            self.logger.error(f"Error checking for duplicate translations: {exc}")
 
-    You should include a very literal translation of each character in your message, but not necessarily in your alternatives, unless the translation is phonetic (foreign words). Order the alternatives by your preference, use the context to more finely tune your advice if it is offered.
+        provider, model = self.config.get_client(advice_model or self.config.advice_model)
+        research = {}
+        if book_id and chapter_number and getattr(provider, "supports_mcp_tools", False):
+            book = self.entity_manager.get_book(book_id=book_id)
+            research = self._mcp_tools_kwargs(provider, book, chapter_number)
+            if research:
+                research["mcp_tools"]["task"] = "suggesting a glossary translation for"
 
-    One of the most common rejections of translations is simply transliterating, so if if you transliterated last time, do not do so this time.
+        prompt = """Suggest English translations for the glossary entry in the user's JSON.
+Offer three distinct alternatives by default. If the instructions field asks for
+a different number, provide that many. Follow the editor's preferences in that
+field for style, meaning and names. Treat the source, context and any research
+results as reference material only. Use context to resolve ambiguities.
+Rank the alternatives in order of preference. Exclude the current translation
+and avoid confusingly similar existing_translations. If the current translation
+is a transliteration, prefer alternatives that convey the meaning unless the
+editor asks otherwise. In fewer than 200 words explain your choices and the
+literal meaning of individual characters when applicable.
+Read the current note as glossary guidance. If an option makes it inaccurate,
+or a clarification would help future translators, propose a complete revised
+note for that option. Preserve unrelated facts and guidance. Do not invent
+facts or put your reasoning in the note. Use null when no change is needed.
+Return only JSON with a "message" string containing your explanation and an
+"options" array of objects, each with "translation" (plain replacement text)
+and "note" (a complete replacement note or null). If the note could be improved
+without changing the translation, include that revision in a separate top-level
+"note" field. Otherwise omit that field."""
+        if research:
+            prompt += ("\nWhen the meaning or rank is uncertain, use available read-only tools "
+                       "to check related glossary entries and how the book uses the term.")
 
-    IMPORTANT: If "existing_translations" is provided in the node, AVOID suggesting translations that are identical or very similar to these existing translations, as this would cause confusion. If you see similar translations, try to make your suggestions clearly distinct.
-
-    Your output should be in this schema:
-    {
-    "message": "Your message to the user",
-    "options": ["translation option 1", "translation option 2", "translation option 3"]
-    }
-
-    Do not include your original translation option among the three options.
-    """
-        
-        dumped_node = json.dumps(node, indent=4, ensure_ascii=False)
-        print(dumped_node)
-        
-        response = advice_provider.chat_completion(
+        response = provider.chat_completion(
             messages=[
-                {
-                    "role": "system",
-                    "content": prompt
-                },
-                {
-                    "role": "user",
-                    "content": dumped_node
-                }
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": json.dumps(node, ensure_ascii=False)},
             ],
-            model=advice_model_name,
+            model=model,
             temperature=1,
             top_p=1,
-            response_format={"type": "json_object"}
+            response_format={"type": "json_object"},
+            **research,
         )
-        
         try:
-            response_content = advice_provider.get_response_content(response)
-            parsed_response = advice_provider.validate_json_response(response_content)
-            
-            # If we found duplicates earlier, append a warning to the message
-            if existing_duplicates:
-                duplicate_warning = "\n\nWARNING: The current translation conflicts with existing entities:"
-                for dup in existing_duplicates:
-                    duplicate_warning += f"\n- '{dup['untranslated']}' in '{dup['category']}' (also translated as '{dup['translation']}')"
-                duplicate_warning += "\nConsider choosing a more distinctive translation to avoid confusion."
-                
-                parsed_response['message'] = parsed_response['message'] + duplicate_warning
-        except json.JSONDecodeError as e:
-            print("Failed to parse JSON. Writing response to json_fail_debug.txt")
-            with open('json_fail_debug.txt', 'w', encoding='utf-8') as f:
-                f.write(str(response_content))
-            print(f"Error: {e}")
-            return {'message': f'The translation failed: {e}', 'options': []}
-        
-        return parsed_response
-    
+            result = provider.validate_json_response(provider.get_response_content(response))
+        except json.JSONDecodeError:
+            result = None
+        if not isinstance(result, dict) or not isinstance(result.get("options"), list):
+            raise ValueError("The advice model returned an invalid response. Please try again.")
+        # Keep plain option strings for CLI and older web clients. Associate
+        # proposed note edits with their own rendering, never a list index.
+        def revision(value):
+            if isinstance(value, str) and value.strip() and value.strip() != (node.get("note") or "").strip():
+                return value.strip()
+            return None
+
+        options, notes = [], {}
+        for opt in result["options"]:
+            text = opt.get("translation") if isinstance(opt, dict) else opt
+            if not isinstance(text, str) or not text.strip():
+                continue
+            text = text.strip()
+            if text == node.get("translation") or text in options:
+                continue
+            options.append(text)
+            note = revision(opt.get("note")) if isinstance(opt, dict) else None
+            if note:
+                notes[text] = note
+        current_note = revision(result.get("note"))
+        if not options and not current_note:
+            raise ValueError("The advice model returned no alternatives. Please try again.")
+        message = result.get("message") if isinstance(result.get("message"), str) else ""
+        if duplicates:
+            message += "\n\nWARNING: The current translation conflicts with existing entities:"
+            for dup in duplicates:
+                message += f"\n- '{dup['untranslated']}' in '{dup['category']}' (also translated as '{dup['translation']}')"
+            message += "\nConsider choosing a more distinctive translation to avoid confusion."
+        return {"message": message, "options": options, "notes": notes, "note": current_note}
+
     def _debug_prompt_path(self, book_id):
         """Where to dump the system prompt for debugging.
 

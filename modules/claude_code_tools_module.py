@@ -23,9 +23,9 @@ DEFAULT_MAX_TURNS = 8
 class ClaudeCodeToolsModule(TranslationModule):
     id = MODULE_ID
     name = "Research tools"
-    description = ("Gives Claude Code, Codex, and Antigravity CLI translation models "
+    description = ("Gives Claude Code, Codex, and Antigravity CLI models "
                    "read-only lookup tools (glossary, note history, other chapters) "
-                   "while translating. Only affects the claudecode, codex, and agy providers.")
+                   "for translation and glossary advice. Only affects the claudecode, codex, and agy providers.")
     auto_url_patterns = []
     default_enabled = False
     has_auto = True
@@ -39,7 +39,7 @@ class ClaudeCodeToolsModule(TranslationModule):
 
     @property
     def auto_hint(self):
-        return "follows the global 'Let CLI translation models use research tools' setting"
+        return "follows the global 'Let CLI translation and advice models use research tools' setting"
 
     settings_schema = [
         {

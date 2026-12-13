@@ -4,7 +4,7 @@ Entity management endpoints.
 import json
 import re
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List
 
 router = APIRouter(prefix="/api/entities")
@@ -75,6 +75,10 @@ class AdviceRequest(BaseModel):
     translation: str
     category: str
     book_id: Optional[int] = None
+    entity_id: Optional[int] = None
+    instructions: str = Field(default="", max_length=4000)
+    live_review: bool = False
+    note: Optional[str] = None
 
 
 class PropagateRequest(BaseModel):
@@ -557,9 +561,42 @@ def get_advice(req: AdviceRequest):
         "translation": req.translation,
         "category": req.category,
     }
+    if req.note is not None:
+        node["note"] = req.note
+    # Resolve scope from a saved entity or the actual pending review. A free
+    # text request (including instructions) cannot set a chapter boundary.
+    book_id, chapter, model = req.book_id, None, None
+    context = []
+    if req.entity_id is not None:
+        entity = _entity_manager.get_entity_by_id(req.entity_id)
+        if not entity or entity["untranslated"] != req.untranslated:
+            raise HTTPException(404, "Entity not found.")
+        from research_tools import scope_number
+        book_id = entity["book_id"]
+        node.setdefault("note", entity["note"])
+        # last_chapter is stored as text and can be empty on older entries.
+        for value in (entity["origin_chapter"], entity["last_chapter"]):
+            try:
+                chapter = max(chapter or 0, scope_number(value))
+            except ValueError:
+                continue
+        snippet = get_entity_context(req.entity_id, radius=100)["context"]
+        if snippet:
+            context.append(snippet)
+    elif req.live_review and book_id:
+        from web.services.job_manager import job_registry
+        job = job_registry.get(book_id)
+        if job and job.status == "awaiting_review":
+            review = job.pending_review or {}
+            if any(req.untranslated in group for group in review.get("entities", {}).values()):
+                chapter = job.chapter_number
+                model = review.get("advice_model")
+                context = review.get("context") or []
     try:
-        advice = _translator.get_translation_options(node, [])
-        return advice
+        return _translator.get_translation_options(
+            node, context, instructions=req.instructions.strip(), book_id=book_id,
+            chapter_number=chapter, advice_model=model,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

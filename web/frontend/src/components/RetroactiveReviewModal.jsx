@@ -1,5 +1,6 @@
+import EntityAdviceButton, { AdviceResults } from './EntityAdviceButton'
 import { useState, useEffect, useCallback } from 'react'
-import { X, ChevronLeft, ChevronRight, Save, Sparkles, BookOpen, Copy, Replace, RotateCcw, Loader2, AlertCircle, Trash2 } from 'lucide-react'
+import { X, ChevronLeft, ChevronRight, Save, BookOpen, Copy, Replace, RotateCcw, Loader2, AlertCircle, Trash2 } from 'lucide-react'
 import { api } from '../services/api'
 import { copyToClipboard } from '../utils/clipboard'
 import { useTransientFlag } from '../hooks/useTransientFlag'
@@ -107,10 +108,13 @@ export default function RetroactiveReviewModal({ book, onClose }) {
     }
   }
 
-  const handleAdvice = async (row) => {
+  const handleAdvice = async (row, instructions) => {
     update(row.id, { adviceLoading: true, adviceData: null })
     try {
       const advice = await api.getAdvice({
+        entity_id: row.id,
+        note: row.note,
+        ...(instructions && { instructions }),
         untranslated: row.untranslated,
         translation: row.translation,
         category: row.category,
@@ -212,7 +216,7 @@ export default function RetroactiveReviewModal({ book, onClose }) {
                 categoryAttributes={categoryAttributes}
                 onUpdate={patch => update(row.id, patch)}
                 onSave={() => handleSave(row)}
-                onAdvice={() => handleAdvice(row)}
+                onAdvice={instructions => handleAdvice(row, instructions)}
                 onDelete={async () => {
                   try {
                     await api.deleteEntity(row.id)
@@ -346,14 +350,8 @@ function EntityRow({ row, categories, categoryAttributes, onUpdate, onSave, onAd
         >
           <BookOpen size={14} className={dictQuery ? 'text-indigo-400' : 'text-slate-400'} />
         </button>
-        <button
-          className="btn-ghost p-1.5 shrink-0"
-          title="Ask AI for translation suggestions"
-          onClick={() => { onAdvice(); setShowAdvice(true) }}
-          disabled={row.adviceLoading}
-        >
-          <Sparkles size={14} className={row.adviceLoading ? 'animate-pulse text-indigo-400' : 'text-slate-400'} />
-        </button>
+        <EntityAdviceButton entity={row} loading={row.adviceLoading}
+          onSubmit={instructions => { onAdvice(instructions); setShowAdvice(true) }} />
 
         {/* Save button - only when dirty */}
         {isDirty && (
@@ -407,28 +405,12 @@ function EntityRow({ row, categories, categoryAttributes, onUpdate, onSave, onAd
         </div>
       )}
 
-      {/* AI advice panel */}
-      {showAdvice && row.adviceData && (
-        <div className="ml-[84px] bg-slate-900/70 rounded p-3 space-y-2">
-          <p className="text-xs text-slate-300 leading-relaxed">{row.adviceData.message}</p>
-          {row.adviceData.options?.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {row.adviceData.options.map((opt, i) => (
-                <button
-                  key={i}
-                  className="text-xs px-2 py-1 rounded bg-indigo-900/60 hover:bg-indigo-800 text-indigo-200 border border-indigo-700"
-                  onClick={() => { onUpdate({ translation: opt }); setShowAdvice(false) }}
-                >
-                  {opt}
-                </button>
-              ))}
-            </div>
-          )}
-          <button className="text-xs text-slate-500 hover:text-slate-300" onClick={() => setShowAdvice(false)}>
-            Dismiss
-          </button>
-        </div>
-      )}
+      {showAdvice && row.adviceData && <AdviceResults
+        advice={row.adviceData}
+        currentNote={row.note}
+        onApply={onUpdate}
+        onClose={() => setShowAdvice(false)}
+      />}
     </div>
   )
 }

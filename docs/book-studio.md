@@ -6,6 +6,12 @@ Open **Entities** to see a directory with the size of each glossary. Type a titl
 
 The server pages results in groups of 50. Search includes source, translation and notes. An origin filter accepts a chapter, a range such as `5-15`, or a comparison such as `>=20`. Select-all applies to the current page. JSON export includes every match in the selected book or global glossary. Keep the URL to return to the same search and page.
 
+Use the sparkle button beside a translation to ask the advice model for alternatives. **Submit** gives three suggestions by default. You can also describe what should change or ask for a different number. For example, “Give me five English equivalents for this rank and keep the surname.”
+
+The model sees the current note, including unsaved edits. You can take a translation alone, take it with a revised note, or accept a separate note suggestion for the current translation. Review the fields before saving. Saving a changed book translation opens the usual chapter propagation choices.
+
+With **Research tools** enabled, supported CLI providers can consult the book’s read-only MCP tools through the later of the entity’s origin and last recorded chapter. Live translation reviews use the current chapter and the run’s advice model. Global entries and requests without a known chapter use the supplied context alone.
+
 In a book's entity editor, **Preview glossary impact** scans the stored chapters and shows matching passages, potentially overlapping names, notes and footnotes. Type a source alias and preview it before adding it. Alias changes take effect immediately, even if you later cancel the editor. The term keeps one identity and the chapter index is refreshed for that term. The historical reader still uses the note available at that chapter.
 
 ## Book studio

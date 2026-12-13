@@ -1,3 +1,4 @@
+import EntityAdviceButton, { AdviceResults } from './EntityAdviceButton'
 import { useState, useEffect } from 'react'
 import { api } from '../services/api'
 import { DEFAULT_CATEGORIES, isGenderedCategory } from '../utils/categories'
@@ -372,12 +373,15 @@ export default function EntityFormModal({ entity, books = [], categories: parent
     }
   }
 
-  const handleAdvice = async () => {
+  const handleAdvice = async (instructions) => {
     if (!form.untranslated.trim()) return
     setAdviceLoading(true)
     setAdviceData(null)
     try {
       const advice = await api.getAdvice({
+        entity_id: entity?.id, book_id: form.book_id || null,
+        note: form.note,
+        ...(instructions && { instructions }),
         untranslated: form.untranslated,
         translation: form.translation,
         category: form.category,
@@ -420,7 +424,7 @@ export default function EntityFormModal({ entity, books = [], categories: parent
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-      <div className="card w-full max-w-md p-6 space-y-4 shadow-2xl">
+      <div className="card w-full max-w-md max-h-[90dvh] overflow-y-auto p-6 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between">
           <h2 className="font-semibold text-slate-200">{entity?.id ? 'Edit Entity' : 'Add Entity'}</h2>
           <button className="btn-ghost p-1" onClick={onClose}><X size={16} /></button>
@@ -466,36 +470,14 @@ export default function EntityFormModal({ entity, books = [], categories: parent
             <label className="label">Translation</label>
             <div className="flex gap-2">
               <input className="input flex-1" value={form.translation} onChange={e => setForm(f => ({...f, translation: e.target.value}))} />
-              <button
-                className="btn-ghost p-2 shrink-0"
-                title="Ask AI for translation suggestions"
-                onClick={handleAdvice}
-                disabled={adviceLoading || !form.untranslated.trim()}
-              >
-                <Sparkles size={14} className={adviceLoading ? 'animate-pulse text-indigo-400' : 'text-slate-400'} />
-              </button>
+              <EntityAdviceButton entity={form} loading={adviceLoading} onSubmit={handleAdvice} />
             </div>
-            {adviceData && (
-              <div className="mt-2 bg-slate-900/70 rounded p-3 space-y-2">
-                <p className="text-xs text-slate-300 leading-relaxed">{adviceData.message}</p>
-                {adviceData.options?.length > 0 && (
-                  <div className="flex flex-wrap gap-2">
-                    {adviceData.options.map((opt, i) => (
-                      <button
-                        key={i}
-                        className="text-xs px-2 py-1 rounded bg-indigo-900/60 hover:bg-indigo-800 text-indigo-200 border border-indigo-700"
-                        onClick={() => { setForm(f => ({...f, translation: opt})); setAdviceData(null) }}
-                      >
-                        {opt}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <button className="text-xs text-slate-500 hover:text-slate-300" onClick={() => setAdviceData(null)}>
-                  Dismiss
-                </button>
-              </div>
-            )}
+            {adviceData && <AdviceResults
+              advice={adviceData}
+              currentNote={form.note}
+              onApply={patch => setForm(f => ({ ...f, ...patch }))}
+              onClose={() => setAdviceData(null)}
+            />}
           </div>
           {isGenderedCategory(form.category, categoryAttributes) && (
             <div><label className="label">Gender</label>
@@ -525,7 +507,7 @@ export default function EntityFormModal({ entity, books = [], categories: parent
           )}
           <ImpactPreview key={[form.book_id,form.untranslated,form.translation].join("|")} entity={entity} form={form}/>
           <div><label className="label">Note <span className="text-slate-500 font-normal">(translation guidance for AI)</span></label>
-            <input className="input" value={form.note} onChange={e => setForm(f => ({...f, note: e.target.value}))} placeholder="e.g. Use female pronouns in narration" />
+            <textarea rows={3} aria-label="Translation note" className="input" value={form.note} onChange={e => setForm(f => ({...f, note: e.target.value}))} placeholder="e.g. Use female pronouns in narration" />
           </div>
           {showBooks && (
             <div><label className="label">Book (optional)</label>
