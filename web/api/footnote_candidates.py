@@ -62,18 +62,20 @@ def list_candidates(book_id: int, status: Optional[str] = None):
     # change with the filter), then filtered.
     rows = _db.list_footnote_candidates(book_id)
     _, repeats = dedupe_first_mention(rows)
-    dup_ids = {d["id"] for dups in repeats.values() for d in dups}
     footnotes = _db.get_book_footnotes(book_id)
     by_id = {f["id"]: f for f in footnotes}
-    # A placed row's own footnote doesn't make it "already footnoted".
-    own = {r.get("footnote_id") for r in rows if r.get("footnote_id")}
-    already = {(f.get("anchor") or "").strip().lower()
-               for f in footnotes if f["id"] not in own} - {""}
+    anchors = {(f.get("anchor") or "").strip().lower(): f for f in footnotes}
+    bodies = {(f.get("body") or "").strip(): f for f in footnotes}
+    first_chapters = {d["id"]: r["chapter_number"] for r in rows
+                      for d in repeats.get(r["id"], [])}
     for r in rows:
-        r["dup"] = r["id"] in dup_ids
+        r["dup"] = r["id"] in first_chapters
+        r["first_chapter"] = first_chapters.get(r["id"])
         r["footnote_status"] = footnote_link_status(r, by_id)
-        r["already"] = (not r["footnote_status"]
-                        and (r.get("term_en") or "").strip().lower() in already)
+        term = (r.get("term_en") or "").strip().lower()
+        match = (anchors.get(term) if term else None) or bodies.get(r["body"].strip())
+        r["already"] = bool(match and r["footnote_status"] in (None, "missing"))
+        r["covered_chapter"] = match["chapter_number"] if r["already"] else None
     if status:
         rows = [r for r in rows if r["status"] == status]
 
@@ -103,14 +105,18 @@ def update_candidate(cand_id: int, payload: CandidateUpdate):
         raise HTTPException(status_code=404, detail="Candidate not found.")
     if (payload.status, payload.term_en, payload.body) == (None, None, None):
         return {"candidate": existing}
+    results = []
     try:
         if payload.term_en is not None or payload.body is not None:
-            edit_candidate(_db, cand_id, term_en=payload.term_en, body=payload.body)
-        if payload.status is not None:
+            existing = edit_candidate(_db, cand_id, term_en=payload.term_en, body=payload.body)
+        if payload.status == "accepted":
+            from footnote_scan_core import review_placements
+            results = review_placements(_db, existing["book_id"], [existing], keep=True)
+        elif payload.status is not None:
             decide_candidates(_db, [cand_id], payload.status)
     except CandidateActionError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    return {"candidate": _db.get_footnote_candidate(cand_id)}
+    return {"candidate": _db.get_footnote_candidate(cand_id), "results": results}
 
 
 @router.post("/footnote-candidates/{cand_id}/place")
@@ -131,12 +137,36 @@ def place(cand_id: int):
 def batch_status(book_id: int, payload: BatchStatus):
     """Bulk approve/reject/unmark a set of this book's candidates. Rejecting
     a placed candidate removes its footnote from the chapter."""
-    from footnote_scan_core import decide_candidates
+    from footnote_scan_core import decide_candidates, review_placements
     get_book_or_404(book_id)
-    if payload.status not in REVIEW_STATUSES:
+    if payload.status not in (*REVIEW_STATUSES, "place"):
         raise HTTPException(status_code=422, detail="Invalid status.")
-    # Scope the ids to this book so a stray id can't relabel another book's rows.
-    book_ids = {r["id"] for r in _db.list_footnote_candidates(book_id)}
-    ids = [i for i in payload.ids if i in book_ids]
-    updated = decide_candidates(_db, ids, payload.status)
-    return {"updated": updated}
+    wanted = set(payload.ids)
+    rows = [r for r in _db.list_footnote_candidates(book_id) if r["id"] in wanted]
+    if payload.status in ("accepted", "place"):
+        keep = payload.status == "accepted"
+        results = review_placements(_db, book_id, rows, keep=keep)
+        updated = sum(r.get("kept", False) if keep else r["outcome"] == "placed"
+                      for r in results)
+        return {"updated": updated, "results": results}
+    return {"updated": decide_candidates(_db, [r["id"] for r in rows], payload.status)}
+
+
+@router.get("/footnote-candidates/{cand_id}/context")
+def candidate_context(cand_id: int):
+    """Load clean translation on demand so a reviewer can select an exact anchor."""
+    from footnotes import content_to_list, strip_footnotes, is_heading_line
+    from footnote_scan_core import book_heading_languages
+
+    row = _db.get_footnote_candidate(cand_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Candidate not found.")
+    chapter = _db.get_chapter(book_id=row["book_id"], chapter_number=row["chapter_number"])
+    if not chapter:
+        raise HTTPException(status_code=404, detail="Chapter not found.")
+    lines = strip_footnotes(content_to_list(chapter.get("content")))
+    source = strip_footnotes(content_to_list(chapter.get("untranslated")))
+    term = row.get("term_zh")
+    index = next((i for i, line in enumerate(source) if term and term in line), 0)
+    start = int(bool(lines) and is_heading_line(lines[0], book_heading_languages(_db, row["book_id"])))
+    return {"lines": lines[start:], "source_index": max(0, index - start)}

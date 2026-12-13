@@ -403,3 +403,85 @@ def test_api_place(db, admin_client):
     assert r.status_code == 200 and r.json()["candidate"]["status"] == "accepted"
     r = admin_client.post(f"/api/footnote-candidates/{row['id']}/place")
     assert r.status_code == 422
+
+
+def test_review_keep_places_and_repairs(db, admin_client):
+    book, chapter = _chapter(db)
+    _store(db, book, chapter, [dict(STRAW, term_en="Straw Dogs")], cap=0)
+    row = _rows(db, book)["刍狗"]
+    path = f"/api/footnote-candidates/{row['id']}"
+    kept = admin_client.put(path, json={"status": "accepted"}).json()
+    assert kept["candidate"]["status"] == "accepted"
+    assert "not found" in kept["results"][0]["reason"]
+    assert db.footnote_candidate_book_counts()[0]["needs_placement"] == 1
+    fixed = admin_client.put(path, json={"status": "accepted", "term_en": "straw dogs"}).json()
+    assert fixed["results"][0]["outcome"] == "placed"
+    assert "straw dogs[1]" in _content(db, chapter)[1]
+    assert admin_client.get(path + "/context").json()["lines"] == TRANSLATION[1:]
+    assert db.footnote_candidate_book_counts()[0]["needs_placement"] == 0
+    again = admin_client.put(path, json={"status": "accepted"}).json()
+    assert again["results"][0]["outcome"] == "existing"
+    assert len(db.get_book_footnotes(book)) == 1
+
+
+@pytest.mark.parametrize("action", ["accepted", "place"])
+def test_batch_placement_scoped_and_partial(db, admin_client, monkeypatch, action):
+    book, chapter = _chapter(db)
+    _store(db, book, chapter, [STRAW, TANG, dict(ROOSTER, body=STRAW["body"])], cap=0)
+    other, other_ch = _chapter(db, title="Other")
+    _store(db, other, other_ch, [STRAW], cap=0)
+    foreign = _rows(db, other)["刍狗"]["id"]
+    ids = [r["id"] for r in db.list_footnote_candidates(book)]
+    renders = []
+    render = type(db).rerender_chapter_footnotes
+
+    def count_render(self, ch):
+        renders.append(ch)
+        return render(self, ch)
+
+    monkeypatch.setattr(type(db), "rerender_chapter_footnotes", count_render)
+    path = f"/api/books/{book}/footnote-candidates"
+    result = admin_client.post(path + "/batch", json={
+        "ids": [foreign, *reversed(ids), ids[0]], "status": action}).json()
+    assert [r["outcome"] for r in result["results"]] == ["placed", "placed", "skipped"]
+    assert renders == [chapter]
+    assert not db.get_book_footnotes(other)
+    listed = admin_client.get(path).json()["candidates"]
+    assert listed[-1]["status"] == ("accepted" if action == "accepted" else "pending")
+    assert listed[-1]["covered_chapter"] == 3
+    assert "Tang Monk's flesh[2]" in _content(db, chapter)[2]
+
+
+def test_review_preserves_legacy_definitions(db):
+    lines = [*TRANSLATION, "An old note[1].", "", "[1] Legacy."]
+    book, chapter = _chapter(db, translation=lines)
+    _store(db, book, chapter, [STRAW], cap=0)
+    result, = core.review_placements(db, book, db.list_footnote_candidates(book), keep=True)
+    assert "Backfill" in result["reason"]
+    assert _content(db, chapter) == lines
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_review_stale_candidate_cannot_overwrite_an_edit(db, keep):
+    book, chapter = _chapter(db)
+    _store(db, book, chapter, [STRAW], cap=0)
+    rows = db.list_footnote_candidates(book)
+    db.update_footnote_candidate(rows[0]["id"], body="Revised.")
+    result, = core.review_placements(db, book, rows, keep=keep)
+    assert result["outcome"] == "error"
+    assert not db.get_book_footnotes(book)
+    assert _rows(db, book)["刍狗"]["status"] == "pending"
+    assert _content(db, chapter) == TRANSLATION
+
+
+def test_review_placement_write_failure_keeps_approval_and_continues(db, monkeypatch):
+    book, chapter = _chapter(db)
+    _store(db, book, chapter, [STRAW, TANG], cap=0)
+    insert = db.insert_candidate_footnote
+    monkeypatch.setattr(db, "insert_candidate_footnote",
+                        lambda row, *args: row["term_zh"] != "刍狗" and insert(row, *args))
+    first, second = core.review_placements(db, book, db.list_footnote_candidates(book), keep=True)
+    assert first["outcome"] == "error" and first["kept"]
+    assert second["outcome"] == "placed"
+    assert _rows(db, book)["刍狗"]["status"] == "accepted"
+    assert "Tang Monk's flesh[1]" in _content(db, chapter)[2]

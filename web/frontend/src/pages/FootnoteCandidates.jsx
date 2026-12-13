@@ -1,19 +1,27 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { Asterisk, Loader2, ChevronRight } from 'lucide-react'
+import { ChevronRight, Search } from 'lucide-react'
 import { api } from '../services/api'
 import { useSite } from '../App'
 
-// Global footnote-candidate overview: every book with collected suggestions
-// and its review-state counts. Per-book review happens on /footnotes/:bookId.
+const queues = [
+  ['review', 'To review', b => b.pending + b.applied],
+  ['repair', 'Kept without placement', b => b.needs_placement],
+  ['all', 'All books', () => 1],
+]
+
 export default function FootnoteCandidates() {
   const { site_name } = useSite()
+  const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState('all')
   const { data, isPending, error } = useQuery({
     queryKey: ['footnote-candidate-books'],
     queryFn: () => api.listFootnoteCandidateBooks(),
   })
-  const books = data?.books || []
+  const books = (data?.books || []).filter(b =>
+    `${b.book_title} ${b.book_id}`.toLowerCase().includes(search.trim().toLowerCase()))
+  const visible = books.filter(queues.find(([key]) => key === filter)[2])
 
   useEffect(() => {
     document.title = `Footnotes | ${site_name}`
@@ -21,58 +29,49 @@ export default function FootnoteCandidates() {
   }, [site_name])
 
   return (
-    <div className="max-w-4xl mx-auto">
-      <div className="flex items-center gap-2 mb-1">
-        <Asterisk size={20} className="text-indigo-400" />
-        <h1 className="text-xl font-semibold">Footnote candidates</h1>
-      </div>
-      <p className="text-sm text-slate-400 mb-6">
-        Cultural-referent suggestions collected by the scanner (CLI bulk scans, the
-        Footnote Candidate Scanner module on chapter ingest, or the translation pass
-        itself). In translation mode the translator&apos;s candidates are placed straight
-        into the chapter as footnotes — those show as <em>placed</em> until reviewed:
-        keep leaves the footnote, reject removes it from the chapter.
-      </p>
-
-      {isPending && (
-        <div className="flex justify-center py-16"><Loader2 size={24} className="animate-spin text-indigo-400" /></div>
-      )}
-      {error && <div className="text-rose-400 text-sm">Failed to load: {error.message}</div>}
-      {!isPending && !error && books.length === 0 && (
-        <div className="text-slate-400 text-sm border border-slate-700 rounded-lg p-6 text-center">
-          No candidates collected yet. Run <code className="text-slate-300">footnote_scan.py -b &lt;book&gt;</code> or
-          enable the Footnote Candidate Scanner module on a book.
-        </div>
-      )}
-
-      <div className="flex flex-col gap-2">
-        {books.map(b => (
-          <Link
-            key={b.book_id}
-            to={`/footnotes/${b.book_id}`}
-            className="flex items-center gap-4 bg-slate-800 border border-slate-700 rounded-lg px-4 py-3 hover:border-indigo-500/60 transition-colors"
-          >
-            <div className="flex-1 min-w-0">
-              <div className="font-medium truncate">{b.book_title || `Book ${b.book_id}`}</div>
-              <div className="text-xs text-slate-400 mt-0.5">
-                {b.chapters_scanned} chapter{b.chapters_scanned === 1 ? '' : 's'} scanned
-                {b.last_scanned_at && <> · last scan {String(b.last_scanned_at).slice(0, 10)}</>}
-              </div>
-            </div>
-            <div className="flex items-center gap-2 text-xs shrink-0">
-              {b.applied > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300">{b.applied} placed</span>
-              )}
-              {b.pending > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400">{b.pending} pending</span>
-              )}
-              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400">{b.accepted} kept</span>
-              <span className="px-2 py-0.5 rounded-full bg-slate-500/20 text-slate-400">{b.rejected} rejected</span>
-            </div>
-            <ChevronRight size={16} className="text-slate-500 shrink-0" />
-          </Link>
+    <div className="desk-page">
+      <h1 className="desk-title">Footnotes</h1>
+      <p className="text-sm text-slate-400 mt-2">Review suggestions, check automatic placements and fix missing anchors.</p>
+      <div className="desk-filters">
+        <label className="desk-find mr-auto">
+          <Search size={17} /><input type="search" placeholder="Find a book by title or ID" value={search} onChange={e => setSearch(e.target.value)} />
+        </label>
+        {queues.map(([key, label, matches]) => (
+          <button key={key} className="desk-pill" aria-pressed={filter === key} onClick={() => setFilter(key)}>
+            {label} <b>{books.filter(matches).length}</b>
+          </button>
         ))}
       </div>
+      {isPending ? <div className="desk-empty">Loading books…</div>
+        : error ? <div role="alert">{error.message}</div>
+        : !visible.length ? <div className="desk-empty">{data.books.length ? 'No books match these filters.' : 'Enable the Footnote Candidate Scanner on a book to collect suggestions.'}</div>
+        : <div className="card divide-y divide-slate-700/60">
+          {visible.map(b => {
+            const review = b.pending + b.applied
+            const target = filter === 'repair' || (!review && b.needs_placement) ? 'repair' : review ? 'review' : 'all'
+            return (
+              <Link key={b.book_id} to={`/footnotes/${b.book_id}?queue=${target}`}
+                    className="flex items-center gap-3 p-4 hover:bg-indigo-400/5">
+                <div className="flex flex-1 min-w-0 flex-wrap gap-3 items-center">
+                  <div className="flex-1 basis-64 min-w-0 break-words">
+                    <div className="font-medium">{b.book_title || `Book ${b.book_id}`}</div>
+                    <div className="text-xs text-slate-400 mt-1">#{b.book_id} · {b.chapters_scanned} chapters scanned
+                      {b.last_scanned_at && <> · {b.last_scanned_at.slice(0, 10)}</>}
+                    </div>
+                  </div>
+                  <div className="text-xs text-slate-400">
+                    <div className="flex gap-2 flex-wrap mb-1">
+                      <span className={review ? 'text-indigo-300 font-semibold' : ''}>{review} to review</span>
+                      {!!b.needs_placement && <span className="text-amber-300">{b.needs_placement} kept without placement</span>}
+                    </div>
+                    {b.applied} auto-placed · {b.pending} pending · {b.accepted} kept · {b.rejected} rejected
+                  </div>
+                </div>
+                <ChevronRight className="text-slate-400" size={16} />
+              </Link>
+            )
+          })}
+        </div>}
     </div>
   )
 }

@@ -18,9 +18,7 @@ class FootnoteCandidatesRepo:
 
     Written by footnote_scan.py (bulk CLI) and the footnote_scan module
     (per-chapter on ingest); read by the review GUI and the CLI's
-    --review/--report/--export modes. Candidates never touch chapters or the
-    real footnotes table — applying approved ones stays a separate, manual
-    step (add_footnotes.py).
+    --review/--report/--export modes. Placed candidates link to the chapter footnote via footnote_id.
 
     footnote_scans is the re-run guard: one row per scanned (book, chapter)
     with the sha256 of the source it saw. Same hash → skip on re-scan; a
@@ -197,6 +195,45 @@ class FootnoteCandidatesRepo:
                 raise
             return False
 
+    @staticmethod
+    def _approve_candidate(cursor, row, fid):
+        """Do not overwrite a concurrent edit, decision or placement."""
+        cursor.execute(
+            "UPDATE footnote_candidates SET footnote_id = ?, status = 'accepted'"
+            " WHERE id = ? AND book_id = ? AND status = ?"
+            " AND COALESCE(footnote_id, 0) = ? AND COALESCE(term_en, '') = ? AND body = ?",
+            (fid, row["id"], row["book_id"], row["status"], row.get("footnote_id") or 0,
+             row.get("term_en") or "", row["body"]))
+        return cursor.rowcount == 1
+
+    def approve_candidate(self, row, fid):
+        try:
+            with self._conn() as conn:
+                return self._approve_candidate(conn.cursor(), row, fid)
+        except Exception as e:
+            self.logger.error(f"Error approving candidate {row['id']}: {e}")
+            return False
+
+    def insert_candidate_footnote(self, row, chapter_id, anchor, occurrence):
+        """Insert and link together. Never upsert over a concurrent placement."""
+        now = datetime.datetime.now().isoformat()
+        try:
+            with self._conn() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO footnotes (book_id, chapter_id, anchor, source_term, body,"
+                    " occurrence, status, is_source, created_date, modified_date)"
+                    " VALUES (?, ?, ?, ?, ?, ?, 'active', 0, ?, ?)",
+                    (row["book_id"], chapter_id, anchor, (row.get("term_zh") or "").strip() or None,
+                     row["body"].strip(), occurrence, now, now))
+                fid = cursor.lastrowid
+                if not self._approve_candidate(cursor, row, fid):
+                    raise ValueError("Candidate changed during placement")
+            return True
+        except Exception as e:
+            self.logger.error(f"Error placing candidate {row['id']}: {e}")
+            return False
+
     def set_footnote_candidates_status(self, ids, status):
         """Batch status change. Returns rows updated."""
         if status not in _VALID_STATUSES or not ids:
@@ -274,9 +311,12 @@ class FootnoteCandidatesRepo:
                         COALESCE(SUM(CASE WHEN fc.status = 'applied' THEN 1 ELSE 0 END), 0),
                         COALESCE(SUM(CASE WHEN fc.status = 'accepted' THEN 1 ELSE 0 END), 0),
                         COALESCE(SUM(CASE WHEN fc.status = 'rejected' THEN 1 ELSE 0 END), 0),
-                        COUNT(fc.id)
+                        COUNT(fc.id),
+                        SUM(CASE WHEN fc.status = 'accepted' AND
+                            (f.id IS NULL OR f.status != 'active') THEN 1 ELSE 0 END)
                     FROM books b
                     JOIN footnote_candidates fc ON fc.book_id = b.id
+                    LEFT JOIN footnotes f ON f.id = fc.footnote_id AND f.book_id = b.id
                     GROUP BY b.id, b.title
                 """)
                 cand_rows = cursor.fetchall()
@@ -285,12 +325,12 @@ class FootnoteCandidatesRepo:
                     " FROM footnote_scans GROUP BY book_id")
                 scan_rows = {r[0]: (r[1], r[2]) for r in cursor.fetchall()}
             out = []
-            for bid, title, pending, applied, accepted, rejected, total in cand_rows:
+            for bid, title, pending, applied, accepted, rejected, total, needs_placement in cand_rows:
                 scanned, last = scan_rows.get(bid, (0, None))
                 out.append({
                     "book_id": bid, "book_title": title,
                     "pending": int(pending), "applied": int(applied),
-                    "accepted": int(accepted),
+                    "accepted": int(accepted), "needs_placement": int(needs_placement),
                     "rejected": int(rejected), "total": int(total),
                     "chapters_scanned": scanned, "last_scanned_at": last,
                 })

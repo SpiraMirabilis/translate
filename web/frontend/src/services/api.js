@@ -260,6 +260,7 @@ export const api = {
   updateFootnoteCandidate: (id, body) => put(`/api/footnote-candidates/${id}`, body),
   batchFootnoteCandidates: (bookId, ids, status) =>
     post(`/api/books/${bookId}/footnote-candidates/batch`, { ids, status }),
+  footnoteContext: id => get(`/api/footnote-candidates/${id}/context`),
   placeFootnoteCandidate: (id) => post(`/api/footnote-candidates/${id}/place`, {}),
 
   // Recommendations

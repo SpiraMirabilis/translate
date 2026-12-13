@@ -1157,39 +1157,101 @@ def edit_candidate(db, cand_id, term_en=None, body=None):
         if body is not None and body.strip() != (fn.get("body") or ""):
             changes["body"] = body.strip()
         if changes:
-            db.update_footnote(fn["id"], **changes)
-            db.rerender_chapter_footnotes(fn["chapter_id"])
-    db.update_footnote_candidate(cand_id, term_en=term, body=body)
+            if not db.update_footnote(fn["id"], **changes):
+                raise CandidateActionError("Could not update the linked footnote.")
+            if not db.rerender_chapter_footnotes(fn["chapter_id"]):
+                raise CandidateActionError("Footnote saved but chapter render failed.")
+    if not db.update_footnote_candidate(cand_id, term_en=term, body=body):
+        # MySQL may report zero changes for an unchanged value.
+        current = db.get_footnote_candidate(cand_id)
+        if (not current or (term is not None and current["term_en"] != term)
+                or (body is not None and current["body"] != body)):
+            raise CandidateActionError("Could not save the candidate.")
+        return current
     return db.get_footnote_candidate(cand_id)
 
 
+def review_placements(db, book_id, rows, *, keep):
+    """Process one book in chapter order, sharing duplicate checks and renders.
+
+    Keep records approval even on a miss. Explicit Place only approves successes.
+    Caller supplies current, book-scoped rows in chapter/id order.
+    """
+    from footnotes import content_to_list, split_prose_and_defs, strip_footnotes
+
+    notes, anchors, bodies = _book_footnote_index(db, book_id)
+    by_id = {f["id"]: f for f in notes}
+    tracked = {}
+    for f in notes:
+        if not f["is_source"] and f["status"] == "active":
+            cid = f["chapter_id"]
+            tracked[cid] = tracked.get(cid, 0) + 1
+    languages = book_heading_languages(db, book_id)
+    results = []
+    renders = {}
+    last_number = None
+    for row in rows:
+        cid = row["id"]
+        link = footnote_link_status(row, by_id)
+        result = {"id": cid, "outcome": "skipped"}
+        results.append(result)
+        if not keep and row["status"] == "rejected":
+            result["reason"] = "Candidate is rejected. Unmark it first."
+            continue
+        if keep and (row["status"] != "accepted" or link == "missing"):
+            fid = None if link == "missing" else row.get("footnote_id")
+            if not db.approve_candidate(row, fid):
+                result.update(outcome="error", reason="Could not save approval. Refresh and retry.")
+                continue
+            row = dict(row, footnote_id=fid, status="accepted")
+        if keep:
+            result["kept"] = True
+        if link == "active":
+            result.update(outcome="existing", reason="Candidate is already placed.")
+            continue
+        if link == "orphaned":
+            result["reason"] = "Edit the anchor to reconnect this footnote."
+            continue
+        number = row["chapter_number"]
+        if number != last_number:
+            last_number = number
+            ch = db.get_chapter(book_id=book_id, chapter_number=number)
+            lines = content_to_list(ch.get("content")) if ch else []
+            prose = strip_footnotes(lines)
+            legacy = ch and len(split_prose_and_defs(lines)[1]) > tracked.get(ch["id"], 0)
+        if not ch or not prose:
+            result["reason"] = f"Chapter {number} has no translation."
+            continue
+        if legacy:
+            result["reason"] = "Backfill existing inline footnotes before placing new ones."
+            continue
+        loc, reason = _placement(row, prose, anchors, bodies, languages)
+        if reason:
+            result["reason"] = f"Cannot place: {reason}."
+            continue
+        if not db.insert_candidate_footnote(row, ch["id"], loc[3], loc[2]):
+            result.update(outcome="error", reason="Placement failed. Refresh and retry.")
+            continue
+        anchors.add(loc[3].lower())
+        bodies.add(row["body"].strip())
+        result["outcome"] = "placed"
+        renders.setdefault(ch["id"], []).append(result)
+
+    for chapter_id, placed in renders.items():
+        if not db.rerender_chapter_footnotes(chapter_id):
+            for result in placed:
+                result.update(outcome="error", reason="Footnote saved but chapter render failed.")
+    return results
+
+
 def place_candidate(db, cand_id):
-    """Place one candidate by hand (the review's "Place" action): the same
-    checks as auto-apply, no cap. The row becomes "accepted" — a person chose
-    it. Raises CandidateActionError saying why it can't be placed."""
+    """Explicit placement approves only a successfully placed suggestion."""
     row = db.get_footnote_candidate(cand_id)
     if not row:
         raise CandidateActionError("Candidate not found.")
-    if row["status"] == "rejected":
-        raise CandidateActionError("Candidate is rejected; unmark it first.")
-    footnotes, anchors, bodies = _book_footnote_index(db, row["book_id"])
-    if row.get("footnote_id") and any(f["id"] == row["footnote_id"] for f in footnotes):
-        raise CandidateActionError("Candidate is already placed.")
-    ch = db.get_chapter(book_id=row["book_id"], chapter_number=row["chapter_number"])
-    if not ch or not ch.get("id"):
-        raise CandidateActionError(f"Chapter {row['chapter_number']} is not in this book.")
-    loc, reason = _placement(row, chapter_prose(db, ch["id"]) or [], anchors, bodies,
-                             book_heading_languages(db, row["book_id"]))
-    if reason:
-        raise CandidateActionError(f"Cannot place: {reason}.")
-    fid = db.add_footnote(row["book_id"], ch["id"], loc[3],
-                          row["body"].strip(),
-                          source_term=(row.get("term_zh") or "").strip() or None,
-                          occurrence=loc[2])
-    if fid is None:
-        raise CandidateActionError("Footnote write failed.")
-    db.update_footnote_candidate(cand_id, status="accepted", footnote_id=fid)
-    db.rerender_chapter_footnotes(ch["id"])
+    result, = review_placements(db, row["book_id"], [row], keep=False)
+    if result["outcome"] != "placed":
+        raise CandidateActionError(result["reason"])
     return db.get_footnote_candidate(cand_id)
 
 
