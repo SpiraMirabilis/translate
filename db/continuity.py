@@ -5,6 +5,7 @@ from datetime import datetime
 import json
 import re
 from db.recovery import digest
+from footnotes import prose_end_index
 from illustrations import markers_in
 
 
@@ -38,11 +39,18 @@ def findings(number, source, body, *, anchors=(), names=(), previous=()):
             line = next((i for i, text in enumerate(source, 1) if original in text), 1)
             yield issue("Name", f"{original} may have changed from “{expected}”", line)
     seen = set(previous)
+    prose_end = prose_end_index(body)
+    # Explicit [n]: definitions can also start at a number other than 1.
+    while prose_end:
+        line = body[prose_end - 1]
+        if line.strip() and not re.match(r"^\[\d+\]:", line):
+            break
+        prose_end -= 1
     for i, line in enumerate(body, 1):
         if len(line.strip()) >= 80 and line in seen:
             yield issue("Repeated", line[:110], i, True)
         seen.add(line)
-        if re.search(r"[一-鿿ぁ-ヿ가-힣]{6,}", line):
+        if i <= prose_end and re.search(r"[一-鿿ぁ-ヿ가-힣]{6,}", line):
             yield issue("Untranslated", line[:110], i, True)
 
 

@@ -56,6 +56,20 @@ def test_alias_old_chapter_and_historic_notes(web_app, admin_client):
     assert db.get_entities_snapshot(b)["characters"]["王子"]["note"] == "Heir"
 
 
+@pytest.mark.parametrize(
+    "notes",
+    [
+        ["[1]: 原文中的一句话", "[2]: 原文中的另一句话"],
+        ["[12]: 原文中的一句话"],
+        ["[1] 原文中的一句话"],
+    ],
+)
+def test_untranslated_warning_skips_trailing_footnotes(notes):
+    body = ["A reference[1]: 原文中的一句话", "Translated.", "", *notes, ""]
+    warnings = list(continuity.findings(1, [], body))
+    assert [(w["kind"], w["line"]) for w in warnings] == [("Untranslated", 1)]
+
+
 def test_policy_and_signed_exceptions(web_app, admin_client):
     db = web_app.state._t9_ctx["entity_manager"]
     b = db.create_book("Check")
