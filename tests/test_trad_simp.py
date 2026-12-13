@@ -276,3 +276,9 @@ def test_no_extension_plane_output(src, expected):
     out = convert_text(src)
     assert out == expected
     assert all(ord(c) <= 0xFFFF for c in out)
+
+
+def test_tai_variant_is_simplified():
+    """t2s leaves 擡 alone (it files it as a variant); Simplified writes 抬."""
+    assert convert_text("他猛擡頭，合力擡動茶几。") == "他猛抬头，合力抬动茶几。"
+    assert convert_text("抬头") == "抬头"

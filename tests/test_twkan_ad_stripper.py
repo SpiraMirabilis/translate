@@ -31,6 +31,11 @@ SCRIPTS = [pytest.param(lambda s: s, id="trad"), pytest.param(convert_text, id="
     ("可她萬沒想到，這還不是最離譜的。新筆趣閣", "可她萬沒想到，這還不是最離譜的。"),
     # …or between a sentence and its closing quote
     ("「大師兄好強啊！」新筆趣閣", "「大師兄好強啊！」"),
+    # twkan (book 203): the ad-slot script call, glued on or after a space
+    ("身體近乎呈90°彎曲，正在忙碌著。loadAdv(11,0);", "身體近乎呈90°彎曲，正在忙碌著。"),
+    ("滿是撕裂開口的面部， loadAdv(10,0);", "滿是撕裂開口的面部， "),
+    ("聲音徹底冷了下來。<script>loadAdv(5,0);</script>", "聲音徹底冷了下來。"),
+    ("想別的辦法。loadAdv(7,3)他說：「走；快走；」", "想別的辦法。他說：「走；快走；」"),
 ])
 def test_inline_markers_are_cut_and_the_sentence_kept(script, ad, cleaned):
     assert strip(["前一行。", script(ad), "後一行。"]) == ["前一行。", script(cleaned), "後一行。"]
@@ -57,6 +62,7 @@ def test_ad_lines_are_deleted(script, ad):
     "這本繁體小說很好看。",
     "他在筆趣閣看過這本書。",   # the bare site name without 新 is left alone
     "台灣的小說很好看。",
+    "他在控制台輸入loadAdvanced(config);然後回車。",
 ])
 def test_real_text_is_left_alone(script, line):
     lines = ["前一行。", script(line)]

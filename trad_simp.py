@@ -293,6 +293,9 @@ def _convert_one(text):
     # Shield the qián proper nouns before OpenCC sees them — t2s folds 乾 to 干.
     text = _mask_map(text, PROTECTED_TERMS, table)
     text = _keep_bmp(text, _t2s(text))
+    # OpenCC's t2s treats 擡 as a variant, not a traditional form, and leaves it
+    # (猛擡頭 → 猛擡头). Simplified only ever writes 抬 (book 203: 53 in 108 chapters).
+    text = text.replace("擡", "抬")
     # Shield the zhù words (in their post-conversion form), then normalise the
     # remaining 著 to the simplified aspect particle 着.
     text = _ZHE_AFTER_XIAN.sub("显着", text)

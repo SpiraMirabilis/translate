@@ -87,6 +87,15 @@ _DEFAULT_SUBSTRING_PATTERNS = "\n".join([
     "# ixdzs.tw: the site name glued onto a sentence (…最离谱的。新笔趣阁)",
     "新筆趣閣",
     "新笔趣阁",
+    "# twkan: the page's ad-slot script call glued onto a line (…忙碌着。loadAdv(11,0);)",
+    "# (book 203). `?` per digit, never `*`: a greedy run would eat to the line's last `;`",
+    "# …sometimes still inside its tag (book 147): longest forms first",
+    "<script>loadAdv(??,?);</script>",
+    "<script>loadAdv(?,?);</script>",
+    "loadAdv(??,?);",
+    "loadAdv(?,?);",
+    "loadAdv(??,?)",
+    "loadAdv(?,?)",
 ])
 
 
