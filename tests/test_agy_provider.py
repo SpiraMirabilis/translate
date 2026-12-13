@@ -927,3 +927,38 @@ def test_research_guardrails(fake_agy, monkeypatch, mode, pattern):
     with pytest.raises(ClassifiedProviderError, match=pattern):
         AgyProvider(bin_path=bin_path).chat_completion(MESSAGES, model="m", mcp_tools=RESEARCH_CFG)
     assert not os.path.exists(_rec(log)["home"])
+
+
+def test_service_path_finds_user_install_and_respects_overrides(fake_agy, tmp_path, monkeypatch):
+    binary, log, _ = fake_agy
+    local = tmp_path / ".local" / "bin" / "agy"
+    local.parent.mkdir(parents=True)
+    local.symlink_to(binary)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", "/nonexistent")
+    monkeypatch.delenv("AGY_BIN", raising=False)
+    provider = ProviderFactory().create_provider("agy")
+    assert provider.bin_path == str(local)
+    provider.chat_completion(MESSAGES, model="gemini-4-neon-high")
+    assert "gemini-4-neon-high" in _rec(log)["argv"]
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert AgyProvider().bin_path == binary
+    monkeypatch.setenv("AGY_BIN", "/custom/agy")
+    assert AgyProvider().bin_path == "/custom/agy"
+    assert AgyProvider(bin_path=binary).bin_path == binary
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_startup_socket_denial_is_actionable_without_retries(fake_agy, monkeypatch, stream):
+    from unittest.mock import Mock
+    from providers.base import CLISetupError
+    from tests.test_engine_stream_close import _engine
+
+    binary, _, _ = fake_agy
+    monkeypatch.setenv("FAKE_AGY_MODE",
+                       "error:Failed to start: listen tcp 127.0.0.1:0: socket: permission denied")
+    provider = AgyProvider(bin_path=binary)
+    provider.chat_completion = Mock(wraps=provider.chat_completion)
+    with pytest.raises(CLISetupError, match="local startup socket.*PrivateTmp"):
+        _engine(provider).translate_chapter(["你好"], book_id=1, chapter_number=1, stream=stream)
+    assert provider.chat_completion.call_count == 1

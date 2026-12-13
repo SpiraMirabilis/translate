@@ -19,7 +19,6 @@ real incremental chunks.
 import json
 import logging
 import os
-import shutil
 import signal
 import stat
 import subprocess
@@ -30,6 +29,7 @@ from collections import deque
 from typing import Dict, List, Optional, Any, Union
 
 from .base import (
+    resolve_cli,
     ModelProvider,
     StreamingResponse,
     OverloadedError,
@@ -141,16 +141,7 @@ class ClaudeCodeProvider(ModelProvider):
     def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None, **kwargs):
         super().__init__(api_key or "", base_url, **kwargs)
 
-        self.bin_path = (
-            kwargs.get("bin_path")
-            or os.environ.get("CLAUDE_CODE_BIN")
-            or shutil.which("claude")
-        )
-        if not self.bin_path:
-            raise RuntimeError(
-                "claude CLI not found. Install Claude Code or set CLAUDE_CODE_BIN."
-            )
-
+        self.bin_path = resolve_cli("claude", "CLAUDE_CODE_BIN", "Claude Code", kwargs.get("bin_path"))
         self.timeout = kwargs.get("timeout", 1800)
 
     def _split_messages(self, messages: List[Dict[str, Any]]) -> tuple:

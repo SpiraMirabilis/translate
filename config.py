@@ -193,7 +193,7 @@ class TranslationConfig:
             return provider_instance, model_name
         except (ValueError, RuntimeError) as e:
             # Fallback error message with more context
-            raise ValueError(f"Failed to create provider '{provider}' for model '{model_name}': {e}")
+            raise ValueError(f"Failed to create provider '{provider}' for model '{model_name}': {e}") from e
         
     def get_provider(self, model_spec=None):
         """

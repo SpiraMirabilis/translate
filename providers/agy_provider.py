@@ -69,6 +69,8 @@ from collections import deque
 from typing import Any, Dict, List, Optional, Union
 
 from .base import (
+    resolve_cli,
+    CLISetupError,
     ClassifiedProviderError,
     ModelProvider,
     StreamingResponse,
@@ -323,9 +325,7 @@ class AgyProvider(ModelProvider):
 
     def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None, **kwargs):
         super().__init__(api_key or "", base_url, **kwargs)
-        self.bin_path = kwargs.get("bin_path") or os.environ.get("AGY_BIN") or shutil.which("agy")
-        if not self.bin_path:
-            raise ClassifiedProviderError("agy CLI not found. Install Antigravity CLI or set AGY_BIN.")
+        self.bin_path = resolve_cli("agy", "AGY_BIN", "Antigravity CLI", kwargs.get("bin_path"))
         self.timeout = kwargs.get("timeout", 1800)
 
     @staticmethod
@@ -872,6 +872,11 @@ class AgyProvider(ModelProvider):
     @staticmethod
     def _raise_failure(message: str):
         message = message or ""
+        if "listen tcp 127.0.0.1:0: socket: permission denied" in message.lower():
+            raise CLISetupError(
+                "agy could not open its local startup socket (permission denied). "
+                "Check the admin service’s PrivateTmp and AppArmor settings."
+            )
         if _NOT_A_LIMIT_RE.search(message):
             raise ClassifiedProviderError(f"agy CLI failed: {message.strip()[-2000:]}")
         metric = _QUOTA_METRIC_RE.search(message)

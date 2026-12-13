@@ -5,7 +5,9 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
 from typing import TypedDict, Dict, List, Optional, Any, Iterator, Union
 import json
+import os
 import re
+import shutil
 
 
 class Completion(TypedDict):
@@ -29,6 +31,19 @@ class ClassifiedProviderError(RuntimeError):
     looks_session_limited / looks_overloaded: "you hit your weekly limit,
     resets in 30 seconds" is a short throttle the provider has already
     weighed, and re-matching it would park the queue."""
+
+
+class CLISetupError(ClassifiedProviderError):
+    """Non-retryable setup failure with a static message safe for the admin UI."""
+
+
+def resolve_cli(name, env_var, product, bin_path=None):
+    """Prefer explicit settings and PATH (including Docker wrappers) over user installs."""
+    binary = (bin_path or os.environ.get(env_var) or shutil.which(name)
+              or shutil.which(os.path.expanduser(f"~/.local/bin/{name}")))
+    if not binary:
+        raise CLISetupError(f"{name} CLI not found. Install {product} or set {env_var}.")
+    return binary
 
 
 class SessionLimitError(Exception):

@@ -39,6 +39,7 @@ from collections import deque
 from typing import Any, Dict, List, Optional, Union
 
 from .base import (
+    resolve_cli,
     ModelProvider,
     StreamingResponse,
     OverloadedError,
@@ -139,14 +140,7 @@ class CodexProvider(ModelProvider):
     def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None, **kwargs):
         super().__init__(api_key or "", base_url, **kwargs)
 
-        self.bin_path = (
-            kwargs.get("bin_path")
-            or os.environ.get("CODEX_BIN")
-            or shutil.which("codex")
-        )
-        if not self.bin_path:
-            raise RuntimeError("codex CLI not found. Install Codex or set CODEX_BIN.")
-
+        self.bin_path = resolve_cli("codex", "CODEX_BIN", "Codex", kwargs.get("bin_path"))
         self.timeout = kwargs.get("timeout", 1800)
         # Per-call workdir created in chat_completion and deleted in cleanup().
         self.workdir = None

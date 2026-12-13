@@ -15,6 +15,7 @@ from prompt_contract import (
 )
 from providers.base import (
     ClassifiedProviderError,
+    CLISetupError,
     OverloadedError,
     looks_overloaded,
     SessionLimitError,
@@ -2253,7 +2254,7 @@ class TranslationEngine:
                                     duration_ms=int((time.time() - call_start_time) * 1000),
                                     success=0, attempt=attempt,
                                 )
-                                if attempt < max_attempt:
+                                if attempt < max_attempt and not isinstance(e, CLISetupError):
                                     connection_failed = True
                                     break
                                 raise
@@ -2519,7 +2520,7 @@ class TranslationEngine:
                             duration_ms=int((time.time() - call_start_time) * 1000),
                             success=0, attempt=attempt,
                         )
-                        if attempt < max_attempt:
+                        if attempt < max_attempt and not isinstance(e, CLISetupError):
                             print(f"⚠️  Connection error: {e}. Retrying...")
                             attempt += 1
                         else:
