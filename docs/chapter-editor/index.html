@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T9 · Chapter editor design study</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101828;color:#e7edf7;font:14px system-ui;display:flex;flex-direction:column;height:100dvh;--line:#2a3548;--accent:#b5baff;--split:42%;--size:16px}
+button,select{color:inherit;font:inherit;font-weight:500;border:1px solid transparent;border-radius:6px;background:transparent;cursor:pointer;padding:7px 10px;white-space:nowrap}
+button:hover,select,.outline{background:#202d42;border-color:#35425b}button:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
+header,nav,footer,.tools{display:flex;align-items:center;gap:8px;padding:0 20px;flex:none}
+header{height:58px;border-bottom:1px solid var(--line)}.brand{font-weight:700;background:#6960de;padding:6px;border-radius:7px}
+.grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+small,footer,.dim{color:#a1b0c7;font-size:13px}
+#save{background:#6255df;color:white;padding-inline:20px}
+nav{height:44px;border-bottom:1px solid var(--line);font-size:13px;color:#c4cfe1}
+.tabs{background:#0a1220;border-radius:8px;padding:3px;display:flex}
+.tabs button{padding:4px 12px;color:#adbbce}
+.tabs [aria-pressed=true]{color:#f4f4ff;background:#303b57}
+main{flex:1;overflow:auto;background:#0d1523}
+.pair{display:grid;grid-template-columns:var(--split) 1fr}
+.labels{position:sticky;top:0;z-index:1;background:#162135;border-bottom:1px solid var(--line);font-size:13px;color:#c7d2e5}
+.labels div{padding:10px 24px;display:flex;align-items:center;justify-content:space-between}
+.pair>:first-child{border-right:1px solid #324055}
+.row>div{padding:8px 32px 8px 14px;display:flex;gap:18px;line-height:1.65;font-size:var(--size)}
+.row>div:first-child{color:#bfccdf;background:#111b2b}
+.row>div:before{content:attr(data-n);flex:none;width:26px;text-align:right;color:#899bb6;font:12px/2.2 system-ui;font-variant-numeric:tabular-nums}
+.row p{margin:0;width:100%;outline:none;overflow-wrap:anywhere}
+.row.active>div{background:#222e49}
+.row.active>div:first-child{box-shadow:inset 3px 0 #a4a5ff}
+.row.active>div:before{color:#c6c5ff}
+mark{color:inherit;background:transparent;border-bottom:1px dotted #acaaff}
+footer{min-height:36px;border-top:1px solid var(--line);font-size:12px}
+footer button{color:var(--accent);font-size:12px}
+body:is(.solo,.preview) .pair>:first-child,.preview .labels,.preview .row>div:before,.preview .tools{display:none}
+body:is(.solo,.preview) .pair{grid-template-columns:1fr;max-width:780px;margin:auto}
+.preview .row>div{background:transparent;font:19px/1.7 Georgia,serif;padding:10px 24px}
+.preview mark{border:none}
+#before{position:fixed;inset:0 0 38px;z-index:5;background:#07101e;display:grid;place-items:center}
+#before img{width:100%;height:calc(100dvh - 38px);object-fit:contain}
+[hidden]{display:none!important}
+dialog{background:#162135;color:inherit;border:1px solid #42526b;border-radius:12px;width:min(440px,94vw);padding:24px;line-height:1.6}
+dialog::backdrop{background:#020812aa}
+dialog h3{margin-top:0}dialog button{float:right}
+@media(max-width:760px){
+header,nav,footer{padding:0 10px;gap:4px}
+.wide,.tools,.labels{display:none}
+header{height:50px}#save{padding-inline:12px}
+nav{justify-content:space-between}.tabs{flex:1}.tabs button{flex:1;padding:6px}
+.pair{grid-template-columns:1fr;border-bottom:1px solid var(--line)}
+.row>div{padding:6px 16px 6px 0;gap:10px}
+.row>div:first-child{font-size:14px;border:0;background:transparent;padding-bottom:0}
+.row.active>div{box-shadow:inset 3px 0 #a4a5ff}
+.row>div:last-child:before{visibility:hidden}
+.solo .row>div:last-child:before{visibility:visible}
+}
+</style>
+<header><span class="brand wide">T9</span><span class="dim wide">Books　 /　 Across the Silent River　 /　</span>
+<button class="wide" aria-label="Previous chapter" data-info="more">‹</button><button class="wide" aria-label="Next chapter" data-info="more">›</button><strong class="grow">42　The Last Ferry</strong><small id="state">Saved</small>
+<button id="save">Save</button><button class="outline wide" data-info="publish">Publish ▾</button><button aria-label="Chapter options" data-info="more">•••</button></header>
+<nav><div class="tabs"><button aria-pressed="true" data-mode="">Compare</button><button data-mode="solo">Translation</button><button data-mode="preview">Preview</button></div>
+<div class="grow wide"></div><div class="tools"><label for="split">Source width</label><input type="range" id="split" min="30" max="60" value="42" style="width:90px;accent-color:#aaaaff"></div>
+<button data-info="find" class="wide">Find</button><button data-info="review">Review ▾</button><button id="size" title="Cycle text size">Aa</button></nav>
+<main><div class="pair labels"><div>Chinese source <small>Read only</small></div><div>English translation <small>Editable</small></div></div><section></section></main>
+<footer><span class="grow" id="line"></span><span class="wide">Design study · Sample text only　</span><button id="compare">Show current editor</button><button data-info="help">Guide</button></footer>
+<div hidden id="before"><picture><source media="(max-width:760px)" srcset="390.png"><img src="1280.png" alt="Current chapter editor with sample chapter"></picture></div>
+<dialog><h3></h3><p></p><button class="outline" onclick="this.parentNode.close()">Close</button></dialog>
+<script>
+const pairs=[["雨停的时候，渡口只剩下一盏灯。","By the time the rain stopped, only one lantern was still burning at the ferry landing."],["林舟把信藏进袖子里。","Lin Zhou slipped the letter into his sleeve."],["“你来晚了。”","“You’re late.”"],["船夫没有回头。他拿起竹篙，轻轻一推，小船便离开了岸边。","The ferryman didn’t turn around. He took up his bamboo pole and gave the bank a gentle push. The little boat drifted away from shore."],["“桥断了，”林舟说，“我只好绕道。”","“The bridge was out,” Lin Zhou said. “I had to take the long way around.”"],["水面上浮着一层薄雾。","A thin mist lay over the water."],["远处的钟声响了三下。","Somewhere in the distance a bell struck three times."],["船夫终于转过身来。","At last the ferryman turned."],["“那座桥，十年前就断了。”","“That bridge has been gone for ten years.”"]]
+const $=s=>document.querySelector(s),body=document.body,main=$('main')
+let current=3,scroll=0
+function activate(i){
+ $('.active')?.classList.remove('active')
+ current=i
+ const row=$('section').children[i]
+ row.classList.add('active')
+ $('#line').textContent='Line '+(i+1)+' of '+pairs.length+'　·　'+$('section').innerText.split('\n').filter(t=>/[a-z]/i.test(t)).join(' ').trim().split(/\s+/).length+' words'
+}
+pairs.forEach((pair,i)=>{
+ const row=document.createElement('div')
+ row.className='pair row'
+ pair.forEach((text,j)=>{
+ const cell=document.createElement('div'),p=document.createElement('p')
+ cell.dataset.n=i+1
+ p.lang=j?'en':'zh-CN'
+ p.innerHTML=text.replace(/林舟|Lin Zhou/g,'<mark>$&</mark>')
+ if(j){
+ p.contentEditable=true
+ p.setAttribute('aria-label','Translation line '+(i+1))
+ p.onfocus=()=>activate(i)
+ p.oninput=()=>{$('#state').textContent='Unsaved';activate(i)}
+ p.onbeforeinput=e=>{if(e.inputType==='insertParagraph')e.preventDefault()}
+ }else cell.onclick=()=>{if(getSelection().isCollapsed&&!body.classList.contains('preview'))row.lastChild.firstChild.focus({preventScroll:true})}
+ cell.append(p);row.append(cell)
+ })
+ $('section').append(row)
+})
+activate(current)
+$('#save').onclick=()=>$('#state').textContent='Saved (demo)'
+$('#split').oninput=e=>body.style.setProperty('--split',e.target.value+'%')
+let size=16
+$('#size').onclick=()=>body.style.setProperty('--size',(size=size===20?14:size+2)+'px')
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{
+ const was=body.classList.contains('preview')
+ if(!was)scroll=main.scrollTop
+ body.className=b.dataset.mode
+ document.querySelectorAll('[data-mode]').forEach(x=>x.setAttribute('aria-pressed',x===b))
+ $('section').inert=body.className==='preview'
+ if(body.className==='preview')$('.active').scrollIntoView({block:'center'})
+ else if(was)main.scrollTop=scroll
+ else $('.active').scrollIntoView({block:'nearest'})
+})
+$('#compare').onclick=e=>{
+ const el=$('#before')
+ el.hidden=!el.hidden
+ e.target.textContent=el.hidden?'Show current editor':'Return to proposal'
+}
+const info={
+ help:['Try the proposal','Click a source line to focus its English partner. Edit a phrase, adjust the split, cycle Aa and open Preview. Narrow the window to see phone layout. Show current editor displays a screenshot from the same sample. Save only changes the demo label. Refresh resets everything. This mockup demonstrates layout and focus. Production would retain CodeMirror and its continuous text selection.'],
+ review:['Review tools','Proposed menu • Mark as proofread, show glossary terms, review new entities and repair pronouns. A repair should start from a saved version and show a diff before applying changes.'],
+ find:['Find and replace','Keep the existing chapter and book search. Show the scope and result count together. Reveal the pane containing the current hit.'],
+ publish:['Publish chapter','Show site and WordPress as separate destinations with status for each. Keep their existing save checks.'],
+ more:['Chapter options','Previous or next chapter, jump to chapter, edit title, renumber, format Markdown, find, publish and show admin navigation. Desktop navigation shortcuts should also be available from the chapter title.']
+}
+document.querySelectorAll('[data-info]').forEach(b=>b.onclick=()=>{
+ const [title,text]=info[b.dataset.info]
+ $('dialog h3').textContent=title;$('dialog p').textContent=text;$('dialog').showModal()
+})
+</script>
+</html>

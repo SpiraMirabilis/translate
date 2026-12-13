@@ -1,6 +1,6 @@
 import '../admin.css'
 import { useState, useEffect } from 'react'
-import { Outlet, NavLink } from 'react-router-dom'
+import { Outlet, NavLink, useMatch } from 'react-router-dom'
 import PromptHost from './jobs/PromptHost'
 import ErrorBoundary from './ErrorBoundary'
 import { useJobs } from '../hooks/useJobs'
@@ -29,7 +29,10 @@ const nav = [
 ]
 
 export default function Layout() {
-  const [compact, setCompact] = useState(() => localStorage.getItem('adminCompact') === 'yes')
+  const [adminCompact, setCompact] = useState(() => localStorage.getItem('adminCompact') === 'yes')
+  const editing = useMatch('/books/:bookId/chapters/:chapterNum/edit')
+  const [editorCompact, setEditorCompact] = useState(true)
+  const compact = editing ? editorCompact : adminCompact
   const { connected } = useWs()
   const { site_name } = useSite()
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -83,7 +86,7 @@ export default function Layout() {
   }
 
   return (
-    <div className="admin-shell flex h-screen overflow-hidden">
+    <div className="admin-shell flex h-screen overflow-hidden" style={editing ? { height: '100dvh' } : undefined}>
       {/* Mobile top bar */}
       <div className="md:hidden fixed top-0 left-0 right-0 z-40 flex items-center justify-between px-3 py-2 bg-slate-950 border-b border-slate-800">
         <div className="text-indigo-400 font-bold font-mono text-lg select-none">{site_name}</div>
@@ -133,6 +136,7 @@ export default function Layout() {
         <div className="desk-brand">
           {!compact && <><span><BookOpen size={20}/></span><strong className="truncate">{site_name}</strong></>}
           <button aria-label="Toggle sidebar" className="p-2 hover:text-white" onClick={() => {
+            if (editing) return setEditorCompact(!compact)
             setCompact(!compact)
             localStorage.setItem('adminCompact', compact ? 'no' : 'yes')
           }}><PanelLeft size={16}/></button>

@@ -1,3 +1,4 @@
+import { EditorDialog } from './EditorTools'
 import { useState, useEffect } from 'react'
 import { api } from '../../services/api'
 import { Loader2, Sparkles, X } from 'lucide-react'
@@ -6,6 +7,7 @@ export default function PronounRepairModal({ bookId, chapterNumber, onResult, on
   const [loading, setLoading] = useState(true)
   const [entities, setEntities] = useState([])
   const [entityId, setEntityId] = useState('')
+  const [preview, setPreview] = useState(null)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState(null)
 
@@ -22,8 +24,9 @@ export default function PronounRepairModal({ bookId, chapterNumber, onResult, on
     if (!entityId) return
     setRunning(true); setError(null)
     try {
-      const res = await api.pronounRepairChapter(bookId, chapterNumber, parseInt(entityId, 10))
-      onResult(res)
+      const res = await api.previewPronounRepair(bookId, chapterNumber, parseInt(entityId, 10))
+      if (res.status !== 'preview') throw new Error('Unable to preview this repair. Reload the chapter.')
+      setPreview(res)
     } catch (e) {
       setError(e.message)
     } finally {
@@ -32,14 +35,14 @@ export default function PronounRepairModal({ bookId, chapterNumber, onResult, on
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-      <div className="card w-full max-w-md p-6 space-y-4 shadow-2xl">
+    <EditorDialog label="Pronoun repair" close={onClose}>
+      <div className="card w-full max-w-lg max-h-[90dvh] overflow-auto p-6 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Sparkles size={16} className="text-emerald-400" />
             <h2 className="font-semibold text-slate-200">Repair pronouns in this chapter</h2>
           </div>
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-300">
+          <button autoFocus aria-label="Close repair" onClick={onClose} className="text-slate-500 hover:text-slate-300">
             <X size={16} />
           </button>
         </div>
@@ -66,7 +69,7 @@ export default function PronounRepairModal({ bookId, chapterNumber, onResult, on
             <select
               className="input text-sm"
               value={entityId}
-              onChange={e => setEntityId(e.target.value)}
+              onChange={e => { setEntityId(e.target.value); setPreview(null) }}
               disabled={running}
             >
               <option value="">— Pick a character —</option>
@@ -79,20 +82,29 @@ export default function PronounRepairModal({ bookId, chapterNumber, onResult, on
           </div>
         )}
 
+        {preview && <div className="text-sm space-y-3">
+          {preview.errors > 0 && <p className="text-amber-300">{preview.errors} passages could not be checked.</p>}
+          {!preview.diffs.length && <p>No changes suggested.</p>}
+          {preview.diffs.map(diff => diff.changed_indices.map(i => <div key={i}>
+            <del className="block text-rose-200">{diff.before[i]}</del>
+            <ins className="block text-emerald-200">{diff.after[i]}</ins>
+          </div>))}
+          {!!preview.diffs.length && <p>Apply to your draft, then save when ready.</p>}
+        </div>}
         {error && <p className="text-rose-400 text-sm">{error}</p>}
 
         <div className="flex justify-end gap-2">
           <button className="btn-secondary" onClick={onClose} disabled={running}>Cancel</button>
           <button
             className="btn-primary flex items-center gap-1.5"
-            onClick={handleRun}
+            onClick={() => preview?.diffs.length ? onResult(preview.diffs[0]) : handleRun()}
             disabled={running || !entityId || entities.length === 0}
           >
             {running ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-            {running ? 'Repairing…' : 'Run repair'}
+            {running ? 'Checking…' : preview?.diffs.length ? 'Apply to draft' : 'Preview repair'}
           </button>
         </div>
       </div>
-    </div>
+    </EditorDialog>
   )
 }

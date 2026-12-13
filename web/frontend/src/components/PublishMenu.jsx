@@ -29,7 +29,7 @@ const STATUS_ICON = { draft: FileText, scheduled: Clock, published: Globe }
  * calls the publish API itself and reports the stored value via onChanged.
  * `beforePublish` (optional, async) runs first — e.g. save unsaved edits.
  */
-export default function PublishMenu({ bookId, chapterNum, publishedAt, onChanged, beforePublish }) {
+export default function PublishMenu({ bookId, chapterNum, publishedAt, onChanged, beforePublish, children }) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -126,6 +126,7 @@ export default function PublishMenu({ bookId, chapterNum, publishedAt, onChanged
                 {status === 'scheduled' ? 'Cancel schedule (back to draft)' : 'Unpublish (back to draft)'}
               </button>
             )}
+            {children}
             {error && <p className="text-xs text-rose-400">{error}</p>}
           </div>
         </>

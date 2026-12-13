@@ -1,0 +1,139 @@
+.chapter-workspace {
+  --line-height: calc(var(--prose-size) * 1.65);
+  --edge: #2a374e;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #0e1727;
+  color: #e7edf7;
+  font-size: 14px;
+  container-type: inline-size;
+}
+.chapter-workspace :is(.chapter-head,.chapter-tools,.chapter-status,.pane-label,.editor-panel,.format-popup) button:not(.btn-primary,[class*="border-"]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  min-height: 32px;
+}
+.chapter-workspace :is(.chapter-head,.chapter-tools,.chapter-status,.pane-label,.editor-panel,.format-popup) button:enabled:hover {
+  background-color: #30405a;
+  color: white;
+}
+.chapter-workspace button:disabled { opacity: .5; cursor: default }
+.chapter-head,.chapter-tools,.chapter-status,.pane-label {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--edge);
+}
+.chapter-head { height: 56px; background: #121e31 }
+.chapter-head .book-name { max-width: 24%; color: #abbad1; font-size: 13px }
+.chapter-head .title-slot { flex: 1; min-width: 0; font-weight: 600 }
+.chapter-head .title-slot button { max-width: 100% }
+.chapter-head input { min-width: 0; width: 100%; font-size: 14px }
+.chapter-head .save-state { font-size: 12px; color: #adbcd2; white-space: nowrap }
+.chapter-tools { height: 46px; color: #c6d2e5; font-size: 13px; position: relative; background: #121e31 }
+.chapter-modes { display: flex; padding: 2px; background: #091221; border-radius: 8px }
+.chapter-tools [aria-pressed=true],.chapter-tools [aria-expanded=true] { background: #303e5c; color: #f1f3ff }
+.editor-panel,.format-popup {
+  background: #18253a;
+  border: 1px solid #354761;
+  border-radius: 10px;
+  box-shadow: 0 12px 36px #03081566;
+  z-index: 25;
+  padding: 8px;
+}
+.editor-panel { position: absolute; top: 100%; right: 8px; width: min(316px,95%); max-height: 68dvh; overflow: auto }
+.chapter-workspace .editor-panel button:not(.btn-primary,[class*="border-"]) { justify-content: flex-start; width: 100%; text-align: left }
+.editor-panel > div:first-child button[aria-label] { margin-left: auto; max-width: 34px }
+.editor-panel label { display: flex; gap: 8px; align-items: center; padding: 8px }
+.editor-panel input[type=range] { min-width: 0; flex: 1 }
+.editor-panel hr { border-color: #354761; margin: 6px }
+.format-popup { position: fixed; display: flex; padding: 2px }
+.chapter-status { height: 34px; font-size: 12px; color: #a6b7cf; border-top: 1px solid var(--edge); border-bottom: 0 }
+.chapter-panes { display: flex; height: 100%; position: relative }
+.source-pane,.translation-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
+.source-pane { width: var(--split); background: #111c2e; border-right: 1px solid #324158 }
+.translation-pane { flex: 1 }
+.pane-label { height: 36px; gap: 10px; font-size: 13px; background: #172337; color: #d3deee }
+.pane-label small { color: #a7b8cf; font-size: 12px }
+.source-scroll,.translation-host {
+  font-family: var(--prose-font);
+  font-size: var(--prose-size);
+  line-height: var(--line-height);
+  overflow-anchor: none;
+}
+.source-scroll { flex: 1; overflow-y: auto; padding: 12px 0 16px }
+.source-row { display: flex; align-items: flex-start; color: #c5d1e4 }
+.source-row.active { background: #222e49; box-shadow: inset 3px 0 #a5abff; color: #eef2ff }
+.source-row button { flex: none; min-height: var(--line-height); margin-top: 4px; color: #94a7c2; font: 12px system-ui; user-select: none }
+.source-row button:first-child { width: 46px; text-align: right; padding-right: 12px }
+.source-row button:last-child { width: 32px; opacity: 0; padding-left: 5px }
+.source-row:is(:hover,.active,:focus-within) button:last-child { opacity: 1 }
+.source-row button:hover,.source-row.active button { color: #bdc3ff }
+.source-row [data-source-text] { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 4px 0; min-height: calc(var(--line-height) + 8px) }
+.translation-host .cm-editor { font-size: inherit; line-height: inherit }
+.translation-host .cm-editor.cm-focused { outline: none }
+.chapter-panes.solo .translation-host { width: 100%; max-width: 850px; margin: auto }
+.chapter-panes.paired .source-pane { position: absolute; inset: 0; width: 100%; background: transparent; pointer-events: none; z-index: 2; border: none }
+.paired .source-scroll { scrollbar-width: none }
+.paired .source-row { background: transparent; box-shadow: none }
+.paired .source-row > * { pointer-events: auto }
+.paired .source-row [data-source-text] { font-size: .92em; color: #b1c1db }
+.paired .cm-gutters { visibility: hidden }
+.paired .cm-activeLine { box-shadow: inset 3px 0 #a5abff }
+.paired .pane-label { display: none }
+.chapter-panes.stacked { flex-direction: column }
+.stacked .source-pane { height: 42%; width: 100% }
+.chapter-workspace .editor-search { max-height: 30dvh; overflow-y: auto }
+@media (hover: none) { .source-row button:last-child { opacity: 1 } }
+@container (max-width: 820px) {
+  .chapter-workspace .wide-only,.chapter-head .book-name { display: none !important }
+  .chapter-head,.chapter-tools,.chapter-status { padding-inline: 6px; gap: 2px }
+  .chapter-tools { font-size: 12px }
+  .chapter-workspace .chapter-tools button:not(.btn-primary,[class*="border-"]) { padding-inline: 6px }
+  .chapter-head .btn-primary { padding-inline: 10px }
+  .chapter-head .save-state { display: none }
+  .chapter-workspace .editor-search input { width: 34%; flex-grow: 1 }
+}
+@container (min-width: 821px) { .chapter-workspace .narrow-only { display: none !important } }
+@container (max-width: 480px) {
+  .chapter-tools .tool-label,.chapter-head .prev-next { display: none !important }
+  .chapter-head { height: 46px }
+  .chapter-head .relative > button { font-size: 0; gap: 2px; padding-inline: 5px }
+  .chapter-head .relative [data-esc-guard] { right: -32px }
+  .chapter-status { font-size: 11px }
+  .chapter-workspace .chapter-tools button:not(.btn-primary,[class*="border-"]) { padding-inline: 4px }
+}
+.editor-dialog { padding: 0; margin: auto; border: none; color: inherit; background: transparent; width: min(94vw, 32rem) }
+.editor-dialog:has(.conflict-review) { width: min(94vw, 64rem) }
+.editor-dialog::backdrop { background: #030916b8 }
+.editor-split {
+  position: absolute;
+  left: calc(var(--split) - 4px);
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 8px;
+  touch-action: none;
+  cursor: col-resize;
+}
+.editor-split::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 3px;
+  height: 32px;
+  background: #53627c;
+  border-radius: 3px;
+}
+.editor-split:is(:hover,:focus-visible,:active)::after { background: #afb4ff }
+@container (max-width: 370px) {
+  .chapter-workspace .chapter-tools button:not(.btn-primary,[class*="border-"]) { padding-inline: 2px }
+}

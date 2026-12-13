@@ -37,7 +37,7 @@ export default function SearchBar({
     : search.replaceableBookCount > 0)
 
   return (
-    <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-900 border-b border-slate-800 text-xs flex-shrink-0">
+    <div className="editor-search flex flex-wrap items-center gap-2 px-3 py-1.5 bg-slate-900 border-b border-slate-800 text-xs flex-shrink-0">
       {/* Search icon */}
       <Search size={13} className="text-slate-500 shrink-0" />
 
@@ -74,6 +74,7 @@ export default function SearchBar({
 
       {/* Scope dropdown */}
       <select
+        aria-label="Search field"
         value={search.scope}
         onChange={(e) => search.setScope(e.target.value)}
         className="bg-slate-800 border border-slate-700 rounded px-1.5 py-1 text-slate-300
@@ -108,7 +109,7 @@ export default function SearchBar({
         title="Toggle book-wide search"
       >
         <BookOpen size={12} />
-        Book
+        {search.isBookWide ? 'Entire book' : 'This chapter'}
       </button>
 
       {/* Separator */}

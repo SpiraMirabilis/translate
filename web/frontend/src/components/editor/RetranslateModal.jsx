@@ -1,17 +1,18 @@
-import { useState, useEffect, useRef } from 'react'
+import { EditorDialog } from './EditorTools'
+import { useState } from 'react'
 import { api } from '../../services/api'
 import ComboBox from '../ComboBox'
 import { useLocalStorage } from '../../hooks/useLocalStorage'
 import { Languages, Loader2, X } from 'lucide-react'
 
 // ── Retranslation Modal ──────────────────────────────────────────────
-export default function RetranslateModal({ chineseText, lineIndex, allLines, bookId, providers, onResult, onClose }) {
+export default function RetranslateModal({ chineseText, lineIndex, allLines, bookId, providers, target, onApply, onClose }) {
   const [model, setModel] = useLocalStorage('editor.retranslateModel', '')
   const [translating, setTranslating] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState(null)
-  const ref = useRef(null)
-  const isWholeLine = lineIndex != null
+  const [copied, setCopied] = useState(false)
+  const isWholeLine = target !== undefined
 
   const modelOptions = []
   if (providers) {
@@ -29,17 +30,12 @@ export default function RetranslateModal({ chineseText, lineIndex, allLines, boo
     }
   }
 
-  useEffect(() => {
-    const handler = (e) => { if (e.key === 'Escape') onClose() }
-    document.addEventListener('keydown', handler)
-    return () => document.removeEventListener('keydown', handler)
-  }, [onClose])
-
   const handleTranslate = async () => {
     if (!model) return
     setTranslating(true)
     setError(null)
     setResult(null)
+    setCopied(false)
     try {
       const idx = lineIndex ?? 0
       const contextBefore = allLines.slice(Math.max(0, idx - 3), idx)
@@ -52,7 +48,6 @@ export default function RetranslateModal({ chineseText, lineIndex, allLines, boo
         book_id: bookId ? parseInt(bookId) : null,
       })
       setResult(res.translation)
-      onResult(chineseText, res.translation, lineIndex)
     } catch (e) {
       setError(e.message)
     } finally {
@@ -61,8 +56,8 @@ export default function RetranslateModal({ chineseText, lineIndex, allLines, boo
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-      <div ref={ref} className="bg-slate-900 border border-slate-700 rounded-lg shadow-2xl w-[500px] max-w-[90vw]">
+    <EditorDialog label="Retranslate" close={onClose}>
+      <div className="max-h-[90dvh] overflow-auto bg-slate-900 border border-slate-700 rounded-lg shadow-2xl w-[500px] max-w-[90vw]">
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
           <div className="flex items-center gap-2">
             <Languages size={16} className="text-emerald-400" />
@@ -70,7 +65,7 @@ export default function RetranslateModal({ chineseText, lineIndex, allLines, boo
               {isWholeLine ? `Retranslate Line ${lineIndex + 1}` : 'Retranslate Selection'}
             </span>
           </div>
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-300">
+          <button autoFocus aria-label="Close retranslation" onClick={onClose} className="text-slate-500 hover:text-slate-300">
             <X size={14} />
           </button>
         </div>
@@ -102,16 +97,28 @@ export default function RetranslateModal({ chineseText, lineIndex, allLines, boo
             )}
           </button>
           {error && <p className="text-rose-400 text-xs">{error}</p>}
+          {isWholeLine && <div className="text-sm">
+            <p className="text-slate-400">Current translation · Line {lineIndex + 1}</p>
+            <p className="whitespace-pre-wrap">{target || '(empty)'}</p>
+          </div>}
           {result && (
             <div>
-              <div className="text-xs text-slate-600 uppercase tracking-wider mb-1">Result</div>
+              <div className="text-xs text-slate-600 uppercase tracking-wider mb-1">Suggestion</div>
               <div className="text-sm text-emerald-300 bg-slate-950 rounded px-3 py-2 leading-relaxed">
                 {result}
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button className="btn-secondary" onClick={onClose}>Dismiss</button>
+                <button className="btn-secondary" onClick={async () => {
+                  try { await navigator.clipboard.writeText(result); setCopied(true) }
+                  catch { setError('Copy failed. Select the suggestion to copy it manually.') }
+                }}>{copied ? 'Copied' : 'Copy'}</button>
+                {isWholeLine && <button className="btn-primary" onClick={() => onApply(result)}>Apply to line {lineIndex + 1}</button>}
               </div>
             </div>
           )}
         </div>
       </div>
-    </div>
+    </EditorDialog>
   )
 }

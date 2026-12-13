@@ -8,8 +8,8 @@ export default function SelectionToolbar({ position, onLookup, onRetranslate }) 
       className="fixed z-40 bg-slate-800 border border-slate-700 rounded-md shadow-lg
                  flex items-center gap-0.5 p-0.5"
       style={{
-        left: Math.min(position.x, window.innerWidth - 200),
-        top: position.y - 36,
+        left: Math.max(4, Math.min(position.x, window.innerWidth - 226)),
+        top: Math.max(4, position.y - 36),
       }}
     >
       <button

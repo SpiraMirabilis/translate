@@ -113,6 +113,7 @@ export const api = {
   batchRequeue:        (bookId, chapters, retranslationReason = null) => post(`/api/books/${bookId}/chapters/batch-requeue`, { chapters, retranslation_reason: retranslationReason }),
   listChapterGenderedEntities: (bookId, num) => get(`/api/books/${bookId}/chapters/${num}/gendered-entities`),
   pronounRepairChapter: (bookId, num, entityId) => post(`/api/books/${bookId}/chapters/${num}/pronoun-repair`, { entity_id: entityId }),
+  previewPronounRepair: (bookId, num, entityId) => post(`/api/books/${bookId}/chapters/${num}/pronoun-repair/preview`, { entity_id: entityId }),
 
   // Genres
   listGenres:    ()              => get('/api/books/genres'),

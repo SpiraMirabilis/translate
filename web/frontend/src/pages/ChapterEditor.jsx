@@ -6,11 +6,14 @@
  *        inline entity highlighting.
  * Reached via /books/:bookId/chapters/:chapterNum/edit
  */
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useLayoutEffect, useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { api } from '../services/api'
 import { bustUrl } from '../services/cacheBust'
-import { ArrowLeft, ChevronLeft, ChevronRight, Save, Loader2, Check, AlertCircle, X, Languages, CheckCircle2, Search, Pencil, Globe, Sparkles, Bold, Italic, Code, Link2, Heading, List, Quote, Minus, Eye } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight, Save, Loader2, Check, AlertCircle, X, Languages, Globe, Search, Pencil, Sparkles, MoreHorizontal, SlidersHorizontal, BookOpen, CheckCircle2, ChevronDown } from 'lucide-react'
+import { isolateHistory } from '@codemirror/commands'
+import { FormatButtons, ToolPanel, Glossary, ConflictReview, SplitHandle } from '../components/editor/EditorTools'
+import '../components/editor/editor.css'
 import { renderSegment, splitSegments } from '../lib/chapterMarkdown'
 import { trimEmptyLines, buildMatcher } from '../lib/editorHighlights'
 import DictModal from '../components/editor/DictModal'
@@ -23,7 +26,6 @@ import { EditorView } from '@codemirror/view'
 import { useSearch } from '../hooks/useSearch'
 import SearchBar from '../components/SearchBar'
 import EntityFormModal from '../components/EntityFormModal'
-import { CATEGORY_COLORS } from '../utils/categories'
 import { useUrlModal } from '../hooks/useUrlState'
 import { useLocalStorage } from '../hooks/useLocalStorage'
 import { useTransientFlag } from '../hooks/useTransientFlag'
@@ -45,7 +47,7 @@ export default function ChapterEditor() {
   const [saving, setSaving] = useState(false)
   const [saved, flashSaved, clearSaved] = useTransientFlag(3000)
   const [error, setError] = useState(null)
-  const [dirty, setDirty] = useState(false)
+  const [baseline, setBaseline] = useState(null)
   // Optimistic lock for concurrent saves (mirrors WriteEditor).
   const [translationDate, setTranslationDate] = useState(null)
   // Local draft recovery — while dirty, the edited text+title is autosaved to
@@ -60,7 +62,27 @@ export default function ChapterEditor() {
   const [entities, setEntities] = useState([])
   const [showEntities, setShowEntities] = useLocalStorage('editor.showEntities', true)
   const [showSource, setShowSource] = useLocalStorage('editor.showSource', true)
-  const [showPreview, setShowPreview] = useLocalStorage('editor.showPreview', false)
+  const [showPreview, setShowPreview] = useState(false)
+  const [split, setSplit] = useLocalStorage('editor.split', 42)
+  const [size, setSize] = useLocalStorage('editor.size', 16)
+  const [mono, setMono] = useLocalStorage('editor.mono', false)
+  const [linked, setLinked] = useState(true)
+  const [mobile, setMobile] = useState(() => window.innerWidth < 768)
+  const [panel, setPanel] = useState(null)
+  const closePanel = useCallback(() => setPanel(null), [])
+  const [formatPosition, setFormatPosition] = useState(null)
+  const [conflict, setConflict] = useState(false)
+  const [remote, setRemote] = useState(null)
+  const [localDraft, setLocalDraft] = useState(null)
+  const sourceClick = useRef(null)
+  useEffect(() => () => clearTimeout(sourceClick.current), [draftKey])
+  const previewRef = useRef(null)
+  const previewWasOpen = useRef(false)
+  useEffect(() => {
+    const resize = () => setMobile(window.innerWidth < 768)
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
+  }, [])
   const [proofreadAt, setProofreadAt] = useState(null) // raw timestamp (or null) — tooltip needs the real date
   const [chapterList, setChapterList] = useState([])
   const [editingTitle, setEditingTitle] = useState(false)
@@ -83,33 +105,6 @@ export default function ChapterEditor() {
   const [selToolbar, setSelToolbar] = useState(null)
 
   const [pronounRepairOpen, setPronounRepairOpen] = useState(false)
-  const [pronounRepairToast, flashPronounToast, clearPronounToast] = useTransientFlag(6000)
-  const handlePronounRepairResult = useCallback((res) => {
-    setPronounRepairOpen(false)
-    flashPronounToast(res)
-    // If the chapter content changed, reload to show the fix — but never
-    // clobber unsaved local edits without confirmation.
-    if (res?.paragraphs_changed > 0) {
-      if (dirty) {
-        const ok = window.confirm(
-          'Pronoun repair updated this chapter on the server, but you have unsaved edits. '
-          + 'Reload the repaired text and discard your local edits?'
-        )
-        if (!ok) return
-      }
-      api.getChapter(parseInt(bookId), parseInt(chapterNum))
-        .then(ch => {
-          if (Array.isArray(ch.content)) {
-            setText(ch.content.join('\n'))
-            setDirty(false)
-            setChapter(ch)
-            if (ch.translation_date) setTranslationDate(ch.translation_date)
-          }
-        })
-        .catch(() => {})
-    }
-  }, [bookId, chapterNum, flashPronounToast, dirty])
-
   // Retranslation state — URL flag + local payload (text+lineIndex can't live
   // in the URL because partial selections aren't reconstructable from indices)
   const { open: showRetranslate, close: hideRetranslate, isOpen: retranslating } = useUrlModal('retranslate')
@@ -123,7 +118,7 @@ export default function ChapterEditor() {
     setRetranslatePayload(null)
     hideRetranslate()
   }, [hideRetranslate])
-  const [annotations, setAnnotations] = useState({})
+
 
   // Entity edit modal — id in URL, entity object looked up from `entities`
   const entityModalUrl = useUrlModal('editEntity', { idKey: 'ent' })
@@ -157,16 +152,29 @@ export default function ChapterEditor() {
   useEffect(() => {
     // Reset per-chapter state: this component instance is reused across
     // prev/next navigation. Without these, the previous chapter's dirty
-    // flag re-arms the nav blocker, its retranslation annotations render on
-    // the new chapter's lines, and (worst) the draft-autosave timer can
+    // flag re-arms the nav blocker and the draft-autosave timer can
     // persist the OLD chapter's text under the NEW chapter's draft key —
     // whose "restore" would corrupt the new chapter.
     let cancelled = false
     setDraftOffer(null)
     setLoading(true)
     setError(null)
-    setDirty(false)
-    setAnnotations({})
+    setBaseline(null)
+    setActiveLine(0)
+    setShowPreview(false)
+    setLinked(true)
+    setPanel(null)
+    setRemote(null)
+    setConflict(false)
+    setEditingTitle(false)
+    setEditingChapterNum(false)
+    setPronounRepairOpen(false)
+    setRetranslatePayload(null)
+    setFormatPosition(null)
+    setSelToolbar(null)
+    setDictQuery(null)
+    setLocalDraft(null)
+    setChapter(null)
     setWpStatus(null)
     setTranslationDate(null)
     clearUndoInfo()
@@ -189,6 +197,7 @@ export default function ChapterEditor() {
         setTranslationDate(ch.translation_date || null)
         const content = Array.isArray(ch.content) ? ch.content : []
         const loadedText = trimEmptyLines(content).join('\n')
+        setBaseline({ draftKey, text: loadedText, title: ch.title })
         setText(loadedText)
         const untrans = Array.isArray(ch.untranslated) ? ch.untranslated : []
         setUntranslatedLines(trimEmptyLines(untrans))
@@ -200,7 +209,7 @@ export default function ChapterEditor() {
             const d = JSON.parse(raw)
             const differs = d.text !== loadedText || (d.title != null && d.title !== ch.title)
             if (differs && typeof d.text === 'string') {
-              setDraftOffer({ ...d, diverged: d.baseVersion !== ch.translation_date })
+              setDraftOffer({ ...d, raw, diverged: d.conflict || d.baseVersion !== ch.translation_date })
             } else {
               localStorage.removeItem(`chapterDraft:${bookId}:${chapterNum}`)
             }
@@ -210,7 +219,7 @@ export default function ChapterEditor() {
       .catch(e => { if (!cancelled) setError(e.message) })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [bookId, chapterNum, clearUndoInfo])
+  }, [bookId, chapterNum, clearUndoInfo, draftKey])
 
   // Fetch WP publish status for this chapter
   const [wpConfigured, setWpConfigured] = useState(false)
@@ -265,65 +274,74 @@ export default function ChapterEditor() {
   }, [loading, searchParams, setSearchParams, search])
 
   // Unsaved-changes guard: beforeunload + in-app navigation blocker.
-  useUnsavedGuard(dirty)
+  const titleValue = editingTitle ? titleDraft.trim() || `Chapter ${chapterNum}` : chapter?.title
+  const hasChanges = baseline?.draftKey === draftKey &&
+    (text !== baseline.text || (titleValue ?? null) !== (baseline.title ?? null))
+  useUnsavedGuard(hasChanges)
 
   // Draft autosave — while dirty, persist edited text + title (debounced 2s)
   // so session expiry or an accidental exit can be recovered.
-  const chapterTitle = chapter?.title ?? null
+  const chapterTitle = titleValue ?? null
   const writing = useRef(false)
   const current = useRef(null)
-  current.current = { draftKey, text, chapterTitle, dirty, query: search.query,
+  current.current = { draftKey, text, chapterTitle, dirty: hasChanges, query: search.query,
     replacement: search.replaceText, regex: search.isRegex, bookWide: search.isBookWide, scope: search.scope }
   search.busy = saving
   useEffect(() => {
     // `!loading` guard: during chapter navigation the draftKey has already
     // changed while `text` still holds the previous chapter — arming the
     // timer in that window would save the wrong chapter's draft.
-    if (!dirty || loading) return
+    if (loading || draftOffer || baseline?.draftKey !== draftKey) return
+    if (!hasChanges) {
+      // Undo or Escape can return to the saved version without issuing a save.
+      if (localDraft?.draftKey === draftKey) {
+        try {
+          if (localStorage.getItem(draftKey) === localDraft.raw) localStorage.removeItem(draftKey)
+        } catch { /* Storage may be disabled. */ }
+        setLocalDraft(null)
+      }
+      return
+    }
+    if (conflict && localDraft?.text === text && localDraft.chapterTitle === chapterTitle) return
+    if (localDraft?.text === text && localDraft.chapterTitle === chapterTitle &&
+        localDraft.version === translationDate && localDraft.draftKey === draftKey) return
     const timer = setTimeout(() => {
       try {
-        localStorage.setItem(draftKey, JSON.stringify({
+        const raw = JSON.stringify({
           text,
           title: chapterTitle,
-          baseVersion: translationDate,
+          baseVersion: conflict ? null : translationDate,
+          conflict,
           savedAt: Date.now(),
-        }))
-      } catch { /* quota exceeded — ignore */ }
+        })
+        localStorage.setItem(draftKey, raw)
+        setLocalDraft({ draftKey, text, chapterTitle, raw, version: translationDate })
+      } catch { setLocalDraft(null) }
     }, 2000)
     return () => clearTimeout(timer)
-  }, [dirty, loading, text, chapterTitle, draftKey, translationDate])
+  }, [hasChanges, loading, text, chapterTitle, draftKey, translationDate, draftOffer, baseline, localDraft, conflict])
 
   const restoreDraft = useCallback(() => {
     if (!draftOffer) return
+    if (hasChanges && !window.confirm('Replace the current changes with the recovered draft?')) return
+    if (draftOffer.diverged) setConflict(true)
+    setLocalDraft({ draftKey, text: draftOffer.text, chapterTitle: draftOffer.title,
+      version: draftOffer.baseVersion, raw: draftOffer.raw })
     setText(draftOffer.text)
     if (draftOffer.title != null) {
       setChapter(prev => (prev ? { ...prev, title: draftOffer.title } : prev))
     }
-    setDirty(true)
     clearSaved()
     setDraftOffer(null)
-  }, [draftOffer, clearSaved])
+  }, [draftOffer, clearSaved, draftKey, hasChanges])
 
   const discardDraft = useCallback(() => {
-    localStorage.removeItem(draftKey)
+    try {
+      const raw = draftOffer?.raw ?? localDraft?.raw
+      if (raw && localStorage.getItem(draftKey) === raw) localStorage.removeItem(draftKey)
+    } catch { /* Storage may be disabled. */ }
     setDraftOffer(null)
-  }, [draftKey])
-
-  // Global keyboard shortcut for search (Ctrl+F / Ctrl+H)
-  useEffect(() => {
-    const handler = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
-        e.preventDefault()
-        search.open()
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'h') {
-        e.preventDefault()
-        search.open({ focusReplace: true })
-      }
-    }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-  }, [search])
+  }, [draftKey, draftOffer, localDraft])
 
   const { searchBook, updateChapterMatches, syncBookIndexToChapter } = search
   const searchDebounceRef = useRef(null)
@@ -396,7 +414,6 @@ export default function ChapterEditor() {
     const newText = search.replaceCurrentMatch(text, match, parseInt(chapterNum))
     if (newText === text) return
     setText(newText)
-    setDirty(true)
     clearSaved()
     // Advance to next match
     setTimeout(() => handleSearchNext(), 10)
@@ -404,31 +421,27 @@ export default function ChapterEditor() {
 
   // Publish callers must also stop when newer edits are still unsaved.
   const handleSave = async () => {
-    if (writing.current || loading) return false
+    if (writing.current || loading || conflict || draftOffer) return false
+    if (editingTitle) commitTitle()
     writing.current = true
     setSaving(true)
     setError(null)
     try {
-      const payload = { content: textLines, title: chapter?.title }
+      const payload = { content: textLines, title: chapterTitle }
       if (translationDate) {
         payload.expected_translation_date = translationDate
       }
       const res = await api.updateChapter(parseInt(bookId), parseInt(chapterNum), payload)
       if (current.current.draftKey !== draftKey) return false
       if (res?.translation_date) setTranslationDate(res.translation_date)
+      setBaseline({ draftKey, text, title: chapterTitle })
       if (current.current.text !== text || current.current.chapterTitle !== chapterTitle) return false
       flashSaved()
-      setDirty(false)
-      localStorage.removeItem(draftKey)  // saved — draft no longer needed
-      setDraftOffer(null)
       return true
     } catch (e) {
       if (current.current.draftKey !== draftKey) return false
       if (e.status === 409) {
-        setError(
-          'Chapter changed on the server (another tab or replace). '
-          + 'Reload the page to pick up the latest text before saving again.'
-        )
+        setConflict(true)
       } else {
         setError(e.message)
       }
@@ -442,7 +455,7 @@ export default function ChapterEditor() {
   // The open chapter participates in the same server transaction as the rest.
   async function updateBook(operationId) {
     if (writing.current || loading) return
-    if (dirty || editingTitle) {
+    if (hasChanges || editingTitle || conflict || draftOffer) {
       setError('Save your changes before replacing or undoing across the book.')
       return
     }
@@ -502,11 +515,13 @@ export default function ChapterEditor() {
       const ch = await api.getChapter(id, parseInt(chapterNum))
       if (current.current.draftKey !== draftKey) return
       if (current.current.dirty) {
-        setError('The book changed while you were editing. Check your draft before reloading.')
+        setConflict(true)
         return
       }
       setChapter(ch)
-      setText(trimEmptyLines(ch.content || []).join('\n'))
+      const updatedText = trimEmptyLines(ch.content || []).join('\n')
+      setText(updatedText)
+      setBaseline({ draftKey, text: updatedText, title: ch.title })
       setUntranslatedLines(trimEmptyLines(ch.untranslated || []))
       setTranslationDate(ch.translation_date)
       clearSaved()
@@ -526,7 +541,6 @@ export default function ChapterEditor() {
       return
     }
     setText(undoInfo.prevText)
-    setDirty(true)
     clearSaved()
     clearUndoInfo()
   }
@@ -537,7 +551,6 @@ export default function ChapterEditor() {
     const after = search.replaceAllInChapter(text)
     if (after !== text) {
       setText(after)
-      setDirty(true)
       clearSaved()
       flashUndoInfo({ type: 'local', prevText: text, after, count: search.replaceableBookCount })
     }
@@ -553,6 +566,27 @@ export default function ChapterEditor() {
     currentChapterActiveMatch && currentChapterActiveMatch.field === 'translated'
   )
 
+  const hasSource = untranslatedLines.length > 0
+  const comparing = hasSource && (showSource || (search.isOpen && currentChapterActiveMatch?.field === 'untranslated'))
+  const previewing = showPreview && !search.isOpen
+  const paired = mobile && linked && comparing
+
+  // Keep CodeMirror mounted and measured behind Preview, including its scroll
+  // anchor, selection and undo stack. Search temporarily reveals the editor.
+  useLayoutEffect(() => {
+    const view = editorRef.current
+    if (!view || loading) return
+    if (previewing && previewRef.current) {
+      const el = previewRef.current
+      const ratio = view.scrollDOM.scrollTop / Math.max(1, view.scrollDOM.scrollHeight - view.scrollDOM.clientHeight)
+      el.scrollTop = ratio * (el.scrollHeight - el.clientHeight)
+    } else if (previewWasOpen.current && !search.isOpen) {
+      view.requestMeasure()
+      view.focus()
+    }
+    previewWasOpen.current = previewing
+  }, [previewing, loading, search.isOpen])
+
   // Scroll to active search match (only if it's in the current chapter)
   useEffect(() => {
     if (!currentChapterActiveMatch || !search.isOpen) return
@@ -567,7 +601,7 @@ export default function ChapterEditor() {
       const line = view.state.doc.line(match.line + 1)
       view.dispatch({ effects: EditorView.scrollIntoView(Math.min(line.to, line.from + match.col), { y: 'center' }) })
     }
-  }, [currentChapterActiveMatch, search.isOpen])
+  }, [currentChapterActiveMatch, search.isOpen, comparing])
 
   // Compute search matches for highlighting in the current chapter view
   const chineseSearchMatches = useMemo(() => {
@@ -594,7 +628,6 @@ export default function ChapterEditor() {
 
   const handleChange = (value) => {
     setText(value)
-    setDirty(true)
     clearSaved()
   }
 
@@ -667,7 +700,7 @@ export default function ChapterEditor() {
   }
 
   const handleWpPublish = async () => {
-    if (dirty) {
+    if (hasChanges) {
       if (!confirm('You have unsaved changes. Save and publish?')) return
       if (!(await handleSave())) return  // save failed — don't push stale content
     }
@@ -685,27 +718,86 @@ export default function ChapterEditor() {
     }
   }
 
-  const handleKeyDown = (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
-      e.preventDefault()
-      search.open()
-      return
+  function commitTitle() {
+    if (titleValue !== chapter?.title) {
+      setChapter(prev => ({ ...prev, title: titleValue }))
+      clearSaved()
     }
-    if ((e.ctrlKey || e.metaKey) && e.key === 'h') {
-      e.preventDefault()
-      search.open({ focusReplace: true })
-      return
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-      e.preventDefault()
-      handleSave()
-    }
-    if (e.key === 'Tab') {
-      e.preventDefault()
-      const view = editorRef.current
-      view.dispatch(view.state.replaceSelection('  '))
-    }
+    setEditingTitle(false)
   }
+
+  function focusLine(index) {
+    const view = editorRef.current
+    if (!view || index >= view.state.doc.lines) return
+    view.dispatch({ selection: { anchor: view.state.doc.line(index + 1).from }, scrollIntoView: true })
+    view.focus()
+  }
+
+  async function reviewConflict() {
+    try {
+      const ch = await api.getChapter(Number(bookId), Number(chapterNum))
+      if (current.current.draftKey === draftKey) setRemote({ ...ch, content: ch.content || [] })
+    } catch (e) { setError(e.message) }
+  }
+
+  function resolveConflict(keepLocal) {
+    setChapter(keepLocal ? { ...remote, title: chapterTitle } : remote)
+    setTranslationDate(remote.translation_date)
+    setUntranslatedLines(trimEmptyLines(remote.untranslated || []))
+    setPublishedAt(remote.published_at || null)
+    setProofreadAt(remote.is_proofread || null)
+    if (!keepLocal) {
+      setText(trimEmptyLines(remote.content).join('\n'))
+      discardDraft()
+    }
+    setBaseline({ draftKey, text: trimEmptyLines(remote.content).join('\n'), title: remote.title })
+    setConflict(false)
+    setRemote(null)
+    setError(null)
+  }
+
+  async function startRepair() {
+    closePanel()
+    if (hasChanges && (!window.confirm('Save your changes before checking pronouns?') || !(await handleSave()))) return
+    if (current.current.draftKey === draftKey) setPronounRepairOpen(true)
+  }
+
+  function applyRepair(diff) {
+    setPronounRepairOpen(false)
+    const view = editorRef.current
+    if (!view || diff.chapter_number !== Number(chapterNum)) return
+    const before = trimEmptyLines(diff.before)
+    const aligned = before.join('\n') === view.state.doc.toString()
+    if (!aligned && diff.before.join('\n') !== view.state.doc.toString()) {
+      setConflict(true)
+      return
+    }
+    const offset = aligned ? diff.before.findIndex(line => line.trim()) : 0
+    const changes = diff.changed_indices.map(i => {
+      const line = view.state.doc.line(i - offset + 1)
+      return { from: line.from, to: line.to, insert: diff.after[i] }
+    })
+    view.dispatch({ changes, annotations: isolateHistory.of('full') })
+    view.focus()
+  }
+
+  useEffect(() => {
+    function shortcut(e) {
+      if (e.defaultPrevented || e.isComposing || !(e.ctrlKey || e.metaKey) || e.altKey) return
+      const key = e.key.toLowerCase()
+      if (!['s', 'f', 'h'].includes(key) || e.shiftKey) return
+      if (key === 's') e.preventDefault()
+      if (loading || !chapter || editingEntity || retranslateModal || pronounRepairOpen || remote ||
+          dictQuery || document.querySelector('[data-esc-guard], [aria-modal="true"]')) return
+      e.preventDefault()
+      closePanel()
+      if (key === 's') {
+        if (hasChanges) handleSave()
+      } else search.open({ focusReplace: key === 'h' })
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  })
 
   // ── Dictionary lookup ────────────────────────────────────────────
   const doLookup = useCallback(async (queryText, pos) => {
@@ -768,6 +860,7 @@ export default function ChapterEditor() {
   }, [getLineIndexFromSelection])
 
   const handleChineseDblClick = useCallback(() => {
+    clearTimeout(sourceClick.current)
     const sel = window.getSelection()
     const selectedText = sel?.toString().trim()
     if (!selectedText || !/[\u4e00-\u9fff\u3400-\u4dbf]/.test(selectedText)) return
@@ -792,14 +885,23 @@ export default function ChapterEditor() {
   const handleRetranslateLine = useCallback((lineIndex) => {
     const line = untranslatedLines[lineIndex]
     if (!line) return
-    openRetranslateModal({ text: line, lineIndex })
-  }, [openRetranslateModal, untranslatedLines])
+    openRetranslateModal({ text: line, lineIndex, target: textLines[lineIndex] })
+  }, [openRetranslateModal, untranslatedLines, textLines])
 
-  const handleRetranslateResult = useCallback((chineseText, translation, lineIndex) => {
-    if (lineIndex != null) {
-      setAnnotations(prev => ({ ...prev, [lineIndex]: translation }))
+  function applySuggestion(result) {
+    const { lineIndex, target } = retranslateModal
+    const view = editorRef.current
+    closeRetranslateModal()
+    if (target === undefined || !view || lineIndex >= view.state.doc.lines ||
+        view.state.doc.line(lineIndex + 1).text !== target) {
+      setError('The target line changed. Check the translation and try again.')
+      return
     }
-  }, [])
+    const line = view.state.doc.line(lineIndex + 1)
+    view.dispatch({ changes: { from: line.from, to: line.to, insert: result },
+      selection: { anchor: line.from }, scrollIntoView: true, annotations: isolateHistory.of('full') })
+    view.focus()
+  }
 
   // ── Entity editing ───────────────────────────────────────────────
   const { open: openEntity, close: closeEntity } = entityModalUrl
@@ -821,7 +923,7 @@ export default function ChapterEditor() {
 
   const lineCount = textLines.length
   const wordCount = text.trim() ? text.trim().split(/\s+/).length : 0
-  const entityCount = entities.length
+
 
   // Prev / next chapter navigation
   const chapterIdx = chapterList.indexOf(parseInt(chapterNum))
@@ -840,7 +942,7 @@ export default function ChapterEditor() {
       setRenumberError(null)
       return
     }
-    if (dirty) {
+    if (hasChanges || draftOffer || conflict) {
       setRenumberError('Save your changes before renumbering.')
       return
     }
@@ -881,278 +983,139 @@ export default function ChapterEditor() {
     )
   }
 
-  const hasSource = untranslatedLines.length > 0
+  const backedUp = localDraft?.draftKey === draftKey && localDraft.text === text && localDraft.chapterTitle === chapterTitle
+  const status = conflict ? 'Conflict' : saving ? 'Saving…' : draftOffer ? 'Draft found'
+    : hasChanges ? backedUp ? 'Draft on this device' : 'Unsaved' : 'Saved'
+  const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘S' : 'Ctrl+S'
+  const mismatch = hasSource && lineCount !== untranslatedLines.length
+  const toggle = name => setPanel(prev => prev === name ? null : name)
+  const format = kind => { setFormatPosition(null); closePanel(); applyFormat(kind) }
+  const canPublish = !saving && !draftOffer && !conflict
+  const changeMode = (source, preview = false) => {
+    if (search.isOpen) search.close()
+    setShowPreview(preview)
+    if (!preview && hasSource) setShowSource(source)
+    setSelToolbar(null)
+    setFormatPosition(null)
+    closePanel()
+  }
 
   return (
-    <div className="h-full flex flex-col">
-      {/* Toolbar */}
-      <div className="flex items-center gap-2 md:gap-3 px-3 md:px-5 py-2 md:py-3 border-b border-slate-800 bg-slate-900/50 shrink-0 flex-wrap">
-        <button
-          className="btn-ghost p-1.5"
-          onClick={() => navigate('/books')}
-        >
-          <ArrowLeft size={16} />
-        </button>
-
-        <button
-          className="btn-ghost p-1.5"
-          onClick={() => goToChapter(prevChapter)}
-          disabled={prevChapter == null}
-          title={prevChapter != null ? `Chapter ${prevChapter}` : 'No previous chapter'}
-        >
-          <ChevronLeft size={16} />
-        </button>
-        <button
-          className="btn-ghost p-1.5"
-          onClick={() => goToChapter(nextChapter)}
-          disabled={nextChapter == null}
-          title={nextChapter != null ? `Chapter ${nextChapter}` : 'No next chapter'}
-        >
-          <ChevronRight size={16} />
-        </button>
-
-        <div className="flex-1 min-w-0">
-          <div className="text-sm font-medium text-slate-200 truncate flex items-center gap-1">
-            <span className="truncate">{book?.title} — Chapter</span>
-            {editingChapterNum ? (
-              <input
-                autoFocus
-                type="number"
-                min="1"
-                className="px-1.5 py-0.5 bg-slate-800 border border-slate-600 rounded text-sm text-slate-200 outline-none focus:border-sky-500 w-20"
-                value={chapterNumDraft}
-                onChange={e => { setChapterNumDraft(e.target.value); setRenumberError(null) }}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    commitChapterNumber()
-                  } else if (e.key === 'Escape') {
-                    setEditingChapterNum(false)
-                    setRenumberError(null)
-                  }
-                }}
-                onBlur={() => commitChapterNumber()}
-              />
-            ) : (
-              <span
-                className="cursor-pointer hover:text-sky-300 inline-flex items-center gap-1 group"
-                onClick={() => { setChapterNumDraft(String(chapterNum)); setEditingChapterNum(true); setRenumberError(null) }}
-                title="Click to change chapter number"
-              >
-                {chapterNum}
-                <Pencil size={11} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-              </span>
-            )}
-            {renumberError && (
-              <span className="text-rose-400 text-xs ml-2 font-normal">{renumberError}</span>
-            )}
-          </div>
-          <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-1">
-            {editingTitle ? (
-              <input
-                autoFocus
-                className="px-1.5 py-0.5 bg-slate-800 border border-slate-600 rounded text-xs text-slate-200 outline-none focus:border-sky-500 w-56"
-                value={titleDraft}
-                onChange={e => setTitleDraft(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') {
-                    const newTitle = titleDraft.trim() || `Chapter ${chapterNum}`
-                    setChapter(prev => ({ ...prev, title: newTitle }))
-                    setEditingTitle(false)
-                    setDirty(true)
-                  } else if (e.key === 'Escape') {
-                    setEditingTitle(false)
-                  }
-                }}
-                onBlur={() => {
-                  const newTitle = titleDraft.trim() || `Chapter ${chapterNum}`
-                  setChapter(prev => ({ ...prev, title: newTitle }))
-                  setEditingTitle(false)
-                  setDirty(true)
-                }}
-              />
-            ) : (
-              <span
-                className="cursor-pointer hover:text-slate-300 inline-flex items-center gap-1 group"
-                onClick={() => { setTitleDraft(chapter?.title || ''); setEditingTitle(true) }}
-                title="Click to edit chapter title"
-              >
-                {chapter?.title && chapter.title !== `Chapter ${chapterNum}` ? `"${chapter.title}"` : <span className="text-slate-600 italic">No title</span>}
-                <Pencil size={11} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-              </span>
-            )}
-            <span className="text-slate-600 mx-1">·</span>
-            {lineCount.toLocaleString()} lines · {wordCount.toLocaleString()} words
-            {chapter?.model && <span> · {chapter.model}</span>}
-            {dirty && <span className="text-amber-500 ml-2">· Unsaved changes</span>}
-          </div>
+    <div className="chapter-workspace" style={{
+      '--split': split + '%', '--prose-size': size + 'px',
+      '--prose-font': mono ? 'ui-monospace, monospace' : 'Inter, system-ui, sans-serif',
+    }}>
+      <header className="chapter-head">
+        <Link to="/books" aria-label="Back to books" className="p-1 text-slate-400 hover:text-white"><ArrowLeft size={17} /></Link>
+        <span className="book-name truncate" title={book?.title}>{book?.title}</span>
+        <button className="prev-next" aria-label="Previous chapter" disabled={prevChapter == null}
+          onClick={() => goToChapter(prevChapter)}><ChevronLeft size={16} /></button>
+        <button className="prev-next" aria-label="Next chapter" disabled={nextChapter == null}
+          onClick={() => goToChapter(nextChapter)}><ChevronRight size={16} /></button>
+        <button data-editor-tool aria-label="Chapter navigation" aria-expanded={panel === 'Chapter'}
+          onClick={() => toggle('Chapter')}>{chapterNum} <ChevronDown size={12} /></button>
+        <div className="title-slot">
+          {editingTitle ? <input autoFocus aria-label="Chapter title" className="input" value={titleDraft}
+            onChange={e => setTitleDraft(e.target.value)} onBlur={commitTitle}
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing) return
+              if (e.key === 'Enter') commitTitle()
+              if (e.key === 'Escape') setEditingTitle(false)
+            }} /> :
+            <button title="Click to edit chapter title" onClick={() => {
+              setTitleDraft(chapter?.title || '')
+              setEditingTitle(true)
+            }}><span className="truncate">{chapter?.title && chapter.title !== `Chapter ${chapterNum}` ? `"${chapter.title}"` : 'No title'}</span>
+              <Pencil className="wide-only text-slate-400" size={12} /></button>}
         </div>
-
-        {error && (
-          <span className="text-rose-400 text-xs">{error}</span>
-        )}
-
-        {saved && (
-          <span className="text-emerald-400 text-xs flex items-center gap-1">
-            <Check size={12} /> Saved
-          </span>
-        )}
-
-        {/* Markdown formatting toolbar */}
-        <div className="flex items-center gap-0.5 rounded border border-slate-700 px-0.5 py-0.5">
-          {[
-            { kind: 'bold', Icon: Bold, title: 'Bold (**)' },
-            { kind: 'italic', Icon: Italic, title: 'Italic (*)' },
-            { kind: 'code', Icon: Code, title: 'Inline code (`)' },
-            { kind: 'link', Icon: Link2, title: 'Link' },
-            { kind: 'h2', Icon: Heading, title: 'Heading (##)' },
-            { kind: 'list', Icon: List, title: 'List (-)' },
-            { kind: 'quote', Icon: Quote, title: 'Blockquote (>)' },
-            { kind: 'hr', Icon: Minus, title: 'Scene break (---)' },
-          ].map(({ kind, Icon, title }) => (
-            <button
-              key={kind}
-              type="button"
-              className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-700 transition-colors"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => applyFormat(kind)}
-              title={title}
-            >
-              <Icon size={13} />
-            </button>
-          ))}
+        <span role="status" className="save-state">{saved && !hasChanges && <Check className="inline" size={13} />} {status}</span>
+        <button className="btn-primary flex items-center gap-2" title={`Save (${shortcut})`}
+          disabled={!hasChanges || !canPublish} onClick={() => handleSave()}>
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} className="wide-only" />} Save
+        </button>
+        <PublishMenu key={draftKey} bookId={Number(bookId)} chapterNum={Number(chapterNum)}
+          publishedAt={publishedAt} onChanged={setPublishedAt}
+          beforePublish={async () => canPublish && (!hasChanges || await handleSave())}>
+          {wpConfigured && <button className="btn-secondary flex gap-2 text-xs w-full"
+            disabled={wpPublishing || !wpStoryPublished || !canPublish} onClick={handleWpPublish}>
+            <Globe size={14} />{wpPublishing ? 'Publishing…' : !wpStoryPublished ? 'Publish book to WordPress first'
+              : wpStatus === 'changed' ? 'Update WordPress' : wpStatus === 'published' ? 'Republish to WordPress' : 'Publish to WordPress'}
+          </button>}
+          {!canPublish && <p className="text-amber-300 text-xs">Finish saving or resolve your draft first.</p>}
+        </PublishMenu>
+      </header>
+      <div className="chapter-tools">
+        <div className="chapter-modes" role="group" aria-label="Editor view">
+          {hasSource && <button aria-pressed={!!comparing && !previewing} onClick={() => changeMode(true)}>Compare</button>}
+          <button title={comparing ? 'Hide Chinese source' : 'Translation only'} aria-pressed={!comparing && !previewing}
+            onClick={() => changeMode(false)}>Translation</button>
+          <button title="Toggle rendered Markdown preview" aria-pressed={previewing}
+            onClick={() => changeMode(showSource, !previewing)}>Preview</button>
         </div>
-
-        {/* Preview toggle */}
-        <button
-          className={`text-xs px-2 py-1 rounded border transition-colors flex items-center gap-1 ${
-            showPreview
-              ? 'border-indigo-500/50 bg-indigo-500/10 text-indigo-300'
-              : 'border-slate-700 text-slate-500 hover:text-slate-400'
-          }`}
-          onClick={() => setShowPreview(!showPreview)}
-          title="Toggle rendered Markdown preview"
-        >
-          <Eye size={12} />
-          {showPreview ? 'Preview' : 'Preview off'}
-        </button>
-
-        {/* Source panel toggle — greyed out for original works (no source text) */}
-        <button
-          disabled={!hasSource}
-          className={`text-xs px-2 py-1 rounded border transition-colors flex items-center gap-1 ${
-            !hasSource
-              ? 'border-slate-800 text-slate-600 opacity-50 cursor-not-allowed'
-              : showSource
-                ? 'border-sky-500/50 bg-sky-500/10 text-sky-300'
-                : 'border-slate-700 text-slate-500 hover:text-slate-400'
-          }`}
-          onClick={() => hasSource && setShowSource(!showSource)}
-          title={!hasSource ? 'No source text for original works' : showSource ? 'Hide Chinese source' : 'Show Chinese source'}
-        >
-          <Languages size={12} />
-          {hasSource && !showSource ? 'Source off' : 'Source'}
-        </button>
-
-        {/* Entity highlight toggle */}
-        {entityCount > 0 && (
-          <button
-            className={`text-xs px-2 py-1 rounded border transition-colors ${
-              showEntities
-                ? 'border-indigo-500/50 bg-indigo-500/10 text-indigo-300'
-                : 'border-slate-700 text-slate-500 hover:text-slate-400'
-            }`}
-            onClick={() => setShowEntities(!showEntities)}
-            title={`${entityCount} entities loaded`}
-          >
-            {showEntities ? `Entities (${entityCount})` : 'Entities off'}
-          </button>
-        )}
-
-        <button
-          className={`text-xs px-2 py-1 rounded border transition-colors flex items-center gap-1 ${
-            proofreadAt
-              ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300'
-              : 'border-slate-700 text-slate-500 hover:text-slate-400'
-          }`}
-          onClick={toggleProofread}
-          title={proofreadAt ? `Proofread ${new Date(proofreadAt).toLocaleDateString()}` : 'Mark as proofread'}
-        >
-          <CheckCircle2 size={12} />
-          {proofreadAt ? 'Proofread' : 'Not proofread'}
-        </button>
-
-        <button
-          className={`text-xs px-2 py-1 rounded border transition-colors flex items-center gap-1 ${
-            search.isOpen
-              ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-300'
-              : 'border-slate-700 text-slate-500 hover:text-slate-400'
-          }`}
-          onClick={() => search.isOpen ? search.close() : search.open()}
-          title="Search & Replace (Ctrl+F)"
-        >
-          <Search size={12} />
-          Find
-        </button>
-
-        <button
-          className="text-xs px-2 py-1 rounded border border-slate-700 text-slate-500 hover:text-slate-400 hover:border-emerald-500/40 hover:text-emerald-300 transition-colors flex items-center gap-1"
-          onClick={() => setPronounRepairOpen(true)}
-          title="Repair wrong-gender pronouns for a character in this chapter"
-        >
-          <Sparkles size={12} />
-          Repair pronouns
-        </button>
-
-        <PublishMenu
-          bookId={parseInt(bookId)}
-          chapterNum={parseInt(chapterNum)}
-          publishedAt={publishedAt}
-          onChanged={setPublishedAt}
-          beforePublish={async () => (dirty ? await handleSave() : true)}
-        />
-
-        {wpConfigured && (
-          <button
-            className={`text-xs px-2 py-1 rounded border transition-colors flex items-center gap-1 ${
-              !wpStoryPublished
-                ? 'border-slate-700 text-slate-600 cursor-not-allowed'
-                : wpStatus === 'published'
-                ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300'
-                : wpStatus === 'changed'
-                ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
-                : 'border-slate-700 text-slate-500 hover:text-slate-400'
-            }`}
-            onClick={wpStoryPublished ? handleWpPublish : undefined}
-            disabled={wpPublishing || !wpStoryPublished}
-            title={!wpStoryPublished ? 'Publish the book from the Books page first' : wpStatus === 'new' ? 'Publish this chapter to WordPress' : wpStatus === 'changed' ? 'Update this chapter on WordPress (content changed)' : 'Re-publish this chapter to WordPress'}
-          >
-            {wpPublishing
-              ? <Loader2 size={12} className="animate-spin" />
-              : <Globe size={12} />}
-            {!wpStoryPublished ? 'WP' : wpStatus === 'new' ? 'Publish' : wpStatus === 'changed' ? 'Update WP' : 'Published'}
-          </button>
-        )}
-
-        {wpMessage && (
-          <span className={`text-xs flex items-center gap-1 ${wpMessage.type === 'success' ? 'text-emerald-400' : 'text-rose-400'}`}>
-            {wpMessage.type === 'success' ? <Check size={12} /> : <AlertCircle size={12} />}
-            {wpMessage.text}
-          </span>
-        )}
-
-        <button
-          className="btn-primary flex items-center gap-1.5"
-          onClick={handleSave}
-          disabled={saving || !dirty}
-        >
-          {saving
-            ? <Loader2 size={13} className="animate-spin" />
-            : <Save size={13} />}
-          Save
-          <span className="text-indigo-300 text-xs ml-0.5">&#8984;S</span>
-        </button>
+        <div className="flex-1" />
+        {!previewing && <button data-editor-tool aria-label="Format Markdown" aria-expanded={panel === 'Format'}
+          onClick={() => toggle('Format')}><MoreHorizontal size={16} /><span className="tool-label">Format</span></button>}
+        <button aria-label="Find" title="Search & Replace (Ctrl+F)" aria-pressed={search.isOpen}
+          onClick={() => search.isOpen ? search.close() : search.open()}><Search size={15} /><span className="tool-label">Find</span></button>
+        <button data-editor-tool aria-label="Review" aria-expanded={panel === 'Review'} onClick={() => toggle('Review')}>
+          <CheckCircle2 className={proofreadAt ? 'text-emerald-300' : ''} size={15} /><span className="tool-label">Review</span></button>
+        <button data-editor-tool aria-label="Display settings" aria-expanded={panel === 'Display'} onClick={() => toggle('Display')}>
+          <SlidersHorizontal size={15} /><span className="tool-label">Aa</span></button>
+        {panel && <ToolPanel title={panel} close={closePanel}>
+          {panel === 'Chapter' && <>
+            <p className="text-slate-400 p-2 break-words">{book?.title}</p>
+            <select className="input" aria-label="Jump to chapter" value={chapterNum}
+              onChange={e => { closePanel(); goToChapter(Number(e.target.value)) }}>
+              {chapterList.map(n => <option key={n} value={n}>Chapter {n}</option>)}
+            </select>
+            <button disabled={prevChapter == null} onClick={() => goToChapter(prevChapter)}>Previous chapter</button>
+            <button disabled={nextChapter == null} onClick={() => goToChapter(nextChapter)}>Next chapter</button>
+            <hr />
+            {editingChapterNum ? <form onSubmit={e => { e.preventDefault(); commitChapterNumber() }}>
+              <input type="number" min="1" required className="input" aria-label="New chapter number"
+                value={chapterNumDraft} onChange={e => setChapterNumDraft(e.target.value)} />
+              {renumberError && <p className="text-rose-300">{renumberError}</p>}
+              <button>Confirm renumbering</button>
+            </form> : <button onClick={() => {
+              setChapterNumDraft(chapterNum); setRenumberError(null); setEditingChapterNum(true)
+            }}>Change chapter number</button>}
+          </>}
+          {panel === 'Format' && <FormatButtons apply={format} />}
+          {panel === 'Display' && <>
+            <label>Text size <input type="range" min="14" max="24" value={size}
+              onChange={e => setSize(Number(e.target.value))} />{size}px</label>
+            <label><input type="checkbox" checked={mono} onChange={e => setMono(e.target.checked)} />Monospace</label>
+            {hasSource && <>
+              {!mobile && <label>Source width <input type="range" min="28" max="65" value={split}
+                onChange={e => setSplit(Number(e.target.value))} />{split}%</label>}
+              <label><input type="checkbox" checked={linked} onChange={e => setLinked(e.target.checked)} />Align lines and scroll together</label>
+            </>}
+          </>}
+          {panel === 'Review' && <>
+            <button onClick={toggleProofread} title={proofreadAt ? new Date(proofreadAt).toLocaleString() : undefined}>
+              <CheckCircle2 size={15} />{proofreadAt ? 'Clear proofread status' : 'Mark as proofread'}</button>
+            <button onClick={startRepair} disabled={!canPublish || previewing}><Sparkles size={15} />Repair pronouns</button>
+            {comparing && !previewing && untranslatedLines[activeLine] && <>
+              <button onClick={() => { closePanel(); doLookup(untranslatedLines[activeLine], { x: 60, y: 120 }) }}>
+                <BookOpen size={15} /> Look up source line {activeLine + 1}</button>
+              <button onClick={() => { closePanel(); handleRetranslateLine(activeLine) }}>
+                <Languages size={15} /> Retranslate line {activeLine + 1}</button>
+            </>}
+            <hr />
+            <label><input type="checkbox" checked={showEntities} onChange={e => setShowEntities(e.target.checked)} />
+              Underline glossary terms</label>
+            <Glossary entities={entities} fresh={newInChapter} open={id => { closePanel(); openEntity(id) }} />
+          </>}
+        </ToolPanel>}
       </div>
+      {error && <div role="alert" className="bg-rose-950 text-rose-200 text-sm px-4 py-2 flex justify-between">
+        {error}<button aria-label="Dismiss error" onClick={() => setError(null)}><X size={16} /></button></div>}
+      {wpMessage && <p role="status" className="p-2 text-sm">{wpMessage.text}</p>}
+      {conflict && <div role="alert" className="text-amber-200 bg-amber-950 px-4 py-2 text-sm">
+        The saved chapter changed. <button className="underline" onClick={reviewConflict}>Compare versions</button>
+      </div>}
+      {remote && <ConflictReview localTitle={chapterTitle} localText={text} remote={remote}
+        accept={resolveConflict} close={() => setRemote(null)} />}
 
       {/* Unsaved-draft restore banner */}
       {draftOffer && (
@@ -1187,129 +1150,66 @@ export default function ChapterEditor() {
         onClose={handleSearchClose}
       />
 
-      {/* Split-pane editor */}
-      <div className="flex-1 overflow-hidden flex flex-col md:flex-row relative">
-        {/* Chinese source panel (left) */}
-        {hasSource && showSource && (
-          <div className="w-full md:w-1/2 h-1/2 md:h-auto flex flex-col bg-slate-950 md:border-r border-slate-800">
-            <div className="relative shrink-0 px-4 pt-4 pb-1 text-xs">
-              <div className="text-slate-600 uppercase tracking-wider font-medium">
-                Source ({untranslatedLines.length} lines)
-              </div>
-
-              {/* New entities discovered in this chapter */}
-              {newInChapter.length > 0 && (
-                <details className="absolute z-10 right-4 top-4 max-w-[60%] bg-slate-950">
-                  <summary className="cursor-pointer text-indigo-400/70 hover:text-indigo-400 select-none">
-                    {newInChapter.length} new entit{newInChapter.length === 1 ? 'y' : 'ies'} in this chapter
-                  </summary>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5 max-h-48 overflow-auto">
-                    {newInChapter.map(ent => {
-                      const colors = CATEGORY_COLORS[ent.category] || CATEGORY_COLORS.characters
-                      return (
-                        <span
-                          key={ent.id}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer
-                                     hover:brightness-150 transition-all"
-                          style={{ backgroundColor: colors.bg, borderBottom: `1px dashed ${colors.border}` }}
-                          title={`${ent.category} — click to edit`}
-                          onClick={() => openEntity(ent.id)}
-                        >
-                          <span className="text-slate-400">{ent.untranslated}</span>
-                          <span className="text-slate-600">→</span>
-                          <span className="text-slate-300">{ent.translation}</span>
-                        </span>
-                      )
-                    })}
-                  </div>
-                </details>
-              )}
-
+      <div className="flex-1 relative min-h-0 overflow-hidden">
+        <div className={`chapter-panes ${!comparing ? 'solo' : paired ? 'paired' : mobile ? 'stacked' : ''}`}
+          style={{ visibility: previewing ? 'hidden' : 'visible' }}>
+          {comparing && <div className="source-pane">
+            <div className="pane-label">
+              Chinese source <small>{untranslatedLines.length} lines</small>
+              {newInChapter.length > 0 && <button data-editor-tool className="ml-auto text-indigo-300"
+                onClick={() => toggle('Review')}>{newInChapter.length} new</button>}
             </div>
-            <div
-              ref={chineseRef}
-              onMouseUp={handleChineseMouseUp}
-              onDoubleClick={handleChineseDblClick}
-              className="flex-1 overflow-y-auto px-4 pt-3 pb-4 select-text [overflow-anchor:none]"
-            >
+            <div ref={chineseRef} onMouseUp={handleChineseMouseUp} onTouchEnd={() => setTimeout(handleChineseMouseUp, 50)}
+              onDoubleClick={handleChineseDblClick} onScroll={() => setSelToolbar(null)}
+              className="source-scroll" aria-label="Chinese source">
               {untranslatedLines.map((line, i) => (
-                <div
-                  key={i}
-                  data-line-idx={i}
-                  ref={el => lineRefs.current[i] = el}
-                  className={`group flex items-start font-mono text-sm leading-relaxed transition-colors duration-100 ${
-                    i === activeLine
-                      ? 'bg-indigo-500/15 border-l-2 border-indigo-400 -ml-px'
-                      : 'border-l-2 border-transparent -ml-px'
-                  }`}
-                >
-                  <span className={`w-10 shrink-0 text-right pr-3 select-none text-xs leading-[1.421875rem] ${
-                    i === activeLine ? 'text-indigo-400' : 'text-slate-700'
-                  }`}>
-                    {i + 1}
-                  </span>
-                  <span data-source-text="" className={`flex-1 min-h-[1lh] pr-4 break-all ${
-                    i === activeLine ? 'text-slate-100' : 'text-slate-400'
-                  }`}>
-                    <HighlightedChineseLine
-                      line={line}
-                      matcher={chineseMatcher}
-                      annotation={annotations[i]}
-                      onEntityClick={handleEntityClick}
+                <div key={i} data-line-idx={i} ref={el => { lineRefs.current[i] = el }}
+                  className={`source-row ${i === activeLine ? 'active' : ''}`}>
+                  <button tabIndex={i === activeLine ? 0 : -1} disabled={i >= lineCount}
+                    aria-label={`Focus translation line ${i + 1}`} onClick={() => focusLine(i)}>{i + 1}</button>
+                  <span data-source-text="" lang="zh" onClick={() => {
+                    clearTimeout(sourceClick.current)
+                    if (window.getSelection()?.isCollapsed) {
+                      sourceClick.current = setTimeout(() => {
+                        if (window.getSelection()?.isCollapsed) focusLine(i)
+                      }, 300)
+                    }
+                  }}>
+                    <HighlightedChineseLine line={line} matcher={chineseMatcher} onEntityClick={handleEntityClick}
                       searchMatches={chineseSearchMatches[i]}
-                      activeMatch={currentChapterActiveMatch?.field === 'untranslated' && currentChapterActiveMatch?.line === i ? currentChapterActiveMatch : null}
-                    />
+                      activeMatch={currentChapterActiveMatch?.field === 'untranslated' && currentChapterActiveMatch.line === i ? currentChapterActiveMatch : null} />
                   </span>
-                  <button
-                    className="shrink-0 w-6 opacity-0 group-hover:opacity-60 hover:!opacity-100
-                               text-slate-500 hover:text-emerald-400 transition-opacity select-none"
-                    title="Retranslate this line"
-                    onClick={(e) => { e.stopPropagation(); handleRetranslateLine(i) }}
-                  >
-                    <Languages size={12} />
-                  </button>
+                  <button title="Retranslate this line" aria-label={`Retranslate line ${i + 1}`}
+                    tabIndex={i === activeLine ? 0 : -1} disabled={!line}
+                    onClick={() => handleRetranslateLine(i)}><Languages size={15} /></button>
                 </div>
               ))}
             </div>
+          </div>}
+          {comparing && !mobile && <SplitHandle split={split} setSplit={setSplit} />}
+          <div className="translation-pane">
+            {comparing && <div className="pane-label">English translation <small>Editable</small>
+              <button className="ml-auto text-indigo-200" onClick={() => setLinked(!linked)}>
+                {linked ? 'Linked' : 'Independent'}</button>
+            </div>}
+            <TranslationEditor editorRef={editorRef} sourceRef={chineseRef}
+              sourceLines={comparing && linked ? untranslatedLines : null} paired={paired} mono={mono} size={size}
+              value={text} onChange={handleChange} onLine={setActiveLine} onSelection={setFormatPosition}
+              matcher={englishMatcher} matches={translatedSearchMatches} active={currentChapterActiveMatch} />
           </div>
-        )}
-
-        {/* English translation panel (right) */}
-        <div className={`${hasSource && showSource ? 'w-full md:w-1/2 h-1/2 md:h-auto' : 'flex-1'} flex flex-col overflow-hidden`}>
-          {hasSource && showSource && (
-            <div className="px-4 pt-4 pb-1">
-              <div className="text-xs text-slate-600 uppercase tracking-wider font-medium">
-                Translation (editable)
-              </div>
-            </div>
-          )}
-          {showPreview ? (
-            <div className="flex-1 overflow-y-auto bg-slate-950">
-              <div className="chapter-markdown max-w-2xl mx-auto px-6 py-6 text-slate-200 text-[15px] leading-relaxed">
-                {splitSegments(textLines).map((seg, i) => seg.type === 'img' ? (
-                  <img key={i} src={previewIllustrationSrc(seg.id)}
-                    alt="" loading="lazy" className="block mx-auto my-6 max-w-full rounded" />
-                ) : (
-                  <div key={i} dangerouslySetInnerHTML={{ __html: renderSegment(seg) }} />
-                ))}
-              </div>
-            </div>
-          ) : (
-            <TranslationEditor
-              editorRef={editorRef}
-              sourceRef={chineseRef}
-              sourceLines={hasSource && showSource ? untranslatedLines : null}
-              value={text}
-              onChange={handleChange}
-              onLine={setActiveLine}
-              onKeyDown={handleKeyDown}
-              matcher={englishMatcher}
-              matches={translatedSearchMatches}
-              active={currentChapterActiveMatch}
-            />
-          )}
         </div>
-
+        {previewing && <div ref={previewRef} tabIndex={0} aria-label="Chapter preview" className="absolute inset-0 overflow-y-auto">
+          <div className="chapter-markdown max-w-2xl mx-auto p-6 text-slate-200 leading-relaxed"
+            style={{ fontSize: size + 'px', fontFamily: 'var(--prose-font)' }}>
+            {splitSegments(textLines).map((seg, i) => seg.type === 'img' ? (
+              <img key={i} src={previewIllustrationSrc(seg.id)} alt="" loading="lazy" className="max-w-full mx-auto my-5" />
+            ) : <div key={i} dangerouslySetInnerHTML={{ __html: renderSegment(seg) }} />)}
+          </div>
+        </div>}
+        {formatPosition && !previewing && <div className="format-popup" style={{
+          left: Math.max(4, Math.min(formatPosition.x - 65, window.innerWidth - 145)),
+          top: Math.max(4, formatPosition.y - 42),
+        }}><FormatButtons compact apply={format} /></div>}
         {/* Selection toolbar (floating) */}
         <SelectionToolbar
           position={selToolbar}
@@ -1330,6 +1230,17 @@ export default function ChapterEditor() {
         )}
       </div>
 
+      <footer className="chapter-status">
+        <span>{previewing ? 'Preview' : `Line ${activeLine + 1} of ${lineCount}`}</span>
+        <span className="wide-only">· {wordCount.toLocaleString()} words</span>
+        {mismatch && comparing && !previewing && <button className="text-amber-300" onClick={() => setLinked(!linked)}
+          title="The line counts differ. Check the target before applying suggestions.">
+          {untranslatedLines.length} source · {linked ? 'Unlink' : 'Link'}</button>}
+        <div className="flex-1" />
+        <span className="wide-only truncate">{chapter?.model}</span>
+        <span className="narrow-only" role="status">{status}</span>
+      </footer>
+
       {/* Retranslation modal */}
       {retranslateModal && (
         <RetranslateModal
@@ -1338,7 +1249,8 @@ export default function ChapterEditor() {
           allLines={untranslatedLines}
           bookId={bookId}
           providers={providers}
-          onResult={handleRetranslateResult}
+          target={retranslateModal.target}
+          onApply={applySuggestion}
           onClose={closeRetranslateModal}
         />
       )}
@@ -1355,29 +1267,9 @@ export default function ChapterEditor() {
         <PronounRepairModal
           bookId={parseInt(bookId)}
           chapterNumber={parseInt(chapterNum)}
-          onResult={handlePronounRepairResult}
+          onResult={applyRepair}
           onClose={() => setPronounRepairOpen(false)}
         />
-      )}
-
-      {pronounRepairToast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50
-                        bg-slate-800 border border-emerald-700/50 rounded-lg shadow-xl
-                        px-4 py-3 flex items-center gap-3 text-sm text-slate-200">
-          <Sparkles size={14} className="text-emerald-400" />
-          <span>
-            {pronounRepairToast.paragraphs_changed > 0
-              ? `Repaired ${pronounRepairToast.paragraphs_changed} paragraph${pronounRepairToast.paragraphs_changed === 1 ? '' : 's'} for ${pronounRepairToast.character_name} (${pronounRepairToast.windows_examined} windows examined)`
-              : `No changes needed for ${pronounRepairToast.character_name} (${pronounRepairToast.windows_examined} windows examined)`}
-            {pronounRepairToast.errors ? ` — ${pronounRepairToast.errors} window error(s)` : ''}
-          </span>
-          <button
-            className="text-slate-500 hover:text-slate-300 transition-colors"
-            onClick={() => clearPronounToast()}
-          >
-            <X size={14} />
-          </button>
-        </div>
       )}
 
       {/* Replace-all undo toast */}

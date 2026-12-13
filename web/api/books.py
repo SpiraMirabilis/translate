@@ -1127,10 +1127,19 @@ def list_gendered_entities_in_chapter(book_id: int, chapter_number: int):
     return {"entities": out}
 
 
+@router.post("/{book_id}/chapters/{chapter_number}/pronoun-repair/preview")
+def preview_pronoun_repair(book_id: int, chapter_number: int, req: PronounRepairRequest):
+    return _chapter_repair(book_id, chapter_number, req, preview=True)
+
+
 @router.post("/{book_id}/chapters/{chapter_number}/pronoun-repair")
 def pronoun_repair_chapter(book_id: int, chapter_number: int, req: PronounRepairRequest):
     """Run pronoun_repair scoped to a single chapter for one entity. Synchronous —
     one chapter is fast enough that we return the result inline."""
+    return _chapter_repair(book_id, chapter_number, req, preview=False)
+
+
+def _chapter_repair(book_id: int, chapter_number: int, req: PronounRepairRequest, *, preview: bool):
     chapter = _entity_manager.get_chapter(book_id=book_id, chapter_number=chapter_number)
     if not chapter:
         raise HTTPException(status_code=404, detail="Chapter not found.")
@@ -1152,9 +1161,18 @@ def pronoun_repair_chapter(book_id: int, chapter_number: int, req: PronounRepair
             req.entity_id,
             ent_gender.lower(),
             chapter_numbers=[chapter_number],
+            dry_run=preview,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Pronoun repair failed: {e}")
+
+    if preview:
+        # The editor applies suggestions locally, then uses the versioned chapter save.
+        return {
+            "status": "preview",
+            "diffs": summary["diffs"],
+            "errors": len(summary.get("errors", [])),
+        }
 
     # Log to activity feed for parity with the book-wide flow
     try:

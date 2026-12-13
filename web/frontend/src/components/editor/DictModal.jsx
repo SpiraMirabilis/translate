@@ -23,8 +23,8 @@ export default function DictModal({ query, data, loading, error, position, onClo
   const style = {}
   if (position) {
     style.position = 'fixed'
-    style.left = Math.min(position.x, window.innerWidth - 420)
-    style.top = Math.min(position.y + 8, window.innerHeight - 400)
+    style.left = Math.max(8, Math.min(position.x, window.innerWidth - 420))
+    style.top = Math.max(8, Math.min(position.y + 8, window.innerHeight - 400))
     style.zIndex = 50
   }
 

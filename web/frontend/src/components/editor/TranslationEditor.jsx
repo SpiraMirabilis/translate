@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
 import { Compartment, Transaction } from '@codemirror/state'
-import { Decoration, EditorView, highlightActiveLineGutter, keymap, lineNumbers, placeholder } from '@codemirror/view'
+import { Decoration, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, placeholder } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { highlightSegments } from '../../lib/editorHighlights'
 import { CATEGORY_COLORS } from '../../utils/categories'
@@ -10,14 +10,16 @@ const theme = EditorView.theme({
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'inherit', lineHeight: 'inherit', overflowAnchor: 'none' },
   '.cm-content': { padding: '12px 0 16px', caretColor: '#e2e8f0' },
-  '.cm-line': { padding: '0 16px 0 0' },
-  '.cm-gutters': { background: 'transparent', color: '#334155', border: 'none' },
-  '.cm-lineNumbers .cm-gutterElement': { minWidth: '40px', paddingRight: '8px', fontSize: '12px', lineHeight: '1.421875rem' },
-  '.cm-activeLineGutter': { color: '#818cf8', background: 'transparent' },
+  '.cm-line': { padding: '4px 20px 4px 8px' },
+  '.cm-gutters': { background: 'transparent', color: '#8495af', border: 'none' },
+  '.cm-lineNumbers .cm-gutterElement': { minWidth: '40px', paddingRight: '8px', fontSize: '12px', lineHeight: 'var(--line-height)', paddingTop: '4px' },
+  '.cm-activeLine': { background: '#222e49' },
+  '.cm-activeLineGutter': { color: '#bfc2ff', background: 'transparent' },
 }, { dark: true })
 
 const highlights = new Compartment()
 const spacing = new Compartment()
+const typography = new Compartment()
 
 function marks(doc, matcher, matches, active) {
   if (!matcher.list.length && !Object.keys(matches).length) return Decoration.none
@@ -29,7 +31,7 @@ function marks(doc, matcher, matches, active) {
       if (entity && text.length) {
         const colors = CATEGORY_COLORS[entity.category] || CATEGORY_COLORS.characters
         ranges.push(Decoration.mark({ attributes: {
-          style: `background:${colors.bg};border-bottom:1px dashed ${colors.border}`,
+          style: `border-bottom:1px dotted ${colors.border}`,
         } }).range(pos, pos + text.length))
       }
       pos += text.length
@@ -47,7 +49,7 @@ function marks(doc, matcher, matches, active) {
 
 // Observe the unpadded source spans. Measuring their parent rows instead would
 // retain old spacing when text is shortened or the window gets wider.
-function alignRows(view, source, measure) {
+function alignRows(view, source, measure, paired) {
   const rows = Array.from(source.querySelectorAll('[data-line-idx]'))
   const spans = rows.map(row => row.querySelector('[data-source-text]'))
   const heights = spans.map(span => span.getBoundingClientRect().height)
@@ -55,7 +57,8 @@ function alignRows(view, source, measure) {
     const minimums = EditorView.decorations.compute(['doc'], ({ doc }) => {
       const ranges = []
       heights.slice(0, doc.lines).forEach((height, i) => {
-        if (height) ranges.push(Decoration.line({ attributes: { style: `min-height:${height}px` } }).range(doc.line(i + 1).from))
+        if (height) ranges.push(Decoration.line({ attributes: { style: paired
+          ? `padding-top:${height + 4}px` : `min-height:${height}px` } }).range(doc.line(i + 1).from))
       })
       return Decoration.set(ranges)
     })
@@ -63,7 +66,7 @@ function alignRows(view, source, measure) {
     view.requestMeasure(measure)
   }
   const observer = new ResizeObserver(entries => {
-    for (const entry of entries) heights[Number(entry.target.parentElement.dataset.lineIdx)] = entry.contentRect.height
+    for (const entry of entries) heights[Number(entry.target.parentElement.dataset.lineIdx)] = entry.target.getBoundingClientRect().height
     setMinimums()
   })
   spans.forEach(span => observer.observe(span))
@@ -91,6 +94,14 @@ function alignRows(view, source, measure) {
     source.scrollTop = scroller.scrollTop
   }
   const fromSource = () => { scroller.scrollTop = source.scrollTop }
+  // The mobile source is a selectable overlay. Wheel events above a source
+  // passage should scroll the same continuous document as the English rows.
+  const wheel = e => {
+    if (e.ctrlKey) return
+    scroller.scrollTop += e.deltaY
+    e.preventDefault()
+  }
+  if (paired) source.addEventListener('wheel', wheel, { passive: false })
   const fromEditor = () => { source.scrollTop = scroller.scrollTop }
   source.addEventListener('scroll', fromSource)
   scroller.addEventListener('scroll', fromEditor)
@@ -98,6 +109,7 @@ function alignRows(view, source, measure) {
     syncRows,
     destroy() {
       observer.disconnect()
+      source.removeEventListener('wheel', wheel)
       source.removeEventListener('scroll', fromSource)
       scroller.removeEventListener('scroll', fromEditor)
       rows.forEach(row => { row.style.height = '' })
@@ -108,7 +120,7 @@ function alignRows(view, source, measure) {
   }
 }
 
-export default function TranslationEditor({ editorRef, sourceRef, sourceLines, value, onChange, onLine, onKeyDown, matcher, matches, active }) {
+export default function TranslationEditor({ editorRef, sourceRef, sourceLines, value, onChange, onLine, paired, size, mono, onSelection, matcher, matches, active }) {
   const host = useRef(null)
   const callbacks = useRef()
   const alignment = useRef(null)
@@ -118,9 +130,10 @@ export default function TranslationEditor({ editorRef, sourceRef, sourceLines, v
     const view = new EditorView({
       parent: host.current, doc: callbacks.current.value,
       extensions: [
-        theme, lineNumbers(), highlightActiveLineGutter(), EditorView.lineWrapping,
+        theme, lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(),
+        EditorView.contentAttributes.of({ 'aria-label': 'English translation', lang: 'en' }), EditorView.lineWrapping,
         placeholder('No translation content yet.'), history(), keymap.of([...defaultKeymap, ...historyKeymap]),
-        highlights.of([]), spacing.of([]),
+        highlights.of([]), spacing.of([]), typography.of([]),
         EditorView.updateListener.of(update => {
           if (update.docChanged && !update.transactions.some(t => t.annotation(Transaction.remote))) {
             callbacks.current.onChange(update.state.doc.toString())
@@ -142,14 +155,24 @@ export default function TranslationEditor({ editorRef, sourceRef, sourceLines, v
   }, [editorRef])
 
   useLayoutEffect(() => {
+    // A font substitution can change line breaks without changing the pane
+    // width or the source heights. Refresh CodeMirror's layout in that case.
+    const view = editorRef.current
+    view.dispatch({ effects: typography.reconfigure(EditorView.theme({
+      '&': { fontSize: size + 'px', fontFamily: mono ? 'ui-monospace, monospace' : 'Inter, system-ui, sans-serif' },
+    })) })
+    view.requestMeasure(measure.current)
+  }, [editorRef, size, mono])
+
+  useLayoutEffect(() => {
     if (!sourceLines || !sourceRef.current) return
     const view = editorRef.current
-    alignment.current = alignRows(view, sourceRef.current, measure.current)
+    alignment.current = alignRows(view, sourceRef.current, measure.current, paired)
     return () => {
       alignment.current?.destroy()
       alignment.current = null
     }
-  }, [editorRef, sourceRef, sourceLines])
+  }, [editorRef, sourceRef, sourceLines, paired])
 
   useLayoutEffect(() => {
     const view = editorRef.current
@@ -164,5 +187,14 @@ export default function TranslationEditor({ editorRef, sourceRef, sourceLines, v
     editorRef.current.dispatch({ effects: highlights.reconfigure(decorations) })
   }, [editorRef, matcher, matches, active])
 
-  return <div ref={host} onKeyDownCapture={onKeyDown} className="flex-1 min-h-0 bg-slate-950 font-mono text-sm leading-relaxed" />
+  function showSelection() {
+    const view = editorRef.current
+    const selection = view.state.selection.main
+    if (selection.empty) return onSelection(null)
+    const rect = view.coordsAtPos(selection.head)
+    onSelection(rect && { x: rect.left, y: rect.top })
+  }
+  return <div ref={host} onPointerUp={showSelection} onKeyUp={showSelection}
+    onPointerDown={() => onSelection(null)} onScrollCapture={() => onSelection(null)}
+    className="translation-host flex-1 min-h-0 min-w-0" />
 }
