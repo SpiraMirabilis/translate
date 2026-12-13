@@ -240,3 +240,18 @@ def restore(db, book_id, token, apply=False):
             if chapter:
                 db.index_chapter_entities(chapter_id, book_id, chapter["untranslated"], index_rows=index)
     return dict(changes=changes, conflicts=conflicts)
+
+
+def install_chapter_comparisons(conn, cursor, backend, logger):
+    if backend.name != "sqlite":
+        return
+    cursor.execute(
+        """CREATE TABLE IF NOT EXISTS chapter_comparisons (id TEXT PRIMARY KEY, book_id INTEGER REFERENCES books(id) ON DELETE CASCADE,
+            chapter_number INTEGER, title TEXT, source_type TEXT, source_id INTEGER, source TEXT NOT NULL,
+            instructions TEXT, models TEXT NOT NULL, reviewers TEXT NOT NULL, status TEXT NOT NULL,
+            progress TEXT, translations TEXT NOT NULL, reviews TEXT NOT NULL, error TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"""
+    )
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_chapter_comparisons_book ON chapter_comparisons(book_id,created_at)")
+    if "owner" not in {row[1] for row in cursor.execute("PRAGMA table_info(chapter_comparisons)")}:
+        cursor.execute("ALTER TABLE chapter_comparisons ADD COLUMN owner TEXT")

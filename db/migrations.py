@@ -1328,7 +1328,7 @@ def _m044_revision_identity(conn, cursor, backend, logger):
     """)
 
 
-from db.editorial import install as _m045_editorial
+from db.editorial import install as _m045_editorial, install_chapter_comparisons
 
 
 MIGRATIONS = [
@@ -1377,6 +1377,7 @@ MIGRATIONS = [
     Migration(43, "api_calls_cache_and_thinking_tokens", _m043_api_calls_cache_and_thinking_tokens),
     Migration(44, "chapter_revision_identity", _m044_revision_identity),
     Migration(45, "editorial", _m045_editorial),
+    Migration(46, "chapter_comparisons", install_chapter_comparisons),
 ]
 
 

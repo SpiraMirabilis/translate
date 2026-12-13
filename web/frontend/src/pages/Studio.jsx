@@ -1,15 +1,17 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArchiveRestore, History, ListChecks, GitCompare, Send, RefreshCw } from 'lucide-react'
+import { ArchiveRestore, History, ListChecks, Columns2, GitCompare, Send, RefreshCw } from 'lucide-react'
 import { api } from '../services/api'
 import BookPicker from '../components/BookPicker'
+import ChapterTrials from '../components/ChapterTrials'
 
 const tabs = {
   inbox: ['Recovery', ArchiveRestore],
   history: ['History', History],
   review: ['Continuity', ListChecks],
-  cases: ['Compare', GitCompare],
+  trials: ['Compare chapters', Columns2],
+  cases: ['Compare passages', GitCompare],
   releases: ['Releases', Send],
 }
 
@@ -455,6 +457,8 @@ export default function Studio() {
   const query = useQuery({
     queryKey: ['studio', path],
     queryFn: () => api.studio(path),
+    refetchInterval: (q) =>
+      tab === 'trials' && q.state.data?.history.some((item) => item.status === 'running') ? 10000 : false,
     enabled: !!book || tab === 'inbox',
   })
   const navigate = (pos = 0, t = tab, b = book) => {
@@ -477,7 +481,7 @@ export default function Studio() {
       setBusy(false)
     }
   }
-  const Page = { inbox: Recovery, history: Journal, review: Continuity, cases: Compare, releases: Releases }[tab]
+  const Page = { inbox: Recovery, history: Journal, review: Continuity, trials: ChapterTrials, cases: Compare, releases: Releases }[tab]
   const step = tab === 'review' ? 40 : 50
   const error = query.error || books.error
   return (

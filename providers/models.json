@@ -128,6 +128,7 @@
       "class": "ClaudeCodeProvider",
       "default_model": "sonnet",
       "models": [
+        "fable",
         "sonnet",
         "opus",
         "haiku",
@@ -142,6 +143,7 @@
       "class": "CodexProvider",
       "default_model": "gpt-6.1-sol",
       "models": [
+        "gpt-6.3-astra",
         "gpt-6.2-sol",
         "gpt-6.2-astra",
         "gpt-6.1-sol",

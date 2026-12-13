@@ -4,11 +4,12 @@ import json
 import unicodedata
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from db import editorial, recovery, continuity, releases, comparison
 from web.api import deps
+from web.services import chapter_comparison
 
 router = APIRouter(prefix="/api/studio")
 
@@ -249,3 +250,59 @@ def compare(book: int, case_id: int, req: Run):
         return comparison.run(db, case, req)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+class ChapterTrial(BaseModel):
+    source_type: Literal["queue", "chapter"]
+    source_id: int = Field(gt=0)
+    models: list[str] = Field(min_length=2, max_length=8)
+    reviewers: list[str] = Field(min_length=1, max_length=2)
+    approve_charge: Literal[True]
+
+
+@router.get("/{book}/trials")
+def trials(book: int):
+    from providers.factory import get_factory
+
+    deps.get_book_or_404(book)
+    db = database()
+    factory = get_factory()
+    return {
+        "queue": [dict(id=q["id"], chapter=q["chapter_number"], title=q["title"])
+                  for q in db.list_queue(book)],
+        "chapter": db.list_chapter_titles(book, include_ids=True),
+        "models": [f"{name}:{model}" for name, cfg in factory.config["providers"].items()
+                   for model in cfg.get("models", [])],
+        "reviewers": chapter_comparison.REVIEWERS,
+        "history": chapter_comparison.read(db, book),
+    }
+
+
+@router.post("/{book}/trials", status_code=202)
+def start_trial(book: int, req: ChapterTrial, tasks: BackgroundTasks):
+    from providers.factory import get_factory
+
+    deps.get_book_or_404(book)
+    factory = get_factory()
+    if (len(set(req.models)) != len(req.models)
+            or len(set(req.reviewers)) != len(req.reviewers)
+            or not set(req.reviewers).issubset(chapter_comparison.REVIEWERS)):
+        raise HTTPException(422, "Choose distinct translators and supported reviewers.")
+    for spec in req.models:
+        provider, _, model = spec.partition(":")
+        if provider not in factory.config["providers"] or model not in factory.get_supported_models(provider):
+            raise HTTPException(422, "Choose translation models from the provider list.")
+    try:
+        return chapter_comparison.start(database(), book, req, tasks)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/{book}/trials/{run_id}")
+def trial(book: int, run_id: str):
+    rows = chapter_comparison.read(database(), book, run_id)
+    if not rows:
+        raise HTTPException(404, "Comparison not found.")
+    return rows[0]
