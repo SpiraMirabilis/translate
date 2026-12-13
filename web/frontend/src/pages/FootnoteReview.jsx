@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ExternalLink, Search, X } from 'lucide-react'
 import { api } from '../services/api'
+import { useLocalStorage } from '../hooks/useLocalStorage'
 import { useSite } from '../App'
 import FootnoteEdit from './FootnoteEdit'
 
@@ -18,7 +19,6 @@ const queues = {
   all: ['All', () => true],
 }
 const labels = { applied: 'Unreviewed', pending: 'Pending', accepted: 'Kept', rejected: 'Rejected' }
-const pageSize = 40
 
 export default function FootnoteReview() {
   const { bookId } = useParams()
@@ -33,6 +33,9 @@ function Review({ bookId }) {
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState(new Set())
   const [editing, setEditing] = useState(null)
+  const [pageSize, setPageSize] = useLocalStorage('footnotes.pageSize', 40)
+  const [showAll, setShowAll] = useLocalStorage('footnotes.showAll', false)
+  const [sizeInput, setSizeInput] = useState(String(pageSize))
   const [limit, setLimit] = useState(pageSize)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -67,7 +70,15 @@ function Review({ bookId }) {
         .some(v => v?.toLowerCase().includes(q))
     })
   }, [data, queue, filter, search, issues])
-  const shown = matches.slice(0, limit)
+  const shown = showAll ? matches : matches.slice(0, limit)
+  function resize(size, all) {
+    setPageSize(size)
+    setShowAll(all)
+    setLimit(size)
+    if (!all && selected.size) {
+      setSelected(new Set(matches.slice(0, size).filter(r => selected.has(r.id)).map(r => r.id)))
+    }
+  }
   const chosen = matches.filter(r => selected.has(r.id))
   const locked = busy || editing !== null
   function resetFilters(next) {
@@ -156,6 +167,24 @@ function Review({ bookId }) {
           <option value="first">First mentions only</option>
           {(issues.size > 0 || filter === 'issues') && <option value="issues">Placement issues</option>}
         </select>
+        <div className="flex items-center gap-3 text-sm text-slate-300">
+          <label className="flex items-center gap-2">Per page
+            <input className="input w-24 disabled:opacity-50" type="number" inputMode="numeric"
+                   min="1" step="1" disabled={locked || showAll} value={sizeInput}
+                   onChange={e => {
+                     const size = e.target.valueAsNumber
+                     setSizeInput(e.target.value)
+                     if (Number.isSafeInteger(size) && size > 0) resize(size, false)
+                   }}
+                   onBlur={() => setSizeInput(String(pageSize))}
+                   onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} />
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={showAll} disabled={locked}
+                   onChange={e => resize(pageSize, e.target.checked)} />
+            Show all
+          </label>
+        </div>
       </div>
       <p className="text-xs text-slate-400 mb-2">Keep tries to place each note and keeps it even if placement fails. Place selected keeps only successful new placements.</p>
       <div className="sticky top-12 md:top-0 bg-[#0c1423] z-10 py-2 space-y-2">
@@ -186,7 +215,7 @@ function Review({ bookId }) {
       </div>
       {isPending ? <div className="desk-empty">Loading suggestions…</div> : error ? <div role="alert">{error.message}</div>
         : !shown.length && <div className="desk-empty">No suggestions in this view.
-          <button className="btn-ghost ml-2" onClick={() => resetFilters('all')}>Show all</button>
+          <button className="btn-ghost ml-2" onClick={() => resetFilters('all')}>Clear filters</button>
         </div>}
       {shown.map((r, i) => (
         <section key={r.id} className="mb-2">

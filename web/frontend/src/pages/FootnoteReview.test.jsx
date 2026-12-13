@@ -15,10 +15,10 @@ vi.mock('../services/api', () => ({ api: {
   footnoteContext: async () => ({ lines: ['A jade gate.'], source_index: 0 }),
 } }))
 
-afterEach(() => { cleanup(); vi.clearAllMocks() })
+afterEach(() => { cleanup(); localStorage.clear(); vi.clearAllMocks() })
 
-async function mount() {
-  const rows = ['jade gate', 'red thread'].map((term_en, i) => ({
+async function mount(extra = 0) {
+  const rows = ['jade gate', 'red thread', ...Array.from({ length: extra }, (_, i) => 'term ' + i)].map((term_en, i) => ({
     id: i + 1, chapter_number: i + 1, term_en, status: 'pending', body: 'Example note', dup: i === 1,
   }))
   api.listFootnoteCandidates.mockImplementation(async () => ({ candidates: rows.map(r => ({ ...r })) }))
@@ -70,4 +70,36 @@ it('submits the edited anchor and approval together', async () => {
     status: 'accepted', term_en: 'gate', body: 'Example note',
   })
   await screen.findByText(/1 kept/)
+})
+
+it('supports arbitrary page sizes, incremental loading and all filtered matches', async () => {
+  await mount(41)
+  expect(screen.getByText('Select 40 shown')).toBeTruthy()
+  const size = screen.getByLabelText('Per page')
+  fireEvent.change(size, { target: { value: '7' } })
+  expect(screen.getByText('Select 7 shown')).toBeTruthy()
+  fireEvent.click(screen.getByText(/Show more/))
+  expect(screen.getByText('Select 14 shown')).toBeTruthy()
+  fireEvent.click(screen.getByLabelText('Show all'))
+  expect(screen.getByText('Select 43 shown')).toBeTruthy()
+  expect(screen.queryByText(/Show more/)).toBeNull()
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'term' } })
+  expect(screen.getByText('Select 41 shown')).toBeTruthy()
+  cleanup()
+  await mount(41)
+  expect(screen.getByText('Select 43 shown')).toBeTruthy()
+  fireEvent.click(screen.getByText('term 40'))
+  fireEvent.click(screen.getByLabelText('Show all'))
+  expect(screen.getByText('Select 7 shown')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Place selected' })).toBeNull()
+})
+
+it('restores the last valid size when an invalid entry loses focus', async () => {
+  await mount()
+  const size = screen.getByLabelText('Per page')
+  for (const value of ['', '0', '-1', '1.5']) {
+    fireEvent.change(size, { target: { value } })
+    fireEvent.blur(size)
+    expect(size.value).toBe('40')
+  }
 })
