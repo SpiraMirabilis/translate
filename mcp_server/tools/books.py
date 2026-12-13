@@ -37,6 +37,32 @@ def content_lines(value) -> list[str]:
 
 def register(mcp) -> None:
 
+    @tool(mcp, "t9_list_continuity_warnings", "List Studio continuity warnings",
+          read_only=True, review_only=True)
+    def t9_list_continuity_warnings(
+        book_id: int,
+        chapters: Annotated[str, Field(min_length=1, description="Chapter number or inclusive range, e.g. '7' or '7-12'")],
+        show_exceptions: bool = False,
+        offset: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(ge=1, le=40)] = 40,
+    ) -> str:
+        """List potential continuity errors from Studio for post-translation review.
+        Accepted exceptions are hidden unless show_exceptions is true. Lines are
+        1-based. Pass next_offset as offset for more matching saved chapters.
+        Sequence and source-order warnings for the entire selection appear on page one.
+        """
+        from db.continuity import review
+
+        db = get_db()
+        require_book(db, book_id)
+        result = review(db, book_id, offset, limit, chapter_filter=chapter_predicate(chapters))
+        return json_out({
+            "book_id": book_id,
+            "chapters": result["chapters"],
+            "warnings": [w for w in result["warnings"] if show_exceptions or not w["reason"]],
+            "next_offset": result["next"],
+        })
+
     @tool(mcp, "t9_list_books", "List books", read_only=True)
     def t9_list_books(
         query: Annotated[Optional[str], Field(description="Case-insensitive substring of the title (or an exact id)")] = None,

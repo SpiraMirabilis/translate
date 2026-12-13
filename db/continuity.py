@@ -166,20 +166,26 @@ def recent_review(db, offset, limit=10):
     return dict(chapters=results, offset=offset, next=offset + limit if len(page) > limit else None)
 
 
-def review(db, book_id, offset, limit=40):
+def review(db, book_id, offset, limit=40, *, chapter_filter=None):
     hold, ignored = policy(db, book_id)
     summaries = db.list_chapters(book_id)
     now = datetime.now().isoformat()
     numbers = [ch["chapter"] for ch in summaries]
     public = [ch["chapter"] for ch in summaries if ch["published_at"] and ch["published_at"] <= now]
-    rows = db.get_chapters_bulk(
-        book_id, numbers[max(0, offset - 1) : offset + limit], include_untranslated=True
-    )
-    previous = rows.pop(0)["content"] if offset and rows else []
+    selected = numbers if chapter_filter is None else [n for n in numbers if chapter_filter(n)]
+    page = selected[offset : offset + limit]
+    # Repetition is relative to book order, even for disjoint chapter selections.
+    preceding = dict(zip(numbers[1:], numbers))
+    needed = set(page) | {preceding[n] for n in page if n in preceding}
+    chapters = {ch["chapter"]: ch for ch in db.get_chapters_bulk(
+        book_id, needed, include_untranslated=True
+    )}
+    rows = [chapters[n] for n in page if n in chapters]
     with db._conn() as conn:
         anchors, names = _references(conn, [row["id"] for row in rows])
     warnings = []
     for ch in rows:
+        previous = chapters.get(preceding.get(ch["chapter"]), {}).get("content", [])
         warnings.extend(
             findings(
                 ch["chapter"],
@@ -190,14 +196,14 @@ def review(db, book_id, offset, limit=40):
                 previous=previous,
             )
         )
-        previous = ch["content"]
     scrape = db.get_book_scrape(book_id, include_toc=True)
     toc = (scrape.get("last_toc") or {}).get("chapters") or []
     if offset == 0:
         from scrape_sync import title_number
 
         def gap(n, message):
-            warnings.append(_gap(n, message))
+            if chapter_filter is None or chapter_filter(n):
+                warnings.append(_gap(n, message))
 
         for label, sequence in [("Saved", numbers), ("Public", public)]:
             for a, b in zip(sequence, sequence[1:]):
@@ -225,7 +231,8 @@ def review(db, book_id, offset, limit=40):
         source=len(toc),
         warnings=warnings,
         offset=offset,
-        next=offset + limit if offset + limit < len(numbers) else None,
+        next=offset + limit if offset + limit < len(selected) else None,
+        **({"chapters": page} if chapter_filter is not None else {}),
     )
 
 
