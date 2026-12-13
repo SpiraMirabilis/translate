@@ -3,7 +3,8 @@
 # skips the entrypoint; run as root, codex would leave root-owned files in
 # CODEX_HOME — which may be the host's own ~/.codex, bind-mounted. So as
 # root, run it as whoever owns CODEX_HOME (the same user the app runs as).
-BIN=/usr/local/lib/codex/codex
+BIN=/data/harnesses/codex
+[ -x "$BIN" ] || { echo "Install codex in T9 Settings → Providers first." >&2; exit 1; }
 if [ "$(id -u)" = "0" ]; then
     uid=$(stat -c %u "${CODEX_HOME:-/data/codex}" 2>/dev/null || echo 0)
     gid=$(stat -c %g "${CODEX_HOME:-/data/codex}" 2>/dev/null || echo 0)

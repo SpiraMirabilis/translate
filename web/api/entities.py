@@ -592,6 +592,8 @@ def get_advice(req: AdviceRequest):
                 chapter = job.chapter_number
                 model = review.get("advice_model")
                 context = review.get("context") or []
+    from web.api.harnesses import require_models
+    require_models(model or _translator.config.advice_model)
     try:
         return _translator.get_translation_options(
             node, context, instructions=req.instructions.strip(), book_id=book_id,

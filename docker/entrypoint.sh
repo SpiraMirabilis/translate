@@ -6,7 +6,7 @@
 set -e
 
 DATA=/data
-SUBDIRS="covers illustrations epub_cache output logs sitemaps scraper"
+SUBDIRS="covers illustrations epub_cache output logs sitemaps scraper harnesses claude"
 
 if [ "$(id -u)" = "0" ]; then
     mkdir -p "$DATA"
@@ -39,6 +39,9 @@ if [ "$(id -u)" = "0" ]; then
     # through a symlink (chmod as root would follow it). codex is left as it
     # was: a mounted ~/.codex arrives as a real directory.
     [ "$(owner %a "$DATA/codex")" = "700" ] || [ "$(owner %u "$DATA/codex")" != "$uid" ] || chmod 700 "$DATA/codex"
+    if [ ! -L "$DATA/claude" ] && [ "$(owner %u "$DATA/claude")" = "$uid" ]; then
+        chmod 700 "$DATA/claude"
+    fi
     if [ ! -L "$DATA/agy" ]; then
         [ "$(owner %a "$DATA/agy")" = "700" ] || [ "$(owner %u "$DATA/agy")" != "$uid" ] || chmod 700 "$DATA/agy"
     fi

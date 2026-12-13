@@ -68,6 +68,8 @@ def set_api_key(provider_name: str, req: ApiKeyRequest):
 @router.post("/providers/{provider_name}/test")
 def test_api_key(provider_name: str):
     """Quick test: try to instantiate the provider (checks key format / connectivity)."""
+    from web.api.harnesses import require_models
+    require_models(provider_name + ":")
     try:
         factory = get_factory()
         resolved = factory._resolve_provider_name(provider_name)

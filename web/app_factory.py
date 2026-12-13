@@ -504,7 +504,9 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         )
         app.include_router(translation.router)
         app.include_router(books.router)
-        from web.api import studio
+        from web.api import codex_login, harnesses, studio
+        app.include_router(harnesses.router)
+        app.include_router(codex_login.router)
         app.include_router(studio.router)
         app.include_router(revisions.router)
         app.include_router(grammar.router)
