@@ -187,6 +187,7 @@ class CreateCommentReq(ReplyReq):
 
 
 class TopicReq(PostReq):
+    book_id: Optional[int] = Field(default=None, gt=0, le=2147483647)
     category: Category = "general"
     title: str = Field(min_length=1, max_length=120)
 
@@ -286,7 +287,8 @@ def _title(value):
 
 @board.post("")
 async def create_topic(req: TopicReq, request: Request, background: BackgroundTasks):
-    return await _submit(req, request, background, title=_title(req.title), category=req.category)
+    return await _submit(req, request, background, title=_title(req.title),
+                         category=req.category, book_id=req.book_id)
 
 
 @board.post("/{topic_id}/replies")
@@ -317,6 +319,9 @@ async def _submit(req, request, background, **target):
     if not ip:
         ip = "unknown"
     _rate_check(ip, uuid)
+
+    if isinstance(req, TopicReq) and req.book_id is not None:
+        await asyncio.to_thread(_require_forum_book, req.book_id)
 
     # Preconditions & trust check off the event loop
     if isinstance(req, CreateCommentReq):
@@ -365,6 +370,22 @@ async def _submit(req, request, background, **target):
     return {"comment": _shape_public(inserted, uuid), "status": "ok"}
 
 
+def _comment_for_write(comment_id):
+    existing = _db.get_comment(comment_id)
+    if not existing:
+        raise HTTPException(404, "Comment not found.")
+    if existing.get("topic_id"):
+        topic = _db.get_topic(existing["topic_id"])
+        if not topic:
+            raise HTTPException(404, "Comment not found.")
+        return existing, topic
+    if not _public_book_or_none(existing["book_id"]):
+        raise HTTPException(404, "Comment not found.")
+    if not _db.get_book_comments_enabled(existing["book_id"]):
+        raise HTTPException(403, "Comments are disabled for this book.")
+    return existing, None
+
+
 @router.put("/{comment_id}")
 def edit_comment(
     comment_id: int,
@@ -382,13 +403,7 @@ def edit_comment(
     ip = client_ip(request) or "unknown"
     _rate_check(ip, viewer)
 
-    existing = _db.get_comment(comment_id)
-    if not existing:
-        raise HTTPException(status_code=404, detail="Comment not found.")
-    if not existing.get("topic_id") and not _public_book_or_none(existing["book_id"]):
-        raise HTTPException(status_code=404, detail="Comment not found.")
-    if not existing.get("topic_id") and not _db.get_book_comments_enabled(existing["book_id"]):
-        raise HTTPException(status_code=403, detail="Comments are disabled for this book.")
+    existing, _ = _comment_for_write(comment_id)
     if existing["status"] == "deleted":
         raise HTTPException(status_code=410, detail="Comment has been removed.")
     # Constant-time UUID compare
@@ -437,13 +452,7 @@ def delete_comment(
     ip = client_ip(request) or "unknown"
     _rate_check(ip, viewer)
 
-    existing = _db.get_comment(comment_id)
-    if not existing:
-        raise HTTPException(status_code=404, detail="Comment not found.")
-    if not existing.get("topic_id") and not _public_book_or_none(existing["book_id"]):
-        raise HTTPException(status_code=404, detail="Comment not found.")
-    if not existing.get("topic_id") and not _db.get_book_comments_enabled(existing["book_id"]):
-        raise HTTPException(status_code=403, detail="Comments are disabled for this book.")
+    existing, topic = _comment_for_write(comment_id)
     if existing["status"] == "deleted":
         return {"status": "ok"}  # idempotent
     if not owns(existing, viewer):
@@ -451,7 +460,7 @@ def delete_comment(
             raise HTTPException(status_code=403, detail="Not authorized to delete this comment.")
         if existing.get("book_id") and not _chapter_visible_for_comments(existing["book_id"], existing["chapter_number"]):
             raise HTTPException(404, "Comment not found.")
-        if existing.get("topic_id") and _db.get_topic(existing["topic_id"])["status"] not in ("approved", "deleted"):
+        if topic and topic["status"] not in ("approved", "deleted"):
             raise HTTPException(404, "Comment not found.")
 
     _db.update_comment(comment_id, soft_delete=True)
@@ -537,9 +546,17 @@ def _board_viewer(request, response):
     return (account_key(account) if account else _viewer_uuid(request.headers.get("X-Commenter-UUID"))), account
 
 
+def _require_forum_book(book_id):
+    book = _db.get_forum_book(book_id)
+    if not book:
+        raise HTTPException(404, "Book forum unavailable.")
+    return book
+
+
 def _topic_fields(row):
     return {
         "id": row["id"], "opening_id": row["opening_id"], "category": row["category"],
+        "book": {"id": row["book_id"], "title": row["book_title"]} if row["book_id"] else None,
         "title": "[Removed topic]" if row["status"] == "deleted" else row["title"],
         "locked": bool(row["locked"]), "pinned": bool(row["pinned"]),
         "created_at": row["created_at"],
@@ -548,12 +565,16 @@ def _topic_fields(row):
 
 @board.get("")
 def topics(request: Request, response: Response, category: Optional[Category] = None,
+           book_id: Optional[int] = Query(None, gt=0, le=2147483647),
            page: int = Query(1, ge=1, le=1000000)):
     viewer, account = _board_viewer(request, response)
-    rows = _db.list_topics(viewer, page, category)
+    if category and book_id:
+        raise HTTPException(400, "Choose a category or a book forum.")
+    book = _require_forum_book(book_id) if book_id else None
+    rows = _db.list_topics(viewer, page, category, book_id)
     items = [{**_topic_fields(r), "author": public_author(r), "replies": r["replies"],
               "activity": r["activity"], "last_id": r["last_id"]} for r in rows[:25]]
-    return {"topics": items, "page": page, "has_next": len(rows) > 25, "viewer": _viewer_meta(viewer, account)}
+    return {"book": book, "topics": items, "page": page, "has_next": len(rows) > 25, "viewer": _viewer_meta(viewer, account)}
 
 
 @board.get("/{topic_id}")

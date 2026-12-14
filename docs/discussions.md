@@ -4,6 +4,12 @@ The **Discussion** link opens `/library/discussions`. General, Requests and Site
 
 Guests keep their browser identity, private email and four-character fingerprint across book, chapter and discussion posts. The same Turnstile configuration, trust, posting limits, bans and moderation queue apply. A guest's name or fingerprint does not establish an account identity. Only a server-issued **Moderator** badge identifies a moderator.
 
+## Book forums
+
+Every public book with comments enabled has a **Book forum** link beside **Comments** on its detail page. The same link in the chapter comment composer opens a new tab so the reader can keep a draft. The existing book and chapter comments stay separate.
+
+The forum at `/library/discussions?book_id=ID` shows only that book’s topics. **All topics** includes them with a link to their book forum. The site-wide categories stay separate, and there is no directory of books on the board. Making a book private or disabling comments hides its forum and topics until it is enabled again. Deleting a book removes its forum posts.
+
 ## Provision a moderator
 
 1. On the private admin site open **Comments → Moderators**. Enter the public display name and private notification email, then choose **Add moderator**.
@@ -19,13 +25,13 @@ Provisioning reserves the moderator's display name immediately, including for di
 
 - Use **Remove** beside a public post to hide its contents behind a placeholder. Moderators can edit their own posts. Removing an opening post hides the title and preserves visible replies. Topics with no remaining visible content disappear.
 - **Comments → Deleted** retains the body and topic title for admins after soft deletion. **Restore and approve** republishes the post. Earlier deletions that overwrote the text with `[removed]` have no original text to restore. Hard deletion permanently removes the record.
-- Open a topic to change its category, pin it above other topics, or lock replies. **Move thread** transfers a reply and its descendants to another topic by topic ID. **Split thread** uses that reply as the opening post of a new topic in the same category. Post links and notification links follow moved replies.
+- Pin a topic or lock replies in any forum. Site-wide topics can also change category. **Move thread** transfers a reply and its descendants to another topic by topic ID. **Split thread** uses that reply as the opening post of a new topic in the same category or book forum. Post links and notification links follow moved replies.
 - Use **Comments → Discussion Board only** in admin for the moderation queue. Approvals, bans, permanent deletion and account provisioning stay in admin.
 - Replies are nested with up to five levels. The board shows 25 topics per page. A topic shows 50 replies per page plus its opening post and any ancestors needed for context.
 
 ## Deployment
 
-Deploy the frontend and both backend processes together. Back up the database before startup. Migration 49 extends comments with a topic reference and allows book-independent posts. SQLite rebuilds the comments table, so allow room for a copy and its indexes. Migration 50 creates community accounts and sessions. No moderators are created automatically. Public-library availability gates both the board and public account endpoints. Keep the existing Turnstile and reply email settings.
+Deploy the frontend and both backend processes together. Back up the database before startup. Migration 49 extends comments with a topic reference and allows book-independent posts. SQLite rebuilds the comments table, so allow room for a copy and its indexes. Migration 50 creates community accounts and sessions. Migration 51 repairs early category schemas. Migration 52 associates topics with books and leaves existing topics on the site-wide board. No moderators are created automatically. Public-library availability gates both the board and public account endpoints. Keep the existing Turnstile and reply email settings.
 
 ## Future reader registration design
 

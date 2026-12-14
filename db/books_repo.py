@@ -750,6 +750,10 @@ class BooksRepo:
                 # Enable foreign key constraints
                 self.backend.enable_foreign_keys(conn)
                 
+                # Forum posts belong to topics, not chapters. Remove them
+                # before deleting the book cascades to its topics.
+                cursor.execute("DELETE FROM comments WHERE topic_id IN "
+                               "(SELECT id FROM discussion_topics WHERE book_id=?)", (book_id,))
                 # Delete book (will cascade to chapters)
                 cursor.execute("DELETE FROM books WHERE id = ?", (book_id,))
                 

@@ -6,7 +6,7 @@ import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useSite } from '../App'
 import { getPublicTheme } from '../components/library/theme'
 import { libraryHome } from '../lib/libraryHome'
-import { categories, commentRequest, commentTheme, loadIdentity } from '../lib/comments'
+import { bookForumLink, categories, commentRequest, commentTheme, loadIdentity } from '../lib/comments'
 import { relativeTime } from '../lib/relativeTime'
 import PublicFooter from '../components/library/PublicFooter'
 import ModeratorSession from '../components/ModeratorSession'
@@ -17,6 +17,14 @@ const home = '/library/discussions'
 const board = '/api/public/discussions'
 const categoryLink = id => id ? `${home}?category=${id}` : home
 
+const forumLink = topic => topic.book ? bookForumLink(topic.book.id) : categoryLink(topic.category)
+
+function ForumLabel({ topic, t }) {
+  return <Link to={forumLink(topic)} className={`font-medium [overflow-wrap:anywhere] ${t.link}`}>
+    {topic.book ? topic.book.title : categories[topic.category]}
+  </Link>
+}
+
 function Flags({ topic }) {
   return <>
     {topic.pinned && <Pin size={15} aria-label="Pinned" className="inline mr-2 text-indigo-500" />}
@@ -24,7 +32,7 @@ function Flags({ topic }) {
   </>
 }
 
-function TopicList({ topics, t }) {
+function TopicList({ topics, t, book }) {
   if (!topics.length) return <p className={`py-16 text-center ${t.subtleText}`}>No topics here yet. Start the conversation.</p>
   return <div className={`border rounded-xl overflow-hidden ${t.panelBorder} ${t.panelBg}`}>
     <div className={`hidden sm:grid grid-cols-[1fr_6rem_8rem] px-5 py-3 text-xs font-medium ${t.panelSurface} ${t.subtleText}`}>
@@ -37,7 +45,7 @@ function TopicList({ topics, t }) {
             <Flags topic={topic} />{topic.title}
           </Link>
           <div className={`mt-1.5 flex flex-wrap gap-x-2 items-center text-xs ${t.subtleText}`}>
-            <Link to={categoryLink(topic.category)} className={`font-medium ${t.link}`}>{categories[topic.category]}</Link>
+            {!book && <ForumLabel topic={topic} t={t} />}
             {topic.author.moderator && <span className="rounded bg-indigo-600 text-white px-1.5 py-0.5">Moderator</span>}
             <span className="break-all">{topic.author.display_name} {topic.author.fingerprint && <span className="font-mono opacity-75">#{topic.author.fingerprint}</span>}</span>
           </div>
@@ -52,7 +60,8 @@ function TopicList({ topics, t }) {
 export default function Discussions() {
   const { topicId } = useParams()
   const [params] = useSearchParams()
-  const category = topicId ? null : params.get('category')
+  const bookId = topicId ? null : params.get('book_id')
+  const category = topicId || bookId ? null : params.get('category')
   const post = topicId && params.get('post')
   const page = params.get('page') || '1'
   const navigate = useNavigate()
@@ -65,6 +74,7 @@ export default function Discussions() {
   const composer = useRef(null)
   const uuid = loadIdentity()?.uuid
   const query = new URLSearchParams({ page })
+  if (bookId) query.set('book_id', bookId)
   if (category) query.set('category', category)
   if (post) query.set('post', post)
   const path = `${board}${topicId ? '/' + topicId : ''}?${query}`
@@ -74,9 +84,10 @@ export default function Discussions() {
     staleTime: 0, retry: false, gcTime: 0,
   })
   const topic = data?.topic
-  const title = topic?.title || 'Discussion Board'
-  const base = topic ? `${home}/${topic.id}` : categoryLink(category)
-  const pageLink = n => `${base}${category ? '&' : '?'}page=${n}`
+  const book = data?.book
+  const title = topic?.title || book?.title || (bookId ? 'Book forum' : 'Discussion Board')
+  const base = topic ? `${home}/${topic.id}` : bookId ? bookForumLink(bookId) : categoryLink(category)
+  const pageLink = n => `${base}${category || bookId ? '&' : '?'}page=${n}`
 
   useEffect(() => {
     document.title = `${title} — ${public_site_name}`
@@ -107,7 +118,7 @@ export default function Discussions() {
     await commentRequest('DELETE', `/api/public/comments/${id}`, null, uuid)
     setReply(null)
     const result = await refetch()
-    if (result.error) navigate(categoryLink(topic.category))
+    if (result.error) navigate(forumLink(topic))
   }
   const account = data?.viewer.account
   const canModerate = account?.role === 'moderator'
@@ -133,8 +144,8 @@ export default function Discussions() {
   return <div className={`min-h-screen ${theme.bg} ${theme.text}`}>
     <header className={`border-b ${t.headerBg} ${t.headerBorder}`}>
       <div className="max-w-4xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
-        <Link to={topicId ? home : libraryHome()} className={`inline-flex items-center gap-2 text-sm ${t.link}`}>
-          <ArrowLeft size={16} /> {topicId ? 'Discussion Board' : 'Library'}
+        <Link to={topicId || bookId ? home : libraryHome()} className={`inline-flex items-center gap-2 text-sm ${t.link}`}>
+          <ArrowLeft size={16} /> {topicId || bookId ? 'Discussion Board' : 'Library'}
         </Link>
         <div className={`flex gap-1 rounded-lg p-1 ${t.toggleBg}`}>
           {Object.entries({ light: Sun, sepia: Sunset, dark: Moon }).map(([mode, Icon]) =>
@@ -152,7 +163,13 @@ export default function Discussions() {
           await refetch()
         }} />
       </div>}
-      {topic && <Link className={`text-sm ${t.link}`} to={categoryLink(topic.category)}>{categories[topic.category]}</Link>}
+      {book && <div className={`flex items-center gap-3 text-sm ${t.subtleText}`}>
+        <span>Book forum</span>
+        <Link className={t.link} to={`/library/book/${book.id}`}>Book details</Link>
+      </div>}
+      {topic && <div className={`text-sm ${t.subtleText}`}>
+        {topic.book && 'Book forum · '}<ForumLabel topic={topic} t={t} />
+      </div>}
       <div className="flex flex-wrap gap-3 items-center justify-between mb-6 mt-2">
         <h1 className={`font-serif text-2xl sm:text-3xl font-semibold [overflow-wrap:anywhere] ${t.title}`}>
           {topic ? <Flags topic={topic} /> : <MessagesSquare size={24} className={`inline mr-3 ${t.accentText}`} />}{title}
@@ -160,7 +177,7 @@ export default function Discussions() {
         {!topicId && !creating && data && <button onClick={() => setCreating(true)}
           className="rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 px-4 py-2 text-sm font-medium inline-flex items-center gap-1"><Plus size={16} />New topic</button>}
       </div>
-      {!topicId && <nav aria-label="Categories" className={`flex gap-x-5 gap-y-2 flex-wrap mb-5 text-sm ${t.subtleText}`}>
+      {!topicId && !bookId && <nav aria-label="Categories" className={`flex gap-x-5 gap-y-2 flex-wrap mb-5 text-sm ${t.subtleText}`}>
         {Object.entries({ '': 'All topics', ...categories }).map(([key, name]) =>
           <Link key={key} to={categoryLink(key)} aria-current={(category || '') === key ? 'page' : undefined}
             className={`pb-1 hover:underline ${(category || '') === key ? 'border-b-2 border-indigo-500 font-semibold ' + t.title : ''}`}>{name}</Link>)}
@@ -168,15 +185,15 @@ export default function Discussions() {
       {error ? <p role="alert">{error.message} <button className={t.link} onClick={() => refetch()}>Retry</button></p> : !data ? <p>Loading…</p> : <>
         {topic && canModerate && <div className={`flex flex-wrap items-center gap-4 mb-5 text-sm ${t.link}`}>
           <span className={t.subtleText}>Topic #{topic.id}</span>
-          <select aria-label="Topic category" className={`rounded border p-1 ${t.inputBorder} ${t.inputBg} ${t.inputText}`}
+          {!topic.book && <select aria-label="Topic category" className={`rounded border p-1 ${t.inputBorder} ${t.inputBg} ${t.inputText}`}
             value={topic.category} onChange={e => controls({ category: e.target.value })}>
             {Object.entries(categories).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-          </select>
+          </select>}
           <button onClick={() => controls({ pinned: !topic.pinned })}>{topic.pinned ? 'Unpin' : 'Pin'} topic</button>
           <button onClick={() => controls({ locked: !topic.locked })}>{topic.locked ? 'Unlock' : 'Lock'} topic</button>
         </div>}
-        {creating && <div className="mb-5"><CommentForm {...form} newTopic defaultCategory={category || 'general'} onCancel={() => setCreating(false)} /></div>}
-        {!topic ? <TopicList topics={data.topics} t={t} /> :
+        {creating && <div className="mb-5"><CommentForm {...form} newTopic bookId={book?.id} defaultCategory={category || 'general'} onCancel={() => setCreating(false)} /></div>}
+        {!topic ? <TopicList topics={data.topics} t={t} book={book} /> :
           <CommentTree theme={form.theme} comments={data.comments.map(c => c.id === topic.opening_id ? { ...c, topicTitle: topic.title } : c)}
             onReply={topic.locked ? null : setReply} onEdit={edit} onDelete={remove} />}
         {(data.page > 1 || data.has_next) && <nav aria-label="Pages" className={`flex justify-center gap-5 my-6 text-sm ${t.link}`}>

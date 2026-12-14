@@ -136,7 +136,8 @@ class CommentsRepo(DiscussionsRepo, CommunityRepo):
             cursor = self._board_cursor(conn, write=True)
             self.check_display_name(cursor, display_name, data.get('account_id'))
             if title is not None:
-                topic_id = self._start_topic(cursor, title, now, data.get('category', 'general'))
+                topic_id = self._start_topic(cursor, title, now, data.get('category', 'general'),
+                                             data.get('book_id'))
                 parent_id = None
             elif board:
                 parent_id, depth, root_id = self._reply_parent(cursor, topic_id, parent_id, uuid)
@@ -247,9 +248,11 @@ class CommentsRepo(DiscussionsRepo, CommunityRepo):
         vals.extend((int(limit), int(offset)))
         with self._conn() as conn:
             cursor = conn.cursor()
-            cursor.execute(f'''SELECT c.*, t.title AS topic_title, t.category, t.locked, t.pinned, t.opening_id
+            cursor.execute(f'''SELECT c.*, t.title AS topic_title, t.category, t.locked, t.pinned, t.opening_id,
+                                      t.book_id AS forum_book_id, b.title AS forum_book_title
                               FROM (SELECT * FROM comments{where} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?) c
-                              LEFT JOIN discussion_topics t ON t.id=c.topic_id ORDER BY c.created_at DESC,c.id DESC''', vals)
+                              LEFT JOIN discussion_topics t ON t.id=c.topic_id
+                              LEFT JOIN books b ON b.id=t.book_id ORDER BY c.created_at DESC,c.id DESC''', vals)
             cols = [d[0] for d in cursor.description]
             rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         return rows
@@ -402,6 +405,12 @@ class CommentsRepo(DiscussionsRepo, CommunityRepo):
             cursor.execute('DELETE FROM comment_bans WHERE kind = ? AND value = ?', (kind, value))
             rc = cursor.rowcount
         return rc > 0
+
+    def get_ban_by_id(self, ban_id: int) -> Optional[dict]:
+        with self._conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT * FROM comment_bans WHERE id = ?', (ban_id,))
+            return self._row_to_dict(cursor, cursor.fetchone())
 
     def remove_ban_by_id(self, ban_id: int) -> Optional[dict]:
         """Remove a ban by id, returning the row that was deleted (for CF cleanup)."""

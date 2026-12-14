@@ -2,7 +2,7 @@ import { resolveChapter } from '../lib/readerAnchors'
 import { useState, useEffect, useMemo, lazy, Suspense } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link, useNavigate } from 'react-router-dom'
-import { BookOpen, Loader2, ArrowLeft, Download, ChevronRight, Sun, Moon, Sunset, BookText, Rss, MessageCircle, X, Flag, ArrowUpDown, Search } from 'lucide-react'
+import { BookOpen, Loader2, ArrowLeft, Download, ChevronRight, Sun, Moon, Sunset, BookText, Rss, MessageCircle, MessagesSquare, X, Flag, ArrowUpDown, Search } from 'lucide-react'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useErrorReportsEnabled } from '../hooks/useErrorReportsEnabled'
 import { useLocalStorage } from '../hooks/useLocalStorage'
@@ -16,6 +16,7 @@ import ErrorState from '../components/ErrorState'
 import PublicFooter from '../components/library/PublicFooter'
 import BookCover from '../components/library/BookCover'
 import { getPublicTheme, statusChipClass } from '../components/library/theme'
+import { bookForumLink } from '../lib/comments'
 import { loadIdentity } from '../components/CommentForm'
 import TagChips from '../components/TagChips'
 import ProtagonistBadge from '../components/ProtagonistBadge'
@@ -440,7 +441,7 @@ export default function BookDetail() {
                   <button
                     type="button"
                     onClick={() => commentsModal.open()}
-                    title="Discussion"
+                    title="Book comments"
                     className={`${t.subtitle} ${t.hoverTextPrimary} py-1 font-medium text-sm transition-colors inline-flex items-center gap-1.5`}
                   >
                     <MessageCircle size={15} />
@@ -451,6 +452,12 @@ export default function BookDetail() {
                       </span>
                     )}
                   </button>
+                )}
+                {commentsEnabled && (
+                  <Link to={bookForumLink(bookId)}
+                    className={`${t.link} py-1 font-medium text-sm inline-flex items-center gap-1.5`}>
+                    <MessagesSquare size={15} /> Book forum
+                  </Link>
                 )}
                 {reportsEnabled && (
                   <button

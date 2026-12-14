@@ -99,7 +99,7 @@ export default function CommentForm({
           ...(!account ? { 'X-Commenter-UUID': identity.uuid } : {}),
         },
         body: JSON.stringify({
-          ...(newTopic ? { title: title.trim(), category } : {}),
+          ...(newTopic ? { title: title.trim(), category: bookId ? undefined : category } : {}),
           book_id: bookId,
           chapter_number: chapterNumber,
           parent_id: parentId,
@@ -141,11 +141,11 @@ export default function CommentForm({
     <form ref={formRef} onSubmit={handleSubmit} className={`p-3 rounded-lg ${theme.formBg || 'bg-stone-50'} space-y-2.5`}>
       {newTopic && (
         <div className="flex flex-col sm:flex-row gap-2">
-          <label className={labelCls}>Category
+          {!bookId && <label className={labelCls}>Category
             <select className={inputCls} value={category} onChange={e => setCategory(e.target.value)}>
               {Object.entries(categories).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
             </select>
-          </label>
+          </label>}
           <label className={`${labelCls} flex-1`}>Topic title
             <input className={inputCls} value={title} maxLength={120} required autoFocus
               onChange={e => { setTitle(e.target.value); markInteracted() }} />

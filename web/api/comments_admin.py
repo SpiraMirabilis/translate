@@ -9,9 +9,10 @@ Bans:
   - kind='ip'    → block IP; ALSO pushes to Cloudflare edge via cf_bans
                    (best-effort; in-DB ban is canonical)
 
-CF push runs in BackgroundTasks so the admin click returns immediately.
+Wait for Cloudflare confirmation so the admin UI can distinguish local-only bans.
 """
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -53,29 +54,6 @@ class CreateBanReq(BaseModel):
 
 class BookCommentsToggle(BaseModel):
     enabled: bool
-
-
-# ------------------------------------------------------------------
-# Background helpers
-# ------------------------------------------------------------------
-
-async def _bg_push_cf(ip: str, ban_id: int, note: str):
-    ok, msg = await cf_bans.push_ban(ip, note)
-    if ok:
-        _db.mark_cf_pushed(ban_id)
-    else:
-        # Loud: the DB ban row exists but the edge block did NOT apply — the
-        # admin UI shows the ban as active. cf_pushed stays unset so the gap
-        # is at least visible there.
-        logger.error("CF edge ban push FAILED for %s (ban %s): %s — "
-                     "ban is DB-only until re-pushed", ip, ban_id, msg)
-
-
-async def _bg_remove_cf(ip: str):
-    ok, msg = await cf_bans.remove_ban(ip)
-    if not ok:
-        logger.error("CF edge ban removal FAILED for %s: %s — "
-                     "the edge may still be blocking this IP", ip, msg)
 
 
 # ------------------------------------------------------------------
@@ -171,24 +149,44 @@ def list_bans():
 
 
 @router.post("/bans")
-def create_ban(req: CreateBanReq, background: BackgroundTasks):
+async def create_ban(req: CreateBanReq):
+    value = req.value.strip()
+    if req.kind == "ip":
+        try:
+            cf_bans.resolve_target(value)
+        except ValueError:
+            raise HTTPException(400, "Invalid IP address.")
     try:
-        ban_id = _db.add_ban(req.kind, req.value, req.reason)
+        ban_id = await asyncio.to_thread(_db.add_ban, req.kind, value, req.reason)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    result = {"status": "ok", "id": ban_id, "kind": req.kind, "value": value}
     if req.kind == "ip":
-        note = f"comment-ban:{req.reason or 't9'}"
-        background.add_task(_bg_push_cf, req.value, ban_id, note)
-    return {"status": "ok", "id": ban_id, "kind": req.kind, "value": req.value}
+        ban = await asyncio.to_thread(_db.get_ban_by_id, ban_id)
+        if not ban:
+            raise HTTPException(409, "Ban was removed. Refresh and try again.")
+        if ban["cf_pushed"]:
+            return {**result, "cf_pushed": True}
+        ok, msg = await cf_bans.push_ban(value, f"comment-ban:{req.reason or 't9'}")
+        if ok:
+            await asyncio.to_thread(_db.mark_cf_pushed, ban_id)
+        else:
+            logger.error("Cloudflare ban %s failed: %s", ban_id, msg)
+        result["cf_pushed"] = ok
+    return result
 
 
 @router.delete("/bans/{ban_id}")
-def delete_ban(ban_id: int, background: BackgroundTasks):
-    ban = _db.remove_ban_by_id(ban_id)
+async def delete_ban(ban_id: int):
+    ban = await asyncio.to_thread(_db.get_ban_by_id, ban_id)
     if ban is None:
         raise HTTPException(status_code=404, detail="Ban not found")
     if ban["kind"] == "ip" and ban.get("cf_pushed"):
-        background.add_task(_bg_remove_cf, ban["value"])
+        ok, msg = await cf_bans.remove_ban(ban["value"])
+        if not ok:
+            logger.error("Cloudflare removal for ban %s failed: %s", ban_id, msg)
+            raise HTTPException(502, "Cloudflare could not confirm removal. The local ban remains. Retry unbanning.")
+    await asyncio.to_thread(_db.remove_ban_by_id, ban_id)
     return {"status": "ok"}
 
 

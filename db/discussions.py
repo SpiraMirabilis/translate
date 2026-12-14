@@ -1,8 +1,21 @@
-"""Site-wide topics. Posts share the comments table and moderation lifecycle."""
+"""Site-wide and book forums. Posts share the comments moderation lifecycle."""
 from collections import defaultdict
 from typing import Literal
 
 Category = Literal["general", "requests", "site-issues"]
+
+
+def install_book_forums(conn, cursor, backend, logger):
+    from db.migrations import add_column_if_missing
+
+    add_column_if_missing(
+        conn, cursor, backend, 'discussion_topics', 'book_id',
+        'ALTER TABLE discussion_topics ADD COLUMN book_id INTEGER REFERENCES books(id) ON DELETE CASCADE',
+        'ALTER TABLE discussion_topics ADD COLUMN book_id INTEGER, '
+        'ADD FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE',
+    )
+    if backend.name == 'sqlite':
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_forum_book ON discussion_topics(book_id)')
 
 
 def install_discussions(conn, cursor, backend, logger):
@@ -72,6 +85,17 @@ def _walk(children, roots):
 
 
 class DiscussionsRepo:
+    # A book forum exists implicitly, even before its first topic. Hiding the
+    # book or disabling comments also hides its topics from the combined feed.
+    _forum_visible = '(t.book_id IS NULL OR (b.is_public=1 AND b.comments_enabled=1))'
+
+    def get_forum_book(self, book_id):
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute('SELECT id,title FROM books WHERE id=? AND is_public=1 AND comments_enabled=1',
+                        (book_id,))
+            return self._row_to_dict(cur, cur.fetchone())
+
     def _board_cursor(self, conn, write=False):
         if self.backend.name == 'sqlite':
             conn.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
@@ -79,16 +103,25 @@ class DiscussionsRepo:
 
     def _topic(self, cur, topic_id, *, lock=False):
         suffix = ' FOR UPDATE' if lock and self.backend.name == 'mysql' else ''
-        cur.execute('''SELECT t.*, c.status, c.commenter_uuid FROM discussion_topics t
-                       JOIN comments c ON c.id=t.opening_id WHERE t.id=?''' + suffix, (topic_id,))
+        cur.execute(f'''SELECT t.*, b.title AS book_title, c.status, c.commenter_uuid
+                        FROM discussion_topics t JOIN comments c ON c.id=t.opening_id
+                        LEFT JOIN books b ON b.id=t.book_id
+                        WHERE t.id=? AND {self._forum_visible}''' + suffix, (topic_id,))
         return self._row_to_dict(cur, cur.fetchone())
 
     def get_topic(self, topic_id):
         with self._conn() as conn:
             return self._topic(conn.cursor(), topic_id)
 
-    def _start_topic(self, cur, title, now, category):
-        cur.execute('INSERT INTO discussion_topics (title,created_at,category) VALUES (?,?,?)', (title, now, category))
+    def _start_topic(self, cur, title, now, category, book_id=None):
+        if book_id is not None:
+            cur.execute('SELECT id FROM books WHERE id=? AND is_public=1 AND comments_enabled=1',
+                        (book_id,))
+            if not cur.fetchone():
+                raise ValueError('Book forum unavailable.')
+            category = 'book'
+        cur.execute('INSERT INTO discussion_topics (title,created_at,category,book_id) VALUES (?,?,?,?)',
+                    (title, now, category, book_id))
         return cur.lastrowid
 
     def _reply_parent(self, cur, topic_id, parent_id, uuid):
@@ -111,23 +144,26 @@ class DiscussionsRepo:
     def _visible_opening(topic, viewer):
         return topic['status'] in ('approved', 'deleted') or topic['commenter_uuid'] == viewer
 
-    def list_topics(self, viewer, page, category=None):
+    def list_topics(self, viewer, page, category=None, book_id=None):
         # Exclude tombstones from activity and counts. Post IDs break same-second ties.
         with self._conn() as conn:
             cur = conn.cursor()
-            cur.execute("""SELECT t.*, o.status, o.display_name, o.email, o.author_role,
+            cur.execute(f"""SELECT t.*, b.title AS book_title, o.status, o.display_name, o.email, o.author_role,
                     a.posts - CASE WHEN o.status='deleted' THEN 0 ELSE 1 END AS replies,
                     a.last_id, last_post.created_at AS activity
                 FROM discussion_topics t JOIN comments o ON o.id=t.opening_id
+                LEFT JOIN books b ON b.id=t.book_id
                 JOIN (SELECT topic_id, COUNT(*) AS posts, MAX(id) AS last_id FROM comments
                       WHERE topic_id IS NOT NULL AND (status='approved' OR
                           (status IN ('pending','blocked') AND commenter_uuid=?))
                       GROUP BY topic_id) a ON a.topic_id=t.id
                 JOIN comments last_post ON last_post.id=a.last_id
                 WHERE (o.status IN ('approved','deleted') OR o.commenter_uuid=?)
+                  AND {self._forum_visible}
+                  AND (? IS NULL OR t.book_id=?)
                   AND (? IS NULL OR t.category=?)
                 ORDER BY t.pinned DESC, a.last_id DESC LIMIT 26 OFFSET ?""",
-                        (viewer, viewer, category, category, (page - 1) * 25))
+                        (viewer, viewer, book_id, book_id, category, category, (page - 1) * 25))
             return [self._row_to_dict(cur, row) for row in cur.fetchall()]
 
     def read_topic(self, topic_id, viewer, page, post):
@@ -169,9 +205,12 @@ class DiscussionsRepo:
     def moderate_topic(self, topic_id, *, pinned=None, locked=None, category=None):
         with self._conn() as conn:
             cur = self._board_cursor(conn, write=True)
-            if not self._topic(cur, topic_id, lock=True):
+            topic = self._topic(cur, topic_id, lock=True)
+            if not topic:
                 raise ValueError('Topic unavailable.')
             if category:
+                if topic['book_id'] is not None:
+                    raise ValueError('Book forums do not use site categories.')
                 cur.execute('UPDATE discussion_topics SET category=? WHERE id=?', (category, topic_id))
             for field, value in [('pinned', pinned), ('locked', locked)]:
                 if value is not None:
@@ -192,7 +231,8 @@ class DiscussionsRepo:
             if not node:
                 raise ValueError('Reply unavailable.')
             if title:
-                destination = self._start_topic(cur, title, node['created_at'], topics[source]['category'])
+                destination = self._start_topic(cur, title, node['created_at'], topics[source]['category'],
+                                                topics[source]['book_id'])
                 cur.execute('UPDATE discussion_topics SET opening_id=? WHERE id=?', (post, destination))
                 parent = None
             else:

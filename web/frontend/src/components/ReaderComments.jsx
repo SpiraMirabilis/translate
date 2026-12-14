@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { X, MessageCircle, Loader2 } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { X, MessageCircle, ExternalLink, Loader2 } from 'lucide-react'
 import CommentForm, { loadIdentity } from './CommentForm'
 import ModeratorSession from './ModeratorSession'
 import CommentTree from './CommentTree'
 import { getPublicTheme } from './library/theme'
 
-import { commentRequest, commentTheme } from '../lib/comments'
+import { bookForumLink, commentRequest, commentTheme } from '../lib/comments'
 
 export default function ReaderComments({ open, onClose, bookId, chapterNumber, themeMode = 'light' }) {
   const [comments, setComments] = useState([])
@@ -118,6 +119,13 @@ export default function ReaderComments({ open, onClose, bookId, chapterNumber, t
               Comments {comments.length > 0 && <span className={`text-xs font-normal ${textSecondary}`}>({comments.filter(c => c.status !== 'deleted').length})</span>}
             </h2>
           </div>
+          {chapterNumber > 0 && enabled && !loading && !error && (
+            <Link to={bookForumLink(bookId)} target="_blank" rel="noopener noreferrer"
+              title="Open the book forum in a new tab"
+              className={`ml-auto mr-4 inline-flex items-center gap-1 text-sm font-medium ${t.link}`}>
+              Book forum <ExternalLink size={14} />
+            </Link>
+          )}
           <button type="button" onClick={onClose} aria-label="Close comments" className={`${textSecondary} ${hoverTextPrimary} p-1 rounded`}>
             <X size={18} />
           </button>

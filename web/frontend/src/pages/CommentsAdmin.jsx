@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { MessageSquare, Trash2, Check, X, Ban, Sparkles, Loader2, ChevronDown, ChevronUp, Shield } from 'lucide-react'
 import ModeratorAccounts from '../components/ModeratorAccounts'
-import { categories } from '../lib/comments'
+import { bookForumLink, categories } from '../lib/comments'
 import { api } from '../services/api'
 import { useSite } from '../App'
 
@@ -33,6 +33,7 @@ export default function CommentsAdmin() {
   const [offset, setOffset] = useState(0)
   const [expanded, setExpanded] = useState(null)
   const [busy, setBusy] = useState({})
+  const [changingBan, setChangingBan] = useState(null)
   const [showMods, setShowMods] = useState(false)
   const [showBans, setShowBans] = useState(false)
 
@@ -42,11 +43,13 @@ export default function CommentsAdmin() {
   })
   const items = commentsData?.items || []
 
-  const { data: bansData } = useQuery({
+  const { data: bansData, isError: bansError, refetch: reloadBans } = useQuery({
     queryKey: ['comment-bans'],
+    staleTime: 0,
     queryFn: () => api.listCommentBans(),
   })
   const bans = bansData?.items || []
+  const ipBans = new Map(bans.filter(b => b.kind === 'ip').map(b => [b.value, b]))
 
   const invalidateComments = () => queryClient.invalidateQueries({ queryKey: ['comments'] })
   const invalidateBans = () => queryClient.invalidateQueries({ queryKey: ['comment-bans'] })
@@ -111,13 +114,23 @@ export default function CommentsAdmin() {
 
   const handleBan = async (kind, value, reason) => {
     if (!value) return
-    if (!confirm(`Ban ${kind} = ${value}? ${kind === 'ip' ? 'IP will also be pushed to Cloudflare edge.' : ''}`)) return
+    const prompt = kind === 'ip'
+      ? `Block ${value} locally and on Cloudflare? This affects everyone using this IP.`
+      : `Ban ${kind} = ${value}?`
+    if (!confirm(prompt)) return
+    setChangingBan(value)
     try {
-      await api.createCommentBan({ kind, value, reason: reason || `via comments-admin` })
-      invalidateBans()
-      alert(`Banned ${kind}: ${value}`)
+      const result = await api.createCommentBan({ kind, value, reason })
+      if (kind === 'ip' && !result.cf_pushed) {
+        alert('Local ban saved. Cloudflare did not confirm the block. Use Retry Cloudflare to try again.')
+      } else if (kind !== 'ip') {
+        alert(`Banned ${kind} ${value}`)
+      }
     } catch (e) {
       alert(e.message || 'Ban failed.')
+    } finally {
+      await invalidateBans()
+      setChangingBan(null)
     }
   }
 
@@ -132,13 +145,19 @@ export default function CommentsAdmin() {
     } finally { setItemBusy(id, false) }
   }
 
-  const handleUnban = async (id) => {
-    if (!confirm('Remove this ban?')) return
+  const handleUnban = async ban => {
+    const prompt = ban.kind === 'ip' && ban.cf_pushed
+      ? `Unban ${ban.value} locally and on Cloudflare?`
+      : `Remove the local ban on ${ban.value}?`
+    if (!confirm(prompt)) return
+    setChangingBan(ban.value)
     try {
-      await api.removeCommentBan(id)
-      invalidateBans()
+      await api.removeCommentBan(ban.id)
     } catch (e) {
       alert(e.message || 'Unban failed.')
+    } finally {
+      await invalidateBans()
+      setChangingBan(null)
     }
   }
 
@@ -181,6 +200,9 @@ export default function CommentsAdmin() {
         </button>
       </div>
 
+      {bansError && <p role="alert" className="mb-3 text-sm text-amber-300">
+        Could not load IP bans. <button className="underline" onClick={() => reloadBans()}>Retry</button>
+      </p>}
       {showMods && <ModeratorAccounts />}
       {/* Bans panel */}
       {showBans && (
@@ -198,7 +220,7 @@ export default function CommentsAdmin() {
                     <span className="text-xs px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300" title="Pushed to Cloudflare edge">CF</span>
                   )}
                   {b.reason && <span className="text-xs text-slate-500 truncate flex-1">— {b.reason}</span>}
-                  <button onClick={() => handleUnban(b.id)} className="ml-auto text-rose-400 hover:text-rose-300 text-xs">
+                  <button disabled={!!changingBan} onClick={() => handleUnban(b)} className="ml-auto text-rose-400 hover:text-rose-300 text-xs">
                     Remove
                   </button>
                 </div>
@@ -226,6 +248,8 @@ export default function CommentsAdmin() {
         <div className="space-y-2">
           {items.map(c => {
             const isExp = expanded === c.id
+            const ip = c.ip && c.ip !== 'unknown' ? c.ip : null
+            const ban = ipBans.get(ip)
             return (
               <div key={c.id} className="card border border-slate-700 rounded-lg overflow-hidden">
                 <div className="p-3">
@@ -249,6 +273,25 @@ export default function CommentsAdmin() {
                         AI: {c.automod_state}
                       </span>
                     )}
+                    <div className="ml-auto flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-mono text-slate-300 break-all">IP {ip || 'unknown'}</span>
+                      {ip && bansData && !bansError && (changingBan === ip
+                        ? <Loader2 aria-label="Updating IP ban" size={14} className="animate-spin text-slate-300" />
+                        : ban ? <>
+                          {ban.cf_pushed
+                            ? <span className="text-rose-300">Cloudflare banned</span>
+                            : <span className="text-amber-300">Local ban</span>}
+                          {!ban.cf_pushed && <button disabled={!!changingBan} className="text-amber-300 hover:underline"
+                            onClick={() => handleBan('ip', ip, ban.reason)}>Retry Cloudflare</button>}
+                          <button disabled={!!changingBan} onClick={() => handleUnban(ban)}
+                            className="rounded bg-emerald-500/10 px-2 py-1 text-emerald-300 hover:bg-emerald-500/20">
+                            Unban IP
+                          </button>
+                        </> : <button disabled={!!changingBan} onClick={() => handleBan('ip', ip, `comment #${c.id}`)}
+                          className="inline-flex items-center gap-1 rounded bg-rose-500/10 px-2 py-1 text-rose-300 hover:bg-rose-500/20">
+                          <Ban size={12} /> Ban IP via Cloudflare
+                        </button>)}
+                    </div>
                   </div>
                   <p className="text-sm text-slate-300 whitespace-pre-wrap break-words">{c.body}</p>
                   {c.status === 'deleted' && c.body === '[removed]' && (
@@ -256,10 +299,12 @@ export default function CommentsAdmin() {
                   )}
 
                   {c.topic_id && <div className="flex flex-wrap items-center gap-3 mt-3 text-xs text-indigo-300">
-                    <select aria-label="Topic category" disabled={busy[c.id]} className="bg-slate-800 rounded p-1"
+                    {c.forum_book_id
+                      ? <a className="hover:underline break-words" href={bookForumLink(c.forum_book_id)}>Book forum · {c.forum_book_title}</a>
+                      : <select aria-label="Topic category" disabled={busy[c.id]} className="bg-slate-800 rounded p-1"
                       value={c.category} onChange={e => moderate(c, { category: e.target.value })}>
                       {Object.entries(categories).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-                    </select>
+                    </select>}
                     <button disabled={busy[c.id]} onClick={() => moderate(c, { pinned: !c.pinned })}>{c.pinned ? 'Unpin' : 'Pin'} topic</button>
                     <button disabled={busy[c.id]} onClick={() => moderate(c, { locked: !c.locked })}>{c.locked ? 'Unlock' : 'Lock'} topic</button>
                     {c.id !== c.opening_id && <>
@@ -336,16 +381,6 @@ export default function CommentsAdmin() {
                             <Ban size={10} /> ban email
                           </button>
                         )}
-                      </div>
-                      <div>
-                        <span className="font-medium text-slate-300">IP:</span>{' '}
-                        <span className="font-mono">{c.ip}</span>
-                        <button
-                          onClick={() => handleBan('ip', c.ip, `comment #${c.id}`)}
-                          className="ml-2 text-rose-400 hover:text-rose-300 inline-flex items-center gap-1"
-                        >
-                          <Ban size={10} /> ban IP (CF)
-                        </button>
                       </div>
                       <div>
                         <span className="font-medium text-slate-300">User-Agent:</span>{' '}

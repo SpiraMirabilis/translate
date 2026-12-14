@@ -242,3 +242,101 @@ def test_deleted_tab_keeps_originals_private_and_restorable(admin_client, api_cl
     assert removed['deleted_at'] and removed['body'] == 'Private after removal'
     assert admin_client.delete(path + '?soft=false').status_code == 200
     assert db.get_comment(post) is None
+
+
+def test_admin_ip_ban_retry_and_unban(admin_client, api_client, db, monkeypatch):
+    from unittest.mock import AsyncMock
+    from web.services import cf_bans
+
+    ip = '2001:db8::42'
+    payload = {'kind': 'ip', 'value': ip, 'reason': 'comment #17'}
+    url = '/api/comments/bans'
+    push = AsyncMock(side_effect=[(False, 'offline'), (True, 'ok')])
+    remove = AsyncMock(side_effect=[(False, 'offline'), (True, 'ok')])
+    monkeypatch.setattr(cf_bans, 'push_ban', push)
+    monkeypatch.setattr(cf_bans, 'remove_ban', remove)
+    assert api_client.post(url, json=payload).status_code == 401
+    assert admin_client.post(url, json=dict(payload, value='unknown')).status_code == 400
+    assert db.list_bans() == []
+    first = admin_client.post(url, json=payload).json()
+    assert first['cf_pushed'] is False and db.is_banned(ip=ip)
+    second = admin_client.post(url, json=payload).json()
+    assert second['id'] == first['id'] and second['cf_pushed'] is True
+    push.assert_awaited_with(ip, 'comment-ban:comment #17')
+    assert admin_client.post(url, json=payload).status_code == 200
+    assert push.await_count == 2
+    assert admin_client.get(url + '/list').json()['items'][0]['cf_pushed'] == 1
+    path = f"{url}/{first['id']}"
+    assert api_client.delete(path).status_code == 401
+    assert admin_client.delete(path).status_code == 502
+    assert db.is_banned(ip=ip)
+    assert admin_client.delete(path).status_code == 200
+    remove.assert_awaited_with(ip)
+    assert not db.is_banned(ip=ip)
+    local = db.add_ban('ip', '192.0.2.4')
+    assert admin_client.delete(f'{url}/{local}').status_code == 200
+    assert remove.await_count == 2
+
+
+def test_book_forums_and_all_topics(reader, db):
+    book = db.create_book('The Lantern')
+    other = db.create_book('Another Book')
+    forum = f'{BOARD}?book_id={book}'
+    info = {'id': book, 'title': 'The Lantern'}
+    empty = reader.get(forum).json()
+    assert empty['book'] == info and empty['topics'] == []
+    user = fields()
+    headers = {'X-Commenter-UUID': user['commenter_uuid']}
+    payload = dict(**user, title='Chapter theories', book_id=book, turnstile_token='pass')
+    response = reader.post(BOARD, json=payload)
+    assert response.status_code == 200, response.text
+    opening = response.json()['comment']
+    topic_id = opening['topic_id']
+    assert not reader.get(BOARD).json()['topics']
+    assert reader.get(forum, headers=headers).json()['topics'][0]['book'] == info
+    db.set_comment_status(opening['id'], 'approved')
+    db.create_comment(dict(**user, title='Site chat', ip='localhost'))
+    assert reader.get(f'{BOARD}?book_id={other}').json()['topics'] == []
+    assert [t['title'] for t in reader.get(BOARD + '?category=general').json()['topics']] == ['Site chat']
+    assert reader.get(f'/api/public/comments/chapter/{book}/0').json()['comments'] == []
+    reply = reader.post(f'{BOARD}/{topic_id}/replies', json=dict(user, turnstile_token=''))
+    assert reply.status_code == 200, reply.text
+    topics = reader.get(BOARD).json()['topics']
+    assert [t['title'] for t in topics] == ['Chapter theories', 'Site chat']
+    assert topics[0]['book'] == info and topics[0]['replies'] == 1
+    assert reader.get(f'{BOARD}/{topic_id}').json()['topic']['book'] == info
+    assert len(reader.get(forum).json()['topics']) == 1
+    with pytest.raises(ValueError):
+        db.moderate_topic(topic_id, category='general')
+    db.moderate_topic(topic_id, pinned=True)
+    split = db.relocate_reply(topic_id, reply.json()['comment']['id'], title='Split thread')
+    assert db.get_topic(split)['book_id'] == book
+    db.update_book(book, title='Lanterns')
+    assert reader.get(forum).json()['topics'][0]['book']['title'] == 'Lanterns'
+    assert db.delete_book(book)
+    assert not db.get_comment(opening['id'])
+    assert db.get_topic(split) is None
+    assert reader.get(forum).status_code == 404
+    assert len(reader.get(BOARD).json()['topics']) == 1
+
+
+@pytest.mark.parametrize('flag', ['is_public', 'comments_enabled'])
+def test_unavailable_book_forum_is_hidden_everywhere(reader, db, flag):
+    book = db.create_book('Hidden Book')
+    user = fields()
+    opening = db.create_comment(dict(**user, title='Hidden topic', book_id=book, ip='localhost'))
+    db.set_comment_status(opening, 'approved')
+    topic_id = db.get_comment(opening)['topic_id']
+    db.update_book(book, **{flag: False})
+    headers = {'X-Commenter-UUID': user['commenter_uuid']}
+    assert not reader.get(BOARD, headers=headers).json()['topics']
+    assert reader.get(f'{BOARD}?book_id={book}').status_code == 404
+    assert reader.get(f'{BOARD}/{topic_id}?post={opening}', headers=headers).status_code == 404
+    payload = dict(**user, turnstile_token='pass')
+    assert reader.post(BOARD, json=dict(payload, book_id=book, title='Test')).status_code == 404
+    assert reader.post(f'{BOARD}/{topic_id}/replies', json=payload).status_code == 400
+    path = f'/api/public/comments/{opening}'
+    assert reader.put(path, json={'body': 'changed'}, headers=headers).status_code == 404
+    assert reader.delete(path, headers=headers).status_code == 404
+    db.update_book(book, **{flag: True})
+    assert reader.get(f'{BOARD}/{topic_id}').status_code == 200

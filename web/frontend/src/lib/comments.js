@@ -46,6 +46,8 @@ export async function commentRequest(method, path, body, uuid, opts = {}) {
   return res.json()
 }
 
+export const bookForumLink = bookId => `/library/discussions?book_id=${bookId}`
+
 export const categories = { general: 'General', requests: 'Requests', 'site-issues': 'Site Issues' }
 
 export function commentTheme(t) {
