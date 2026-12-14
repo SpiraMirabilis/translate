@@ -17,6 +17,7 @@ export default function PublicFooter({ t, siteName, onRecommend, onReport, class
       <div className={`${className} mx-auto px-4 sm:px-6 py-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 text-sm ${t.footerText}`}>
         <Link to={libraryHome()} className={`font-serif font-semibold ${t.title}`}>{siteName}</Link>
         <nav aria-label="Site" className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <Link to="/library/discussions" className={link}>Discussion</Link>
           <Link to="/library/about" className={link}>About</Link>
           {action('Recommend a novel', 'recommend', onRecommend)}
           {reportsEnabled && action('Report an error', 'report', onReport)}

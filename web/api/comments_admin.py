@@ -18,6 +18,8 @@ from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from web.api import community
+
 logger = logging.getLogger(__name__)
 
 from web.services import automod, cf_bans
@@ -82,6 +84,7 @@ async def _bg_remove_cf(ip: str):
 
 @router.get("")
 def list_comments(
+    discussions: bool = False,
     status: Optional[str] = Query(default=None),
     book_id: Optional[int] = Query(default=None),
     chapter_number: Optional[int] = Query(default=None),
@@ -90,7 +93,7 @@ def list_comments(
 ):
     rows = _db.list_comments_admin(
         status=status, book_id=book_id, chapter_number=chapter_number,
-        limit=limit, offset=offset,
+        limit=limit, offset=offset, discussions=discussions,
     )
     return {"items": rows, "count": len(rows)}
 
@@ -152,16 +155,7 @@ def rerun_automod(comment_id: int):
     existing = _db.get_comment(comment_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Comment not found")
-    book = None
-    try:
-        book = _db.get_book(book_id=existing["book_id"])
-    except Exception:
-        pass
-    context = {
-        "chapter_number": existing["chapter_number"],
-        "book_title": (book or {}).get("title"),
-        "source_language": (book or {}).get("source_language"),
-    }
+    context = automod.moderation_context(_db, existing)
     result = automod.classify(existing["body"], existing["display_name"], context)
     return {"verdict": result["verdict"], "reason": result["reason"]}
 
@@ -209,3 +203,13 @@ def set_book_comments_enabled(book_id: int, req: BookCommentsToggle):
         raise HTTPException(status_code=404, detail="Book not found")
     _db.set_book_comments_enabled(book_id, req.enabled)
     return {"status": "ok", "book_id": book_id, "comments_enabled": req.enabled}
+
+
+@router.put("/topics/{topic_id}")
+def moderate_topic(topic_id: int, req: community.TopicControls):
+    return community.apply_controls(topic_id, req)
+
+
+@router.post("/topics/{topic_id}/relocate/{post_id}")
+def relocate_reply(topic_id: int, post_id: int, req: community.RelocateReply):
+    return community.move(topic_id, post_id, req)

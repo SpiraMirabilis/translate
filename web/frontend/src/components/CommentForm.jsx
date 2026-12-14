@@ -2,35 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Send, Loader2, X } from 'lucide-react'
 import { useTurnstile } from '../hooks/useTurnstile'
 
-const STORAGE_KEY = 't9-commenter-identity'
-
-function loadIdentity() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object' && parsed.uuid) return parsed
-  } catch { /* ignore */ }
-  return null
-}
-
-function saveIdentity(identity) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(identity))
-  } catch { /* ignore */ }
-}
-
-function makeUuid() {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID()
-  }
-  // Fallback (RFC 4122 v4) for environments without crypto.randomUUID
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-    const r = (Math.random() * 16) | 0
-    const v = c === 'x' ? r : (r & 0x3) | 0x8
-    return v.toString(16)
-  })
-}
+import { loadIdentity, saveIdentity, makeUuid, categories } from '../lib/comments'
 
 /**
  * Comment submission form. Used both for top-level posts and replies.
@@ -46,6 +18,10 @@ function makeUuid() {
  */
 export default function CommentForm({
   parentId = null,
+  topicId,
+  account,
+  newTopic = false,
+  defaultCategory = 'general',
   bookId,
   chapterNumber,
   onSubmitted,
@@ -55,6 +31,10 @@ export default function CommentForm({
   captchaRequired = true,
 }) {
   const initial = loadIdentity()
+  const [title, setTitle] = useState('')
+  const [category, setCategory] = useState(defaultCategory)
+  const endpoint = newTopic ? '/api/public/discussions'
+    : topicId ? `/api/public/discussions/${topicId}/replies` : '/api/public/comments'
   const [displayName, setDisplayName] = useState(initial?.displayName || '')
   const [email, setEmail] = useState(initial?.email || '')
   const [editingIdentity, setEditingIdentity] = useState(!(initial?.displayName && initial?.email))
@@ -88,10 +68,11 @@ export default function CommentForm({
   }, [captchaRequired, interacted])
 
   const validate = () => {
-    if (!displayName.trim()) return 'Please enter a display name.'
-    if (displayName.trim().length > 40) return 'Display name must be 40 characters or less.'
-    if (!email.trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim()))
+    if (!account && !displayName.trim()) return 'Please enter a display name.'
+    if (!account && displayName.trim().length > 40) return 'Display name must be 40 characters or less.'
+    if (!account && (!email.trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())))
       return 'Please enter a valid email address.'
+    if (newTopic && !title.trim()) return 'Please enter a topic title.'
     if (!body.trim()) return 'Comment cannot be empty.'
     if (body.length > 4000) return 'Comment must be 4000 characters or less.'
     if (captchaRequired && siteKey && !tsToken) return 'Please complete the CAPTCHA verification.'
@@ -104,29 +85,25 @@ export default function CommentForm({
     if (err) return setError(err)
     setError('')
 
-    let identity = loadIdentity()
-    if (!identity?.uuid) {
-      identity = { uuid: makeUuid(), displayName: displayName.trim(), email: email.trim(), notifyReplies }
-      saveIdentity(identity)
-    } else {
-      // Refresh display name/email/preference on each submit
-      identity = { ...identity, displayName: displayName.trim(), email: email.trim(), notifyReplies }
-      saveIdentity(identity)
+    const identity = account ? {} : {
+      uuid: loadIdentity()?.uuid || makeUuid(), displayName: displayName.trim(), email: email.trim(), notifyReplies,
     }
-
     setSubmitting(true)
     try {
-      const res = await fetch('/api/public/comments', {
+      const res = await fetch(endpoint, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          'X-Commenter-UUID': identity.uuid,
+          'X-Community-Action': '1',
+          ...(!account ? { 'X-Commenter-UUID': identity.uuid } : {}),
         },
         body: JSON.stringify({
+          ...(newTopic ? { title: title.trim(), category } : {}),
           book_id: bookId,
           chapter_number: chapterNumber,
           parent_id: parentId,
+          as_account: !!account,
           commenter_uuid: identity.uuid,
           display_name: identity.displayName,
           email: identity.email,
@@ -136,10 +113,15 @@ export default function CommentForm({
         }),
       })
       if (!res.ok) {
+        if (!account && res.headers.get('X-Comment-Error') === 'reserved-name') {
+          setEditingIdentity(true)
+          requestAnimationFrame(() => formRef.current?.querySelector('input[name="display_name"]')?.select())
+        }
         const data = await res.json().catch(() => ({}))
         throw new Error(data.detail || `HTTP ${res.status}`)
       }
       const data = await res.json()
+      if (!account) saveIdentity(identity)
       setBody('')
       setEditingIdentity(false)
       tsReset()
@@ -157,7 +139,20 @@ export default function CommentForm({
 
   return (
     <form ref={formRef} onSubmit={handleSubmit} className={`p-3 rounded-lg ${theme.formBg || 'bg-stone-50'} space-y-2.5`}>
-      {!editingIdentity && displayName && email ? (
+      {newTopic && (
+        <div className="flex flex-col sm:flex-row gap-2">
+          <label className={labelCls}>Category
+            <select className={inputCls} value={category} onChange={e => setCategory(e.target.value)}>
+              {Object.entries(categories).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+            </select>
+          </label>
+          <label className={`${labelCls} flex-1`}>Topic title
+            <input className={inputCls} value={title} maxLength={120} required autoFocus
+              onChange={e => { setTitle(e.target.value); markInteracted() }} />
+          </label>
+        </div>
+      )}
+      {account ? <p className={`text-xs ${theme.subtleText}`}>Posting as <strong>{account.display_name} · Moderator</strong></p> : !editingIdentity && displayName && email ? (
         <div className="flex items-center justify-between text-xs">
           <span className={theme.subtleText || 'text-gray-600'}>
             Posting as <strong className={theme.nameText || 'text-gray-900'}>{displayName}</strong>
@@ -176,6 +171,7 @@ export default function CommentForm({
             <label className={labelCls}>Display name</label>
             <input
               type="text"
+              name="display_name"
               value={displayName}
               onChange={e => { setDisplayName(e.target.value); markInteracted() }}
               maxLength={40}
@@ -198,7 +194,7 @@ export default function CommentForm({
       )}
       <div>
         <label className={labelCls}>
-          {parentId ? 'Reply' : 'Comment'}
+          {topicId || parentId ? 'Reply' : newTopic ? 'Message' : 'Comment'}
           <span className={`float-right ${body.length > 3800 ? 'text-rose-500' : (theme.subtleText || 'text-gray-400')}`}>
             {body.length}/4000
           </span>
@@ -242,11 +238,11 @@ export default function CommentForm({
           className="px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
         >
           {submitting ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-          {parentId ? 'Reply' : 'Post comment'}
+          {newTopic ? 'Start topic' : topicId || parentId ? 'Reply' : 'Post comment'}
         </button>
       </div>
     </form>
   )
 }
 
-export { STORAGE_KEY as IDENTITY_KEY, loadIdentity }
+export { STORAGE_KEY as IDENTITY_KEY, loadIdentity } from '../lib/comments'

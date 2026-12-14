@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { CornerDownRight, Edit2, Trash2, Loader2, Check, X } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import MarkdownView from './MarkdownView'
 import { relativeTime } from '../lib/relativeTime'
 
@@ -12,6 +13,7 @@ export default function CommentItem({
   theme = {},
 }) {
   const [editing, setEditing] = useState(false)
+  const [editTitle, setEditTitle] = useState(comment.topicTitle || '')
   const [editBody, setEditBody] = useState(comment.body || '')
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -25,7 +27,7 @@ export default function CommentItem({
     setBusy(true)
     setActionError('')
     try {
-      await onEdit(comment.id, editBody.trim())
+      await onEdit(comment.id, editBody.trim(), comment.topicTitle ? editTitle.trim() : undefined)
       setEditing(false)
     } catch (e) {
       setActionError(e.message || 'Failed to save changes.')
@@ -57,10 +59,11 @@ export default function CommentItem({
   const bodyCls = theme.bodyText || 'text-gray-800'
 
   return (
-    <div className={`rounded-lg border ${cardBorder} ${cardBg} p-3`}>
+    <div id={comment.topic_id ? `post-${comment.id}` : undefined} className={`scroll-mt-6 rounded-lg border ${cardBorder} ${cardBg} p-3`}>
       <div className="flex items-baseline gap-2 flex-wrap">
         <span className={`font-medium text-sm ${nameCls}`}>
           {comment.display_name || 'Anonymous'}
+          {comment.author?.moderator && <span className="ml-2 rounded bg-indigo-600 text-white text-[11px] px-1.5 py-0.5">Moderator</span>}
           {!isDeleted && comment.fingerprint && (
             <span className={`ml-1 text-[11px] font-normal font-mono opacity-60 ${timeCls}`}>
               ({comment.fingerprint})
@@ -68,6 +71,11 @@ export default function CommentItem({
           )}
         </span>
         <span className={`text-xs ${timeCls}`}>{relativeTime(comment.created_at)}</span>
+        {comment.topic_id && (
+          <Link className={`text-xs hover:underline ${timeCls}`} to={`/library/discussions/${comment.topic_id}?post=${comment.id}`}>
+            #{comment.id}
+          </Link>
+        )}
         {comment.edited_at && !isDeleted && (
           <span className={`text-xs italic ${timeCls}`}>(edited)</span>
         )}
@@ -76,6 +84,9 @@ export default function CommentItem({
       <div className="mt-1.5">
         {editing ? (
           <div className="space-y-2">
+            {comment.topicTitle && <input aria-label="Topic title" value={editTitle} maxLength={120}
+              onChange={e => setEditTitle(e.target.value)}
+              className={`w-full px-2 py-1.5 rounded border text-sm ${theme.inputBorder} ${theme.inputBg} ${theme.inputText}`} />}
             <textarea
               value={editBody}
               onChange={e => setEditBody(e.target.value)}
@@ -109,13 +120,17 @@ export default function CommentItem({
       </div>
 
       {!isDeleted && !editing && (
-        <div className="mt-2 flex gap-3 text-xs items-center">
+        <div className="mt-2 flex flex-wrap gap-3 text-xs items-center">
           {onReply && comment.depth < 5 && (
             <button onClick={() => onReply(comment)} className={`${timeCls} ${hoverNameCls} inline-flex items-center gap-1`}>
               <CornerDownRight size={12} /> Reply
             </button>
           )}
-          {isOwn && (
+          {theme.relocate && comment.parent_id && <>
+            <button className={timeCls} onClick={() => theme.relocate(comment, false)}>Move thread</button>
+            <button className={timeCls} onClick={() => theme.relocate(comment, true)}>Split thread</button>
+          </>}
+          {(isOwn || theme.canModerate) && (
             confirmingDelete ? (
               <span className="inline-flex items-center gap-2">
                 <span className="text-rose-500 font-medium">Delete?</span>
@@ -138,11 +153,15 @@ export default function CommentItem({
               </span>
             ) : (
               <>
-                <button type="button" onClick={() => setEditing(true)} className={`${timeCls} ${hoverNameCls} inline-flex items-center gap-1`}>
+                {isOwn && <button type="button" onClick={() => {
+                  setEditBody(comment.body || '')
+                  setEditTitle(comment.topicTitle || '')
+                  setEditing(true)
+                }} className={`${timeCls} ${hoverNameCls} inline-flex items-center gap-1`}>
                   <Edit2 size={12} /> Edit
-                </button>
+                </button>}
                 <button type="button" onClick={() => setConfirmingDelete(true)} disabled={busy} className={`${timeCls} hover:text-rose-500 inline-flex items-center gap-1 disabled:opacity-50`}>
-                  <Trash2 size={12} /> Delete
+                  <Trash2 size={12} /> {isOwn ? 'Delete' : 'Remove'}
                 </button>
               </>
             )

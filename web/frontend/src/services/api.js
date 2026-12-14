@@ -336,8 +336,14 @@ export const api = {
   nuPostFirstRelease: (bookId, chapter) => post(`/api/books/${bookId}/nu/first-release/post`, { chapter }),
 
   // Comments (admin moderation)
+  moderators: () => get('/api/comments/moderators'),
+  createModerator: body => post('/api/comments/moderators', body),
+  changeModerator: (id, body) => put(`/api/comments/moderators/${id}`, body),
+  moderateTopic: (id, body) => put(`/api/comments/topics/${id}`, body),
+  relocateReply: (id, postId, body) => post(`/api/comments/topics/${id}/relocate/${postId}`, body),
   listComments:    (params = {}) => {
     const q = new URLSearchParams()
+    if (params.discussions) q.set('discussions', 'true')
     if (params.status)         q.set('status', params.status)
     if (params.book_id != null)         q.set('book_id', params.book_id)
     if (params.chapter_number != null)  q.set('chapter_number', params.chapter_number)

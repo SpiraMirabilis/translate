@@ -156,3 +156,52 @@ def test_versions_are_unique_and_ordered():
     versions = [m.version for m in MIGRATIONS]
     assert versions == sorted(versions)
     assert len(versions) == len(set(versions))
+
+
+def test_board_upgrade_preserves_threads_and_notification_ids(backend):
+    from db.migrations import _SCHEMA_MIGRATIONS_DDL
+    conn = backend.get_connection()
+    cur = conn.cursor()
+    cur.execute(_SCHEMA_MIGRATIONS_DDL['sqlite'])
+    for migration in MIGRATIONS:
+        if migration.version >= 49:
+            break
+        migration.apply(conn, cur, backend, CapturingLogger())
+        cur.execute("INSERT INTO schema_migrations VALUES (?,?,'test')", (migration.version, migration.name))
+    cur.execute("INSERT INTO books (id,title) VALUES (1,'Example')")
+    for cid, parent in [(12, None), (13, 12)]:
+        cur.execute("""INSERT INTO comments(id,book_id,chapter_number,parent_id,commenter_uuid,
+                     display_name,body,ip,created_at,notify_replies)
+                     VALUES (?,1,0,?,'guest','Guest','test','local','today',1)""", (cid, parent))
+    cur.execute("UPDATE sqlite_sequence SET seq=100 WHERE name='comments'")
+    conn.commit()
+    conn.close()
+    run_migrations(backend, CapturingLogger())
+    conn = backend.get_connection()
+    assert conn.execute("SELECT parent_id,notify_replies,topic_id FROM comments WHERE id=13").fetchone() == (12, 1, None)
+    assert conn.execute("SELECT seq FROM sqlite_sequence WHERE name='comments'").fetchone() == (100,)
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    conn.execute("DELETE FROM books WHERE id=1")
+    assert conn.execute("SELECT COUNT(*) FROM comments").fetchone() == (0,)
+    conn.close()
+
+
+def test_early_discussion_upgrade_backfills_general(backend):
+    """The first deployed version of migration 49 had no category column."""
+    run_migrations(backend, CapturingLogger())
+    with backend.get_connection() as conn:
+        conn.execute("DELETE FROM schema_migrations WHERE version=51")
+        conn.execute("ALTER TABLE discussion_topics DROP COLUMN category")
+        conn.execute("INSERT INTO discussion_topics (title,created_at) VALUES ('Early topic','today')")
+    conn.close()
+    run_migrations(backend, CapturingLogger())
+    with backend.get_connection() as conn:
+        assert conn.execute("SELECT title,category FROM discussion_topics").fetchall() == [
+            ('Early topic', 'general')]
+        conn.execute("UPDATE discussion_topics SET category='requests'")
+        conn.execute("DELETE FROM schema_migrations WHERE version=51")
+    conn.close()
+    run_migrations(backend, CapturingLogger())
+    conn = backend.get_connection()
+    assert conn.execute("SELECT category FROM discussion_topics").fetchone() == ('requests',)
+    conn.close()

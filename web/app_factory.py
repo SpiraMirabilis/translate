@@ -36,7 +36,7 @@ from logger import Logger
 from database import DatabaseManager
 
 from web.services.view_logger import ViewLogger
-from web.api import (health, public, recommendations_public, comments_public,
+from web.api import (health, community, public, recommendations_public, comments_public,
                      error_reports_public)
 
 # ------------------------------------------------------------------
@@ -95,6 +95,7 @@ def _bind_app_services(ctx: dict, config=None, logger=None):
     recommendations_public.init(entity_manager)
     error_reports_public.init(entity_manager)
     comments_public.init(entity_manager, config)
+    community.init(entity_manager)
     health.init(entity_manager)
 
     if not public_only:
@@ -521,6 +522,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         app.include_router(error_reports_admin.router)
         app.include_router(mail_ingest.router)
         app.include_router(reader_stats_api.router)
+        app.include_router(community.admin)
         app.include_router(comments_admin.router)
         app.include_router(footnote_candidates.router)
         # Sitemap generation — admin only, and absent from the public process
@@ -538,6 +540,8 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
     app.include_router(recommendations_public.router)
     app.include_router(error_reports_public.router)
     app.include_router(comments_public.router)
+    app.include_router(comments_public.board)
+    app.include_router(community.public)
 
     # ------------------------------------------------------------------
     # robots.txt
@@ -1098,6 +1102,11 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
                 candidate = os.path.realpath(os.path.join(static_root, full_path))
                 if candidate.startswith(static_root + os.sep) and os.path.isfile(candidate):
                     return FileResponse(candidate)
+            if re.fullmatch(r"library/discussions(?:/[1-9][0-9]*)?/?", full_path):
+                if not _public_catalog_allowed():
+                    return _not_found()
+                site_tag = _inline_json("site-data", public.public_site_info())
+                return HTMLResponse(_public_page(_index_html_text.replace("</body>", site_tag + "</body>", 1)))
             if _about_path_re.match(full_path):
                 return _index_for_about(request)
             m = _book_path_re.match(full_path)

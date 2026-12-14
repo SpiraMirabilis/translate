@@ -1328,8 +1328,17 @@ def _m044_revision_identity(conn, cursor, backend, logger):
     """)
 
 
-from db.editorial import install as _m045_editorial, install_chapter_comparisons
+def _m051_discussion_category(conn, cursor, backend, logger):
+    """Early deployments ran migration 49 before categories were added."""
+    add_column_if_missing(
+        conn, cursor, backend, "discussion_topics", "category",
+        "ALTER TABLE discussion_topics ADD COLUMN category VARCHAR(24) NOT NULL DEFAULT 'general'",
+    )
 
+
+from db.editorial import install as _m045_editorial, install_chapter_comparisons
+from db.discussions import install_discussions
+from db.community import install_community
 
 MIGRATIONS = [
     Migration(1, "baseline_schema", _m001_baseline),
@@ -1378,6 +1387,9 @@ MIGRATIONS = [
     Migration(44, "chapter_revision_identity", _m044_revision_identity),
     Migration(45, "editorial", _m045_editorial),
     Migration(46, "chapter_comparisons", install_chapter_comparisons),
+    Migration(49, "discussions", install_discussions),
+    Migration(50, "community_accounts", install_community),
+    Migration(51, "discussion_category", _m051_discussion_category),
 ]
 
 

@@ -1,26 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { X, MessageCircle, Loader2 } from 'lucide-react'
 import CommentForm, { loadIdentity } from './CommentForm'
+import ModeratorSession from './ModeratorSession'
 import CommentTree from './CommentTree'
 import { getPublicTheme } from './library/theme'
 
-async function commentRequest(method, path, body, uuid, opts = {}) {
-  const headers = { 'Content-Type': 'application/json' }
-  if (uuid) headers['X-Commenter-UUID'] = uuid
-  const res = await fetch(path, {
-    method,
-    credentials: 'same-origin',
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-    cache: opts.cache,           // 'no-store' to bypass the 60s browser cache
-  })
-  if (!res.ok) {
-    let detail
-    try { detail = (await res.json()).detail } catch { detail = res.statusText }
-    throw new Error(detail || `HTTP ${res.status}`)
-  }
-  return res.json()
-}
+import { commentRequest, commentTheme } from '../lib/comments'
 
 export default function ReaderComments({ open, onClose, bookId, chapterNumber, themeMode = 'light' }) {
   const [comments, setComments] = useState([])
@@ -114,21 +99,7 @@ export default function ReaderComments({ open, onClose, bookId, chapterNumber, t
   const textSecondary = t.subtleText
 
   // Theme bundle for child components
-  const childTheme = {
-    cardBg: t.panelSurface,
-    cardBorder: borderColor,
-    nameText: textPrimary,
-    hoverNameText: hoverTextPrimary,
-    subtleText: textSecondary,
-    bodyText: t.bodyText,
-    inputBg: t.inputBg,
-    inputBorder: t.inputBorder,
-    inputText: t.inputText,
-    labelText: t.labelText,
-    formBg: t.panelSurface,
-    threadBorder: borderColor,
-    modalText: textPrimary,
-  }
+  const childTheme = { ...commentTheme(t), canModerate: viewer.account?.role === 'moderator' }
 
   return (
     <>
@@ -161,9 +132,15 @@ export default function ReaderComments({ open, onClose, bookId, chapterNumber, t
               </p>
             ) : (
               <>
+                <ModeratorSession account={viewer.account} theme={t} onChange={() => {
+                  setReplyTo(null)
+                  setPostedThisSession(false)
+                  return load({ fresh: true })
+                }} />
                 {/* Top-level form (only when not actively replying) */}
-                {!replyTo && (
+                {!loading && !error && !replyTo && (
                   <CommentForm
+                    account={viewer.account}
                     bookId={bookId}
                     chapterNumber={chapterNumber}
                     onSubmitted={handleSubmitted}
@@ -208,6 +185,7 @@ export default function ReaderComments({ open, onClose, bookId, chapterNumber, t
                       Replying to <span className={textPrimary}>{replyTo.display_name}</span>
                     </p>
                     <CommentForm
+                      account={viewer.account}
                       key={replyTo.id}
                       parentId={replyTo.id}
                       bookId={bookId}

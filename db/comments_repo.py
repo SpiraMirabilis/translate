@@ -2,7 +2,11 @@ import datetime
 from typing import Optional
 
 
-class CommentsRepo:
+from db.discussions import DiscussionsRepo
+from db.community import CommunityRepo
+
+
+class CommentsRepo(DiscussionsRepo, CommunityRepo):
     """Chapter comments, commenters, bans, email suppressions, and reply-notification records."""
 
     COMMENT_DEPTH_CAP = 5
@@ -51,7 +55,7 @@ class CommentsRepo:
             row = cursor.fetchone()
         return bool(row and row[0])
 
-    def bump_commenter(self, uuid: str, display_name: str, email: str):
+    def bump_commenter(self, uuid: str, display_name: str, email: str, account_id=None):
         """UPSERT a commenter row; refresh last_seen and increment comment_count."""
         now = self._now()
         email_norm = (email or '').strip().lower() or None
@@ -62,8 +66,8 @@ class CommentsRepo:
             if row is None:
                 cursor.execute(
                     'INSERT INTO commenters (uuid, display_name, email, is_trusted, '
-                    'first_seen, last_seen, comment_count) VALUES (?, ?, ?, 0, ?, ?, 1)',
-                    (uuid, display_name, email_norm, now, now),
+                    'first_seen, last_seen, comment_count, account_id) VALUES (?, ?, ?, 0, ?, ?, 1, ?)',
+                    (uuid, display_name, email_norm, now, now, account_id),
                 )
             else:
                 cursor.execute(
@@ -88,8 +92,11 @@ class CommentsRepo:
         Required keys: book_id, chapter_number, commenter_uuid, display_name,
         body, ip. Optional: parent_id, email, user_agent.
         """
-        book_id = int(data['book_id'])
-        chapter_number = int(data['chapter_number'])
+        topic_id = data.get('topic_id')
+        title = data.get('title')
+        board = topic_id is not None or title is not None
+        book_id = None if board else int(data['book_id'])
+        chapter_number = None if board else int(data['chapter_number'])
         parent_id = data.get('parent_id')
         uuid = data['commenter_uuid']
         display_name = data['display_name'][:40]
@@ -101,7 +108,7 @@ class CommentsRepo:
 
         depth = 0
         root_id = None
-        if parent_id:
+        if parent_id and not board:
             parent = self.get_comment(int(parent_id))
             parent_visible = (
                 parent is not None
@@ -119,25 +126,33 @@ class CommentsRepo:
 
         if self.is_banned(uuid=uuid, email=email, ip=ip):
             status = 'blocked'
-        elif self.is_commenter_trusted(uuid):
+        elif data.get('author_role') == 'moderator' or self.is_commenter_trusted(uuid):
             status = 'approved'
         else:
             status = 'pending'
 
         now = self._now()
         with self._conn() as conn:
-            cursor = conn.cursor()
+            cursor = self._board_cursor(conn, write=True)
+            self.check_display_name(cursor, display_name, data.get('account_id'))
+            if title is not None:
+                topic_id = self._start_topic(cursor, title, now, data.get('category', 'general'))
+                parent_id = None
+            elif board:
+                parent_id, depth, root_id = self._reply_parent(cursor, topic_id, parent_id, uuid)
             cursor.execute(
-                'INSERT INTO comments (book_id, chapter_number, parent_id, depth, root_id, '
+                'INSERT INTO comments (topic_id, book_id, chapter_number, parent_id, depth, root_id, '
                 'commenter_uuid, display_name, email, body, status, ip, user_agent, '
-                'notify_replies, created_at) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                (book_id, chapter_number, parent_id, depth, root_id, uuid,
-                 display_name, email, body, status, ip, user_agent, notify_replies, now),
+                'notify_replies, created_at, account_id, author_role) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (topic_id, book_id, chapter_number, parent_id, depth, root_id, uuid,
+                 display_name, email, body, status, ip, user_agent, notify_replies, now, data.get('account_id'), data.get('author_role')),
             )
             new_id = cursor.lastrowid
+            if title is not None:
+                cursor.execute('UPDATE discussion_topics SET opening_id=? WHERE id=?', (new_id, topic_id))
 
-        self.bump_commenter(uuid, display_name, email or '')
+        self.bump_commenter(uuid, display_name, email or '', data.get('account_id'))
         return new_id
 
     def list_comments_for_chapter(self, book_id: int, chapter_number: int,
@@ -218,7 +233,7 @@ class CommentsRepo:
     def list_comments_admin(self, *, status: Optional[str] = None,
                             book_id: Optional[int] = None,
                             chapter_number: Optional[int] = None,
-                            limit: int = 200, offset: int = 0) -> list:
+                            limit: int = 200, offset: int = 0, discussions: bool = False) -> list:
         clauses, vals = [], []
         if status:
             clauses.append('status = ?'); vals.append(status)
@@ -226,11 +241,15 @@ class CommentsRepo:
             clauses.append('book_id = ?'); vals.append(book_id)
         if chapter_number is not None:
             clauses.append('chapter_number = ?'); vals.append(chapter_number)
+        if discussions:
+            clauses.append('topic_id IS NOT NULL')
         where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
         vals.extend((int(limit), int(offset)))
         with self._conn() as conn:
             cursor = conn.cursor()
-            cursor.execute(f'SELECT * FROM comments{where} ORDER BY created_at DESC LIMIT ? OFFSET ?', vals)
+            cursor.execute(f'''SELECT c.*, t.title AS topic_title, t.category, t.locked, t.pinned, t.opening_id
+                              FROM (SELECT * FROM comments{where} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?) c
+                              LEFT JOIN discussion_topics t ON t.id=c.topic_id ORDER BY c.created_at DESC,c.id DESC''', vals)
             cols = [d[0] for d in cursor.description]
             rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         return rows
@@ -239,14 +258,16 @@ class CommentsRepo:
                        status: Optional[str] = None, soft_delete: bool = False,
                        automod_state: Optional[str] = None,
                        automod_reason: Optional[str] = None,
-                       only_if_status: Optional[str] = None) -> bool:
+                       only_if_status: Optional[str] = None, title: Optional[str] = None,
+                       expected_version: Optional[int] = None) -> bool:
         """
         Update a comment. Returns True on success.
 
           - body: replace body and set edited_at; if previous status was 'approved',
                   demote to 'pending' (caller may override via explicit status).
           - status: explicit status override.
-          - soft_delete: replace body with [removed], set deleted_at, status='deleted'.
+          - soft_delete: retain the body and topic title for admin review.
+            Public responses redact both while status='deleted'.
           - automod_state / automod_reason: record automod verdict metadata.
           - only_if_status: compare-and-swap guard — the UPDATE only applies while
             the row still has this status (automod uses 'pending' so it can never
@@ -266,14 +287,14 @@ class CommentsRepo:
         new_body = None
         now = self._now()
 
-        if soft_delete:
-            sets.append('body = ?'); vals.append('[removed]')
+        if soft_delete or status == 'deleted':
             sets.append('status = ?'); vals.append('deleted')
-            sets.append('deleted_at = ?'); vals.append(now)
+            sets.append('deleted_at = COALESCE(deleted_at, ?)'); vals.append(now)
             new_status = 'deleted'
         else:
             if body is not None:
                 new_body = body[:4000]
+                sets.append('edit_version = edit_version + 1')
                 sets.append('body = ?'); vals.append(new_body)
                 sets.append('edited_at = ?'); vals.append(now)
                 # Demote to pending if it was approved and caller didn't pin a status
@@ -282,6 +303,7 @@ class CommentsRepo:
                     new_status = 'pending'
             if status is not None:
                 sets.append('status = ?'); vals.append(status)
+                sets.append('deleted_at = NULL')
                 new_status = status
             if automod_state is not None:
                 sets.append('automod_state = ?'); vals.append(automod_state)
@@ -296,11 +318,18 @@ class CommentsRepo:
         if only_if_status is not None:
             where += " AND status = ?"
             vals.append(only_if_status)
+        if expected_version is not None:
+            where += " AND edit_version = ?"
+            vals.append(expected_version)
         with self._conn() as conn:
             cursor = conn.cursor()
             cursor.execute(f"UPDATE comments SET {', '.join(sets)} WHERE {where}", vals)
             if only_if_status is not None and cursor.rowcount == 0:
                 return False  # lost the race — someone changed the status meanwhile
+
+            if title is not None and new_status != 'deleted':
+                cursor.execute('UPDATE discussion_topics SET title=? WHERE opening_id=?',
+                               (title, comment_id))
 
         # Trust escalation on approval (never re-trust a banned commenter)
         if new_status == 'approved':
@@ -332,6 +361,7 @@ class CommentsRepo:
             if children:
                 return False
             cursor.execute('DELETE FROM comments WHERE id = ?', (comment_id,))
+            cursor.execute('DELETE FROM discussion_topics WHERE opening_id=?', (comment_id,))
         return True
 
     def add_ban(self, kind: str, value: str, reason: Optional[str] = None) -> int:

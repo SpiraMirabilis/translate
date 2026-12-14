@@ -65,6 +65,9 @@ def _render(parent: dict, reply: dict, book: dict, recipient: str) -> tuple[str,
     chap = reply["chapter_number"]
     chap_label = "the discussion page" if chap == 0 else f"chapter {chap}"
     chapter_url = _build_chapter_url(reply["book_id"], chap)
+    if reply.get("topic_id"):
+        chap_label = "Discussion Board"
+        chapter_url = f"{_site_base_url()}/library/discussions/{reply['topic_id']}?post={reply['id']}"
     unsub_url = _build_unsubscribe_url(recipient)
 
     parent_excerpt = (parent.get("body") or "")[:PARENT_PREVIEW_MAX]
@@ -145,7 +148,14 @@ def notify_reply(db_manager, reply_id: int) -> bool:
     if db_manager.was_notified(reply_id, recipient):
         return False
 
-    book = db_manager.get_book(book_id=reply["book_id"]) or {}
+    if reply.get("topic_id"):
+        book = db_manager.get_topic(reply["topic_id"])
+        if not book or book["status"] not in ("approved", "deleted") or parent.get("topic_id") != reply["topic_id"]:
+            return False
+        if book["status"] == "deleted":
+            book["title"] = "[Removed topic]"
+    else:
+        book = db_manager.get_book(book_id=reply["book_id"]) or {}
     subject, text_body, html_body = _render(parent, reply, book, recipient)
 
     ok, msg = send_logged(db_manager, "comment_reply", recipient, subject, text_body,

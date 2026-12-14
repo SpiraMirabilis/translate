@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, lazy, Suspense } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { BookOpen, BookText, Sun, Moon, Sunset, MessageSquarePlus, Rss, Sparkles, Clock, Star, BookMarked, LibraryBig, ChevronLeft } from 'lucide-react'
+import { BookOpen, BookText, Sun, Moon, Sunset, MessagesSquare, MessageSquarePlus, Rss, Sparkles, Clock, Star, BookMarked, LibraryBig, ChevronLeft } from 'lucide-react'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useLocalStorage } from '../hooks/useLocalStorage'
 const RecommendModal = lazy(() => import('../components/RecommendModal'))
@@ -173,8 +173,10 @@ export default function Library() {
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <nav aria-label="Library actions" className={`hidden sm:flex items-center gap-5 mr-3 text-sm ${t.subtitle}`}>
               <button type="button" onClick={() => recommendModal.open()} className="hover:text-indigo-500 transition-colors">Recommend a novel</button>
+              <Link to="/library/discussions" className="hover:text-indigo-500 transition-colors">Discussion</Link>
               <Link to="/library/about" className="hover:text-indigo-500 transition-colors">About</Link>
             </nav>
+            <Link to="/library/discussions" aria-label="Discussion" className={`sm:hidden p-2 ${t.toggleInactive}`}><MessagesSquare size={17} /></Link>
             <a href="/api/public/feed.rss" title="RSS feed of recently translated chapters" aria-label="RSS feed of recently translated chapters"
                className={`p-2 rounded-md transition-colors ${t.toggleInactive}`}>
               <Rss size={16} />

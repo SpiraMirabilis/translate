@@ -1,5 +1,5 @@
 """
-Public endpoints for chapter comments.
+Public endpoints for reader comments and site-wide discussions.
 
 Visibility model (shadowban):
   - status='approved': visible to everyone
@@ -18,24 +18,26 @@ Protections on POST:
   - Real client IP via CF-Connecting-IP (web/services/ip.py)
   - Optional async AI auto-moderation via BackgroundTasks
 
-The `Vary: X-Commenter-UUID` header on the list response is mandatory —
+The `Vary: X-Commenter-UUID, Cookie` header on the list response is mandatory —
 without it, intermediate caches will leak one user's pending list to
 another.
 """
 
 import asyncio
 import os
-import re
-import hmac
-import hashlib
 import logging
 from html import escape as html_escape
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from db.community import ReservedDisplayName
+from db.discussions import Category
+
+from web.api.community import account_for
+from web.services.comment_identity import account_key, EMAIL_RE, _validate_uuid, _viewer_uuid, owns, public_author
 from web.services import automod, public_guard, turnstile
 from web.services.email_tokens import verify_unsubscribe_token
 from web.services.ip import client_ip
@@ -45,6 +47,7 @@ _log = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/api/public/comments")
+board = APIRouter(prefix="/api/public/discussions")
 
 _db = None
 _config = None
@@ -100,7 +103,10 @@ def _captcha_required_for(uuid: Optional[str]) -> bool:
     return not _is_human_verified(uuid)
 
 
-def _viewer_meta(uuid: Optional[str]) -> dict:
+def _viewer_meta(uuid: Optional[str], account) -> dict:
+    if account:
+        return {"is_trusted": True, "captcha_required": False,
+                "account": {"display_name": account["display_name"], "role": account["account_role"]}}
     if not uuid:
         return {"is_trusted": False, "captcha_required": True}
     trusted = bool(_db.is_commenter_trusted(uuid))
@@ -137,69 +143,23 @@ def _chapter_visible_for_comments(book_id: int, chapter_number: int) -> bool:
 # Validation
 # ------------------------------------------------------------------
 
-UUID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-    re.IGNORECASE,
-)
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
-
-def _validate_uuid(uuid: str) -> str:
-    if not uuid or not UUID_RE.match(uuid):
-        raise HTTPException(status_code=400, detail="Invalid commenter UUID")
-    return uuid.lower()
-
-
-def _viewer_uuid(header_value: Optional[str]) -> Optional[str]:
-    """Permissive: malformed header → None (read-only context)."""
-    if not header_value:
-        return None
-    s = header_value.strip()
-    if UUID_RE.match(s):
-        return s.lower()
-    return None
-
-
-# ------------------------------------------------------------------
-# Public response shaping
-# ------------------------------------------------------------------
-
-def _fingerprint(display_name: Optional[str], email: Optional[str]) -> str:
-    """
-    4-hex-char public tag derived from (display_name, email).
-
-    Lets readers disambiguate impersonation: an impostor reusing
-    someone else's display name will not know their email, so the
-    tag will differ. Email is treated as a shared secret since it
-    is never exposed in public responses. Tying the tag to the
-    display name (instead of UUID) means it follows the user across
-    devices, where the UUID would otherwise change.
-    """
-    name = (display_name or "").strip().casefold()
-    mail = (email or "").strip().lower()
-    if not name and not mail:
-        return ""
-    payload = f"{name}\x1f{mail}".encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()[:4]
-
-
 def _shape_public(row: dict, viewer_uuid: Optional[str]) -> dict:
     """Strip admin-only fields; add is_own + fingerprint derived flags."""
-    uuid = row.get("commenter_uuid")
-    is_own = bool(viewer_uuid and uuid == viewer_uuid)
+    author = public_author(row)
     return {
         "id": row["id"],
         "parent_id": row.get("parent_id"),
         "depth": row.get("depth", 0),
         "root_id": row.get("root_id"),
-        "display_name": row.get("display_name"),
-        "fingerprint": _fingerprint(row.get("display_name"), row.get("email")),
-        "body": row.get("body"),
+        **author,
+        "author": author,
+        "body": "[removed]" if row["status"] == "deleted" else row.get("body"),
         "status": row.get("status"),
         "edited_at": row.get("edited_at"),
         "deleted_at": row.get("deleted_at"),
         "created_at": row.get("created_at"),
-        "is_own": is_own,
+        "is_own": owns(row, viewer_uuid),
+        "topic_id": row.get("topic_id"),
     }
 
 
@@ -207,19 +167,32 @@ def _shape_public(row: dict, viewer_uuid: Optional[str]) -> dict:
 # Endpoints
 # ------------------------------------------------------------------
 
-class CreateCommentReq(BaseModel):
-    book_id: int
-    chapter_number: int
-    parent_id: Optional[int] = None
-    commenter_uuid: str
-    display_name: str = Field(min_length=1, max_length=40)
-    email: str = Field(min_length=3, max_length=255)
+class PostReq(BaseModel):
+    as_account: bool = False
+    commenter_uuid: str = ""
+    display_name: str = Field(default="", max_length=40)
+    email: str = Field(default="", max_length=255)
     body: str = Field(min_length=1, max_length=4000)
     turnstile_token: str
     notify_replies: bool = False
 
 
+class ReplyReq(PostReq):
+    parent_id: Optional[int] = Field(default=None, gt=0)
+
+
+class CreateCommentReq(ReplyReq):
+    book_id: int
+    chapter_number: int
+
+
+class TopicReq(PostReq):
+    category: Category = "general"
+    title: str = Field(min_length=1, max_length=120)
+
+
 class EditCommentReq(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=120)
     body: str = Field(min_length=1, max_length=4000)
     turnstile_token: Optional[str] = None
 
@@ -233,18 +206,19 @@ def list_chapter_comments(
     x_commenter_uuid: Optional[str] = Header(default=None, alias="X-Commenter-UUID"),
 ):
     _origin_check(request)
-    viewer = _viewer_uuid(x_commenter_uuid)
-    response.headers["Cache-Control"] = "private, max-age=60"
-    response.headers["Vary"] = "X-Commenter-UUID"
+    account = account_for(request)
+    viewer = account_key(account) if account else _viewer_uuid(x_commenter_uuid)
+    response.headers["Cache-Control"] = "private, no-store" if account else "private, max-age=60"
+    response.headers["Vary"] = "X-Commenter-UUID, Cookie"
 
     # Private books: empty payload (not 404) so the reader badge stays quiet
     # without leaking that the book exists. Same shape as "comments disabled".
     if not _public_book_or_none(book_id):
-        return {"comments": [], "count": 0, "enabled": False, "viewer": _viewer_meta(viewer)}
+        return {"comments": [], "count": 0, "enabled": False, "viewer": _viewer_meta(viewer, account)}
     if not _db.get_book_comments_enabled(book_id):
-        return {"comments": [], "count": 0, "enabled": False, "viewer": _viewer_meta(viewer)}
+        return {"comments": [], "count": 0, "enabled": False, "viewer": _viewer_meta(viewer, account)}
     if not _chapter_visible_for_comments(book_id, chapter_number):
-        return {"comments": [], "count": 0, "enabled": False, "viewer": _viewer_meta(viewer)}
+        return {"comments": [], "count": 0, "enabled": False, "viewer": _viewer_meta(viewer, account)}
 
     rows = _db.list_comments_for_chapter(book_id, chapter_number, viewer)
     items = [_shape_public(r, viewer) for r in rows]
@@ -252,7 +226,7 @@ def list_chapter_comments(
         "comments": items,
         "count": len([i for i in items if i["status"] != "deleted"]),
         "enabled": True,
-        "viewer": _viewer_meta(viewer),
+        "viewer": _viewer_meta(viewer, account),
     }
 
 
@@ -265,17 +239,18 @@ def count_chapter_comments(
     x_commenter_uuid: Optional[str] = Header(default=None, alias="X-Commenter-UUID"),
 ):
     _origin_check(request)
-    viewer = _viewer_uuid(x_commenter_uuid)
-    response.headers["Cache-Control"] = "private, max-age=60"
-    response.headers["Vary"] = "X-Commenter-UUID"
+    account = account_for(request)
+    viewer = account_key(account) if account else _viewer_uuid(x_commenter_uuid)
+    response.headers["Cache-Control"] = "private, no-store" if account else "private, max-age=60"
+    response.headers["Vary"] = "X-Commenter-UUID, Cookie"
     if not _public_book_or_none(book_id):
-        return {"count": 0, "enabled": False, "viewer": _viewer_meta(viewer)}
+        return {"count": 0, "enabled": False, "viewer": _viewer_meta(viewer, account)}
     if not _db.get_book_comments_enabled(book_id):
-        return {"count": 0, "enabled": False, "viewer": _viewer_meta(viewer)}
+        return {"count": 0, "enabled": False, "viewer": _viewer_meta(viewer, account)}
     if not _chapter_visible_for_comments(book_id, chapter_number):
-        return {"count": 0, "enabled": False, "viewer": _viewer_meta(viewer)}
+        return {"count": 0, "enabled": False, "viewer": _viewer_meta(viewer, account)}
     n = _db.count_comments_visible(book_id, chapter_number, viewer)
-    return {"count": n, "enabled": True, "viewer": _viewer_meta(viewer)}
+    return {"count": n, "enabled": True, "viewer": _viewer_meta(viewer, account)}
 
 
 def _check_create_preconditions(book_id: int, chapter_number: int, uuid: str):
@@ -299,13 +274,38 @@ async def create_comment(
     request: Request,
     background: BackgroundTasks,
 ):
+    return await _submit(req, request, background, book_id=req.book_id, chapter_number=req.chapter_number)
+
+
+def _title(value):
+    title = " ".join(value.split())
+    if not title:
+        raise HTTPException(400, "Topic title is required.")
+    return title
+
+
+@board.post("")
+async def create_topic(req: TopicReq, request: Request, background: BackgroundTasks):
+    return await _submit(req, request, background, title=_title(req.title), category=req.category)
+
+
+@board.post("/{topic_id}/replies")
+async def reply(topic_id: int, req: ReplyReq, request: Request, background: BackgroundTasks):
+    return await _submit(req, request, background, topic_id=topic_id)
+
+
+async def _submit(req, request, background, **target):
     _origin_check(request)
 
     # Validate inputs
-    uuid = _validate_uuid(req.commenter_uuid)
-    if not EMAIL_RE.match(req.email.strip()):
+    account = await asyncio.to_thread(account_for, request)
+    if req.as_account != bool(account):
+        raise HTTPException(409, "Sign-in changed. Reload before posting.")
+    uuid = account_key(account) if account else _validate_uuid(req.commenter_uuid)
+    email = account["email"] if account else req.email.strip()
+    if not EMAIL_RE.fullmatch(email):
         raise HTTPException(status_code=400, detail="A valid email is required.")
-    display_name = req.display_name.strip()
+    display_name = account["display_name"] if account else req.display_name.strip()
     body = req.body.strip()
     if not display_name:
         raise HTTPException(status_code=400, detail="Display name is required.")
@@ -319,13 +319,15 @@ async def create_comment(
     _rate_check(ip, uuid)
 
     # Preconditions & trust check off the event loop
-    needs_captcha = await asyncio.to_thread(
-        _check_create_preconditions, req.book_id, req.chapter_number, uuid
-    )
+    if isinstance(req, CreateCommentReq):
+        needs_captcha = await asyncio.to_thread(
+            _check_create_preconditions, req.book_id, req.chapter_number, uuid)
+    else:
+        needs_captcha = await asyncio.to_thread(_captcha_required_for, uuid)
 
     # Turnstile — skipped for trusted UUIDs and for UUIDs that solved a
     # challenge in the last hour. Fail-closed for everyone else.
-    if needs_captcha:
+    if needs_captcha and not account:
         ok, err = await turnstile.verify(req.turnstile_token, ip)
         if not ok:
             raise HTTPException(status_code=400, detail=f"CAPTCHA verification failed ({err}).")
@@ -335,17 +337,20 @@ async def create_comment(
 
     try:
         new_id, inserted = await asyncio.to_thread(_persist_new_comment, {
-            "book_id": req.book_id,
-            "chapter_number": req.chapter_number,
-            "parent_id": req.parent_id,
+            **target,
+            "parent_id": getattr(req, "parent_id", None),
             "commenter_uuid": uuid,
             "display_name": display_name,
-            "email": req.email.strip(),
+            "email": email,
+            "account_id": account["id"] if account else None,
+            "author_role": account["account_role"] if account else None,
             "body": body,
             "ip": ip,
             "user_agent": user_agent,
             "notify_replies": req.notify_replies,
         })
+    except ReservedDisplayName as e:
+        raise HTTPException(409, str(e), headers={"X-Comment-Error": "reserved-name"}) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -369,7 +374,8 @@ def edit_comment(
     x_commenter_uuid: Optional[str] = Header(default=None, alias="X-Commenter-UUID"),
 ):
     _origin_check(request)
-    viewer = _viewer_uuid(x_commenter_uuid)
+    account = account_for(request)
+    viewer = account_key(account) if account else _viewer_uuid(x_commenter_uuid)
     if not viewer:
         raise HTTPException(status_code=400, detail="Missing or invalid X-Commenter-UUID header.")
 
@@ -379,14 +385,14 @@ def edit_comment(
     existing = _db.get_comment(comment_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Comment not found.")
-    if not _public_book_or_none(existing["book_id"]):
+    if not existing.get("topic_id") and not _public_book_or_none(existing["book_id"]):
         raise HTTPException(status_code=404, detail="Comment not found.")
-    if not _db.get_book_comments_enabled(existing["book_id"]):
+    if not existing.get("topic_id") and not _db.get_book_comments_enabled(existing["book_id"]):
         raise HTTPException(status_code=403, detail="Comments are disabled for this book.")
     if existing["status"] == "deleted":
         raise HTTPException(status_code=410, detail="Comment has been removed.")
     # Constant-time UUID compare
-    if not hmac.compare_digest(viewer, str(existing["commenter_uuid"]).lower()):
+    if not owns(existing, viewer):
         raise HTTPException(status_code=403, detail="Not authorized to edit this comment.")
 
     body = req.body.strip()
@@ -396,10 +402,17 @@ def edit_comment(
     # Banned commenters keep their edit shadow-blocked and never trigger
     # automod re-approval or trust re-escalation.
     banned = _db.is_banned(uuid=viewer, email=existing.get("email"), ip=ip)
-    if banned:
-        _db.update_comment(comment_id, body=body, status="blocked")
-    else:
-        _db.update_comment(comment_id, body=body)
+    title = None
+    if req.title is not None:
+        if not existing.get("topic_id") or existing["parent_id"] is not None:
+            raise HTTPException(400, "Only an opening post has a title.")
+        title = _title(req.title)
+    moderator = account and account["account_role"] == "moderator"
+    status = "approved" if moderator and existing["status"] == "approved" else None
+    if not _db.update_comment(comment_id, body=body, title=title,
+                              only_if_status=existing["status"], expected_version=existing["edit_version"],
+                              status="blocked" if banned else status):
+        raise HTTPException(409, "Post changed. Reload and try again.")
 
     # Re-queue automod after edit (body changed → status demoted to pending)
     refreshed = _db.get_comment(comment_id)
@@ -416,7 +429,8 @@ def delete_comment(
     x_commenter_uuid: Optional[str] = Header(default=None, alias="X-Commenter-UUID"),
 ):
     _origin_check(request)
-    viewer = _viewer_uuid(x_commenter_uuid)
+    account = account_for(request)
+    viewer = account_key(account) if account else _viewer_uuid(x_commenter_uuid)
     if not viewer:
         raise HTTPException(status_code=400, detail="Missing or invalid X-Commenter-UUID header.")
 
@@ -426,14 +440,19 @@ def delete_comment(
     existing = _db.get_comment(comment_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Comment not found.")
-    if not _public_book_or_none(existing["book_id"]):
+    if not existing.get("topic_id") and not _public_book_or_none(existing["book_id"]):
         raise HTTPException(status_code=404, detail="Comment not found.")
-    if not _db.get_book_comments_enabled(existing["book_id"]):
+    if not existing.get("topic_id") and not _db.get_book_comments_enabled(existing["book_id"]):
         raise HTTPException(status_code=403, detail="Comments are disabled for this book.")
     if existing["status"] == "deleted":
         return {"status": "ok"}  # idempotent
-    if not hmac.compare_digest(viewer, str(existing["commenter_uuid"]).lower()):
-        raise HTTPException(status_code=403, detail="Not authorized to delete this comment.")
+    if not owns(existing, viewer):
+        if not account or account["account_role"] != "moderator" or existing["status"] != "approved":
+            raise HTTPException(status_code=403, detail="Not authorized to delete this comment.")
+        if existing.get("book_id") and not _chapter_visible_for_comments(existing["book_id"], existing["chapter_number"]):
+            raise HTTPException(404, "Comment not found.")
+        if existing.get("topic_id") and _db.get_topic(existing["topic_id"])["status"] not in ("approved", "deleted"):
+            raise HTTPException(404, "Comment not found.")
 
     _db.update_comment(comment_id, soft_delete=True)
     return {"status": "ok"}
@@ -508,3 +527,47 @@ def unsubscribe(token: str = ""):
         "<p style='color:#666;font-size:14px'>You can still post comments and submit translation requests — you just won't get email notifications.</p>"
         "</div>"
     )
+
+
+def _board_viewer(request, response):
+    _origin_check(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "X-Commenter-UUID, Cookie"
+    account = account_for(request)
+    return (account_key(account) if account else _viewer_uuid(request.headers.get("X-Commenter-UUID"))), account
+
+
+def _topic_fields(row):
+    return {
+        "id": row["id"], "opening_id": row["opening_id"], "category": row["category"],
+        "title": "[Removed topic]" if row["status"] == "deleted" else row["title"],
+        "locked": bool(row["locked"]), "pinned": bool(row["pinned"]),
+        "created_at": row["created_at"],
+    }
+
+
+@board.get("")
+def topics(request: Request, response: Response, category: Optional[Category] = None,
+           page: int = Query(1, ge=1, le=1000000)):
+    viewer, account = _board_viewer(request, response)
+    rows = _db.list_topics(viewer, page, category)
+    items = [{**_topic_fields(r), "author": public_author(r), "replies": r["replies"],
+              "activity": r["activity"], "last_id": r["last_id"]} for r in rows[:25]]
+    return {"topics": items, "page": page, "has_next": len(rows) > 25, "viewer": _viewer_meta(viewer, account)}
+
+
+@board.get("/{topic_id}")
+def topic_detail(topic_id: int, request: Request, response: Response,
+                 page: int = Query(1, ge=1), post: Optional[int] = Query(None, gt=0)):
+    viewer, account = _board_viewer(request, response)
+    # Permanent links follow a reply even after a moderator moves it.
+    if post:
+        target = _db.get_comment(post)
+        if target and target.get("topic_id"):
+            topic_id = target["topic_id"]
+    result = _db.read_topic(topic_id, viewer, page, post)
+    if not result:
+        raise HTTPException(404, "Discussion unavailable.")
+    topic, rows, page, pages = result
+    return {"topic": _topic_fields(topic), "comments": [_shape_public(r, viewer) for r in rows],
+            "page": page, "pages": pages, "has_next": page < pages, "viewer": _viewer_meta(viewer, account)}

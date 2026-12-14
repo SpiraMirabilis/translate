@@ -22,6 +22,7 @@ import { takeInlineJson } from './lib/inlineData'
 const Reader          = lazy(() => import('./pages/Reader'))
 const Library         = lazy(() => import('./pages/Library'))
 const BookDetail      = lazy(() => import('./pages/BookDetail'))
+const Discussions = lazy(() => import('./pages/Discussions'))
 const About           = lazy(() => import('./pages/About'))
 const NotFound        = lazy(() => import('./pages/NotFound'))
 const Layout          = lazy(() => import('./components/Layout'))
@@ -269,6 +270,7 @@ const router = createBrowserRouter(createRoutesFromElements(
     {/* Public routes — gated server-side via auth middleware when public library is off */}
     {/* The public host retired /library (its Library is "/"); only the admin host keeps it. */}
     {!isPublicOnly() && <Route path="/library" element={pubEl(<Library />)} />}
+    <Route path="/library/discussions/:topicId?" element={pubEl(<Discussions />)} />
     <Route path="/library/about" element={pubEl(<About />)} />
     <Route path="/library/book/:bookId" element={pubEl(<BookDetail />)} />
     <Route path="/library/read/:bookId/:chapterNum" element={pubEl(<Reader isPublic />)} />

@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { MessageSquare, Trash2, Check, X, Ban, Sparkles, Loader2, ChevronDown, ChevronUp, Shield } from 'lucide-react'
+import ModeratorAccounts from '../components/ModeratorAccounts'
+import { categories } from '../lib/comments'
 import { api } from '../services/api'
 import { useSite } from '../App'
 
@@ -27,13 +29,16 @@ export default function CommentsAdmin() {
   const { site_name } = useSite()
   const queryClient = useQueryClient()
   const [filter, setFilter] = useState('pending')
+  const [discussions, setDiscussions] = useState(false)
+  const [offset, setOffset] = useState(0)
   const [expanded, setExpanded] = useState(null)
   const [busy, setBusy] = useState({})
+  const [showMods, setShowMods] = useState(false)
   const [showBans, setShowBans] = useState(false)
 
   const { data: commentsData, isPending: loading } = useQuery({
-    queryKey: ['comments', filter],
-    queryFn: () => api.listComments({ status: filter, limit: 200 }),
+    queryKey: ['comments', filter, discussions, offset],
+    queryFn: () => api.listComments({ status: filter, discussions, offset, limit: 200 }),
   })
   const items = commentsData?.items || []
 
@@ -53,6 +58,25 @@ export default function CommentsAdmin() {
 
   const setItemBusy = (id, val) => setBusy(prev => ({ ...prev, [id]: val }))
 
+  const moderate = async (c, change) => {
+    setItemBusy(c.id, true)
+    try {
+      if (change === 'split' || change === 'move') {
+        const split = change === 'split'
+        const value = prompt(split ? 'Title for the new topic (includes all nested replies)' : 'Destination topic ID (includes all nested replies)')?.trim()
+        if (!value) return
+        if (!split && !/^[1-9][0-9]*$/.test(value)) return alert('Enter a numeric topic ID.')
+        if (split && value.length > 120) return alert('Use 120 characters or fewer.')
+        await api.relocateReply(c.topic_id, c.id, split ? { title: value } : { destination: Number(value) })
+      } else {
+        await api.moderateTopic(c.topic_id, change)
+      }
+      invalidateComments()
+    } catch (e) {
+      alert(e.message || 'Topic update failed.')
+    } finally { setItemBusy(c.id, false) }
+  }
+
   const handleStatus = async (id, newStatus) => {
     setItemBusy(id, true)
     try {
@@ -64,7 +88,7 @@ export default function CommentsAdmin() {
   }
 
   const handleSoftDelete = async (id) => {
-    if (!confirm('Soft-delete this comment? Body becomes [removed], thread structure is preserved.')) return
+    if (!confirm('Hide this comment from readers? Admins can still read and restore it.')) return
     setItemBusy(id, true)
     try {
       await api.deleteCommentAdmin(id, true)
@@ -127,10 +151,14 @@ export default function CommentsAdmin() {
 
       {/* Tabs */}
       <div className="flex gap-1 mb-4 flex-wrap">
+        <label className="flex gap-2 items-center text-sm text-slate-300 mr-3">
+          <input type="checkbox" checked={discussions} onChange={e => { setDiscussions(e.target.checked); setOffset(0) }} />
+          Discussion Board only
+        </label>
         {STATUS_TABS.map(tab => (
           <button
             key={tab.value}
-            onClick={() => setFilter(tab.value)}
+            onClick={() => { setFilter(tab.value); setOffset(0) }}
             className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
               filter === tab.value
                 ? 'bg-indigo-600 text-white'
@@ -140,6 +168,7 @@ export default function CommentsAdmin() {
             {tab.label}
           </button>
         ))}
+        <button className="px-3 py-1.5 rounded-lg text-sm bg-slate-800 text-slate-300" onClick={() => setShowMods(v => !v)}>Moderators</button>
         <button
           onClick={() => setShowBans(v => !v)}
           className={`ml-auto px-3 py-1.5 rounded-lg text-sm font-medium inline-flex items-center gap-1.5 transition-colors ${
@@ -152,6 +181,7 @@ export default function CommentsAdmin() {
         </button>
       </div>
 
+      {showMods && <ModeratorAccounts />}
       {/* Bans panel */}
       {showBans && (
         <div className="mb-4 p-3 bg-slate-900 border border-slate-700 rounded-lg">
@@ -178,6 +208,10 @@ export default function CommentsAdmin() {
         </div>
       )}
 
+      {(offset > 0 || items.length === 200) && <div className="flex gap-4 text-sm text-indigo-300 mb-3">
+        {offset > 0 && <button onClick={() => setOffset(offset - 200)}>Previous</button>}
+        {items.length === 200 && <button onClick={() => setOffset(offset + 200)}>Next</button>}
+      </div>}
       {/* Comments list */}
       {loading ? (
         <div className="flex justify-center py-16">
@@ -199,7 +233,9 @@ export default function CommentsAdmin() {
                     <span className="font-medium text-slate-200">{c.display_name}</span>
                     <span className="text-xs text-slate-500 font-mono">#{(c.commenter_uuid || '').slice(-8)}</span>
                     <span className="text-xs text-slate-500">·</span>
-                    <span className="text-xs text-slate-500">book {c.book_id} ch {c.chapter_number}</span>
+                    {c.topic_id ? <a className="text-xs text-indigo-300 hover:underline break-all"
+                      href={`/library/discussions/${c.topic_id}?post=${c.id}`}>Topic #{c.topic_id} · {c.topic_title} · Post #{c.id}</a>
+                      : <span className="text-xs text-slate-500">book {c.book_id} ch {c.chapter_number}</span>}
                     {c.parent_id && <span className="text-xs text-slate-500">· reply to #{c.parent_id}</span>}
                     <span className="text-xs text-slate-500">· {relTime(c.created_at)}</span>
                     {c.edited_at && <span className="text-xs text-slate-500 italic">· edited</span>}
@@ -215,7 +251,22 @@ export default function CommentsAdmin() {
                     )}
                   </div>
                   <p className="text-sm text-slate-300 whitespace-pre-wrap break-words">{c.body}</p>
+                  {c.status === 'deleted' && c.body === '[removed]' && (
+                    <p className="mt-1 text-xs text-slate-400">No other text is stored for this comment.</p>
+                  )}
 
+                  {c.topic_id && <div className="flex flex-wrap items-center gap-3 mt-3 text-xs text-indigo-300">
+                    <select aria-label="Topic category" disabled={busy[c.id]} className="bg-slate-800 rounded p-1"
+                      value={c.category} onChange={e => moderate(c, { category: e.target.value })}>
+                      {Object.entries(categories).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+                    </select>
+                    <button disabled={busy[c.id]} onClick={() => moderate(c, { pinned: !c.pinned })}>{c.pinned ? 'Unpin' : 'Pin'} topic</button>
+                    <button disabled={busy[c.id]} onClick={() => moderate(c, { locked: !c.locked })}>{c.locked ? 'Unlock' : 'Lock'} topic</button>
+                    {c.id !== c.opening_id && <>
+                      <button disabled={busy[c.id]} onClick={() => moderate(c, 'move')}>Move thread</button>
+                      <button disabled={busy[c.id]} onClick={() => moderate(c, 'split')}>Split into topic</button>
+                    </>}
+                  </div>}
                   {/* Action row */}
                   <div className="mt-2 flex flex-wrap gap-1.5 items-center">
                     {c.status !== 'approved' && (
@@ -224,7 +275,7 @@ export default function CommentsAdmin() {
                         disabled={busy[c.id]}
                         className="px-2 py-1 rounded text-xs bg-emerald-600 hover:bg-emerald-700 text-white inline-flex items-center gap-1 disabled:opacity-50"
                       >
-                        <Check size={12} /> Approve
+                        <Check size={12} /> {c.status === 'deleted' ? 'Restore and approve' : 'Approve'}
                       </button>
                     )}
                     {c.status !== 'pending' && (
@@ -307,12 +358,12 @@ export default function CommentsAdmin() {
                         </div>
                       )}
                       <div className="sm:col-span-2 flex gap-2 pt-2">
-                        <button
+                        {c.status !== 'deleted' && <button
                           onClick={() => handleSoftDelete(c.id)}
                           className="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 inline-flex items-center gap-1"
                         >
                           <Trash2 size={12} /> Soft-delete
-                        </button>
+                        </button>}
                         <button
                           onClick={() => handleHardDelete(c.id)}
                           className="px-2 py-1 rounded bg-rose-700 hover:bg-rose-600 text-white inline-flex items-center gap-1"
