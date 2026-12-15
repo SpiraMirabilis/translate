@@ -136,8 +136,42 @@ def _repeats(line, first):
             or (len(extra) <= 2 and s.endswith(("”", '"'))))
 
 
+def _heading_key(line):
+    """Ignore Markdown, TOC position, pagination and punctuation, keeping the number."""
+    s = re.sub(r"^#{0,6}\s*(?:\d+\s*[.、]\s*(?=" + _CHAPTER + r"))?", "", line.strip())
+    s = re.sub(r"\s+[(（]\d+/\d+[)）]$", "", s)
+    return re.sub(r"[\W_]+", "", s)
+
+
+def _collapse_mirrored_heading(src, translation, title):
+    """Keep one source heading opposite one translated heading."""
+    headings = (line.strip() for line in translation if isinstance(line, str) and line.strip())
+    first = next(headings, "")
+    second = next(headings, "")
+    if not second or second == first or translation_has_heading([second], title):
+        return src
+    key = _heading_key(src[0])
+    if not key:
+        return src
+    i = 1
+    copies = 0
+    while i < len(src) and isinstance(src[i], str):
+        line = src[i].strip()
+        if line:
+            if not _heading_shape(line) or _heading_key(line) != key:
+                if copies:
+                    gap = src[1:2] if not src[1].strip() else []
+                    return src[:1] + gap + src[i:]
+                break
+            copies += 1
+        i += 1
+    return src
+
+
 def split_source_heading(src_lines, tr_lines, title=None, known_heading=None):
-    """Return (source without its heading, heading) or (src_lines, None).
+    """Return (cleaned source, heading to store separately or None).
+
+    When the translation has a heading, keep one copy in the source.
 
     Strips line 0 and the blank line after it when line 0 is a heading, the
     blank line is there, and the translation has no heading of its own. Any
@@ -152,7 +186,7 @@ def split_source_heading(src_lines, tr_lines, title=None, known_heading=None):
     """
     if not isinstance(src_lines, list) or len(src_lines) < 3:
         return src_lines, None
-    if not _first_nonblank(tr_lines) or translation_has_heading(tr_lines, title):
+    if not _first_nonblank(tr_lines):
         return src_lines, None
     first = src_lines[0]
     if known_heading:
@@ -160,6 +194,8 @@ def split_source_heading(src_lines, tr_lines, title=None, known_heading=None):
             return src_lines, None
     elif not is_source_heading(first):
         return src_lines, None
+    if translation_has_heading(tr_lines, title):
+        return _collapse_mirrored_heading(src_lines, tr_lines, title), None
     if not isinstance(src_lines[1], str) or src_lines[1].strip():
         return src_lines, None
     i = 2

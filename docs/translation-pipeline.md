@@ -180,7 +180,12 @@ the translation. **`save_chapter` now moves that heading into `chapters.source_h
   `卷`, `节` needs a separator, and a heading fused with text (`第N章 …【…】`) is
   never deleted. It is stricter than `footnotes.is_heading_line`, which only places markers.
 - **Kept when the translation mirrors it**: a first translated line mentioning
-  "Chapter", a `#` line, or the chapter title. Source and translation then stay line-for-line.
+  "Chapter", a `#` line, or the chapter title. If only the source repeats that
+  heading, keep the first copy and one existing blank separator. Compare the
+  whole heading including its number, ignoring Markdown, TOC position, page
+  suffixes and punctuation. Leave differing numbers and prose alone.
+  Run `python3 strip_source_headings.py --all --duplicates-only` to preview
+  just this cleanup. Add `--apply` to write changes with an undo log.
 - ⚠️ **Three places depend on the column**: `add_to_queue` puts the heading back in
   front of a chapter's own stored source when it is queued again (batch requeue,
   entity auto-retranslate, scrape append), so the model still sees the title;

@@ -220,3 +220,50 @@ def test_unhashed_first_line_glued_to_prose_is_kept():
 ])
 def test_longer_copies_of_a_truncated_heading(src):
     assert split_source_heading(src, ["Text."])[0] == ["正文。"]
+
+
+def test_mirrored_heading_keeps_repeated_dialogue(db, book):
+    heading = "# 第1章 朕这一生如履薄冰"
+    dialogue = ["“陛下.”   ", "", "“陛下.”   "]
+    src = [heading, "", heading[2:] + "   ", ""] + dialogue
+    tr = ["Chapter 1: All My Life, I Have Walked on Thin Ice", "", "Your Majesty...", "", "Your Majesty..."]
+    db.save_chapter(book, 1, "Thin Ice", src, tr)
+    cleaned = [heading, ""] + dialogue
+    assert _stored(db, book, 1) == (cleaned, None)
+    assert split_source_heading(cleaned, tr) == (cleaned, None)
+
+
+def test_mirrored_multiple_copies():
+    src = ["# 3.第3章 甲 (1/2)", "", "第3章 甲", "", "第3章 甲", "", "正文。"]
+    assert split_source_heading(src, ["Chapter 3", "", "Text."]) == ([src[0], "", "正文。"], None)
+
+
+@pytest.mark.parametrize("line", ["第4章 甲", "第3章 乙", "第3章 甲半个时辰后。", "第一节 入门"])
+def test_mirrored_distinct_heading_or_prose(line):
+    src = ["# 第3章 甲", "", line, "", "正文。"]
+    assert split_source_heading(src, ["Chapter 3", "", "Text."]) == (src, None)
+
+
+def test_mirrored_no_body_or_double_translation():
+    src = ["# 第3章 甲", "", "第3章 甲", ""]
+    assert split_source_heading(src, ["Chapter 3", "", "Text."]) == (src, None)
+    src.append("正文。")
+    assert split_source_heading(src, ["Chapter 3", "", "Chapter 3", "", "Text."]) == (src, None)
+
+
+def test_duplicates_only_sweep_and_undo(db, book, tmp_path):
+    from strip_source_headings import sweep, undo
+    import json
+
+    src = ["# 第3章 甲", "", "第3章 甲", "", "正文。"]
+    for n, tr in enumerate([["Chapter 3", "", "Text."], ["Text."]], 1):
+        db.save_chapter(book, n, "Title", ["正文。"], tr)
+        with db._conn() as conn:
+            conn.cursor().execute("UPDATE chapters SET untranslated_content = ? "
+                                  "WHERE book_id = ? AND chapter_number = ?", (json.dumps(src), book, n))
+    path = str(tmp_path / "undo.jsonl")
+    sweep(db, [book], True, path, duplicates_only=True)
+    assert _stored(db, book, 1) == ([src[0], "", "正文。"], None)
+    assert _stored(db, book, 2) == (src, None)
+    undo(db, path, True)
+    assert _stored(db, book, 1) == (src, None)
