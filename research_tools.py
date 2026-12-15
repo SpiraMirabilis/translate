@@ -189,9 +189,12 @@ def mcp_tools_section(tools: dict, split: bool = False) -> str:
     if split and not ch:
         where = "the chapter named in the user message"
         notes_hint = "pass that chapter so they read as of it"
+    # A caller whose task does not fit "You are <task> book_id=..., chapter N"
+    # (a judge scoped to the chapter before the one it grades) words its own.
+    intro = tools.get("intro") or f'You are {task} book_id={book_id} ("{title}"), {where}.'
     return (
         "\n\nRESEARCH TOOLS (read-only):\n"
-        f'You are {task} book_id={book_id} ("{title}"), {where}. You have tools '
+        f"{intro} You have tools "
         "that look up this book's own records when genuinely needed for accuracy "
         "or continuity with earlier chapters. Each lookup round replays the full "
         "prompt, so most chapters need 0-1 lookups — only call a tool when there "

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from db.queue_repo import worker_identity
 from db.recovery import alive
 from providers.base import CLISetupError
+from footnote_scan_core import extract_book_notes
 from translation_engine import TranslationEngine
 
 REVIEWERS = ("claudecode:fable", "codex:gpt-6.3-astra")
@@ -223,29 +224,87 @@ categories, translations, notes and gender corrections against the prior glossar
 source evidence. Reward justified restraint. Penalize speculation and unsupported edits.
 entity_feedback (English string): name specific entries, evidence and fixes, including
 missed changes. For both scores 100 means excellent, 80 minor issues, 50 major errors,
-0 unusable. If no errors are found explain what was done well."""
+0 unusable. If no errors are found explain what was done well.
+prior_glossary is the glossary the translator received, by category: "exact" entries
+occur in this chapter; "similar" entries do not, and are only naming-convention
+references that share a leading or trailing pair of characters with the text;
+"referenced" entries are prior entries the candidate re-proposed or updated.
+book_notes (the book's standing terminology and register decisions) and
+recent_summaries (the chapters just before this one) were also in the translator's
+prompt. Treat a rendering or note detail that follows them as supported, and one
+that contradicts book_notes as a terminology error."""
+
+RESEARCH_RUBRIC = """
+Before calling a name, term or note detail unsupported because it is absent from the
+supplied material, check it with the research tools: the translator could look up
+anything in the book's earlier records, and so can you."""
+
+
+def prior_glossary(ctx, src, candidate):
+    """The glossary the translators were given, plus entries the candidate touched.
+
+    "exact" and "similar" come from the same selection the translation prompt
+    uses (entities_inside_text over heading + source), so the judge sees what
+    the translator saw. "referenced" adds prior entries the candidate proposed
+    again or updated but that the chapter text does not contain, so
+    duplicates and note/gender edits can still be checked against them.
+    """
+    match_text = [src["heading"], *src["source"]] if src["heading"] else list(src["source"])
+    label = str(src["chapter_number"]) if src["chapter_number"] else "THIS CHAPTER"
+    updates = candidate["note_updates"] if isinstance(candidate["note_updates"], dict) else {}
+    touched = set(updates) | {name for group in candidate["entities"].values() for name in group}
+    prior = {}
+    for category, group in ctx.entities.items():
+        buckets = ctx.db.entities_inside_text(match_text, group, label, do_count=False)
+        shown = set(buckets["exact"]) | set(buckets["similar"])
+        referenced = {
+            name: {k: entry[k] for k in ("translation", "gender", "note") if entry.get(k)}
+            for name, entry in group.items() if name in touched and name not in shown
+        }
+        section = {k: v for k, v in (("exact", buckets["exact"]), ("similar", buckets["similar"]),
+                                     ("referenced", referenced)) if v}
+        if section:
+            prior[category] = section
+    return prior
+
+
+def research(ctx, src, provider):
+    """The translator's read-only research tools, for an MCP-capable judge.
+
+    Scoped to chapter n-1, not n: the server lets a session read its own
+    boundary chapter, which for a stored chapter is the existing translation,
+    and its glossary would include entries first recorded there. n-1 is the
+    state the trial froze (TrialContext), so the judge can look up anything
+    the translators could have known and nothing they could not.
+    """
+    number = src["chapter_number"]
+    if not number or number < 2:
+        return {}
+    engine = TranslationEngine(ctx.db.config, ctx.db.logger, ctx.db)
+    kwargs = engine._mcp_tools_kwargs(provider, ctx.book, number - 1)
+    if kwargs:
+        title = ctx.book.get("title") or ""
+        kwargs["mcp_tools"]["intro"] = (
+            f'You are judging an anonymous translation of chapter {number} of "{title}". '
+            f"Your tools read this book's records through chapter {number - 1}, "
+            "the state the translator worked from.")
+    return kwargs
 
 
 def grade(ctx, src, candidate, reviewer):
-    text = "\n".join([src["heading"] or "", *src["source"]])
-    updates = candidate["note_updates"]
-    proposed = {name for group in candidate["entities"].values() for name in group}
-    prior = {}
-    for category, group in ctx.entities.items():
-        matches = {
-            name: {k: entry[k] for k in ("translation", "gender", "note") if entry.get(k)}
-            for name, entry in group.items() if name in text or name in proposed or name in updates
-        }
-        if matches:
-            prior[category] = matches
+    prior = prior_glossary(ctx, src, candidate)
     data = dict(source=src["source"], heading=src["heading"],
                 instructions=src["instructions"], retranslation_reason=src["reason"],
+                book_notes=extract_book_notes(ctx.prompt) or None,
+                recent_summaries=ctx.summaries or None,
                 prior_glossary=prior, candidate=candidate)
     provider, model = ctx.db.config.get_client(reviewer)
+    tools = research(ctx, src, provider)
     response = provider.chat_completion(
         model=model, stream=False, response_format={"type": "json_object"},
-        messages=[{"role": "system", "content": RUBRIC},
+        messages=[{"role": "system", "content": RUBRIC + (RESEARCH_RUBRIC if tools else "")},
                   {"role": "user", "content": json.dumps(data, ensure_ascii=False)}],
+        **tools,
     )
     raw = provider.validate_json_response(provider.get_response_content(response))
     return Grade.model_validate(raw).model_dump()

@@ -10,7 +10,7 @@ from web.services.chapter_comparison import REVIEWERS
 def test_blind_chapter_trial(web_app, admin_client, monkeypatch, queued):
     db = web_app.state._t9_ctx["entity_manager"]
     book = db.create_book("Trial")
-    db.set_book_prompt_template(book, "Translate carefully.")
+    db.set_book_prompt_template(book, "Translate carefully.\nBOOK-SPECIFIC NOTES:\n王都 = Royal Capital")
     db.save_chapter(book, 2, "Saved", ["王子遇见李。"], ["Original"])
     db.add_entity("characters", "王子", "Prince", book_id=book, origin_chapter=1,
                   note="Heir", note_chapter=1, gender="male")
@@ -78,14 +78,66 @@ def test_blind_chapter_trial(web_app, admin_client, monkeypatch, queued):
             payload = json.loads(messages[1]["content"])
             assert all(m not in messages[1]["content"] for m in models)
             assert payload["candidate"]["note_updates"]["王子"]["gender"] == "female"
-            assert payload["prior_glossary"]["characters"]["王子"]["note"] == "Heir"
-            assert payload["prior_glossary"]["characters"]["王子"]["gender"] == "male"
+            assert payload["book_notes"] == "王都 = Royal Capital"
+            prince = payload["prior_glossary"]["characters"]["exact"]["王子"]
+            assert prince["note"] == "Heir"
+            assert prince["gender"] == "male"
         elif queued:
             assert "Use plain speech" in str(messages)
     assert db.get_entities_snapshot(book) == before
     assert db.get_chapter(book_id=book, chapter_number=2)["content"] == ["Original"]
     assert len(db.list_queue(book)) == int(queued)
     assert db.config.translation_model == "test:model"
+
+
+def test_judge_sees_translator_glossary(db):
+    from web.services.chapter_comparison import TrialContext, prior_glossary
+
+    book = db.create_book("Judge glossary")
+    db.save_chapter(book, 1, "One", ["丛云海"], ["Cloud Sea"])
+    for name, translation in [("琉璃岛", "Glass Island"), ("大风灾", "Great Wind Calamity"),
+                              ("丛云海", "Layered Cloud Sea"), ("东街", "East Street")]:
+        db.add_entity("places", name, translation, book_id=book, origin_chapter=1)
+    ctx = TrialContext(db, book, 2)
+    src = dict(chapter_number=2, heading="第2章 东街", source=["风灾袭向琉璃岛。"])
+    candidate = dict(entities={"places": {"丛云海": {"translation": "Cloud Sea"}}},
+                     note_updates={})
+    places = prior_glossary(ctx, src, candidate)["places"]
+    assert set(places["exact"]) == {"琉璃岛", "东街"}  # the heading counts, as for the translator
+    assert set(places["similar"]) == {"大风灾"}  # suffix 风灾 is in the text
+    assert places["referenced"]["丛云海"]["translation"] == "Layered Cloud Sea"
+
+
+def test_judge_research_is_scoped_before_the_chapter(db, monkeypatch):
+    from translation_engine import TranslationEngine
+    from web.services.chapter_comparison import TrialContext, research
+
+    book = db.create_book("Judge research")
+    db.save_chapter(book, 1, "One", ["文"], ["Text"])
+    ctx = TrialContext(db, book, 2)
+    scopes = []
+
+    def tools(self, provider, book_info, chapter_number):
+        scopes.append(chapter_number)
+        return {"mcp_tools": {"book_id": book_info["id"], "chapter_number": chapter_number}}
+
+    monkeypatch.setattr(TranslationEngine, "_mcp_tools_kwargs", tools)
+    kwargs = research(ctx, dict(chapter_number=2), object())
+    # Chapter 2 itself (a stored translation, entries first recorded there) stays out of reach.
+    assert scopes == [1] and kwargs["mcp_tools"]["chapter_number"] == 1
+    assert "chapter 2 of" in kwargs["mcp_tools"]["intro"]
+    assert research(ctx, dict(chapter_number=1), object()) == {}  # nothing earlier to read
+    assert scopes == [1]
+
+
+def test_research_section_intro_override():
+    from research_tools import mcp_tools_section
+
+    tools = dict(book_id=3, book_title="B", chapter_number=4)
+    assert 'You are translating book_id=3 ("B"), chapter 4.' in mcp_tools_section(tools)
+    section = mcp_tools_section(tools | {"intro": "You are judging chapter 5."})
+    assert "You are judging chapter 5. You have tools" in section
+    assert "Do not read chapters after chapter 4." in section
 
 
 def test_failed_translator_does_not_block_review(db, monkeypatch):
