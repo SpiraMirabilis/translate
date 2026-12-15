@@ -40,7 +40,7 @@ if "--debug" not in sys.argv:
     os.environ.pop("DEBUG", None)
 
 from config import TranslationConfig
-from db import DatabaseManager
+from db import DatabaseManager, editorial
 from logger import Logger
 
 BATCH = 2000
@@ -86,14 +86,18 @@ def _row_values(row, cols, dt_cols, **overrides):
     return out
 
 
-def _collation_merges(conn, entities, index_counts):
+def _collation_merges(db, conn, entities, index_counts):
     """{loser_id: survivor_id} for source entities that are distinct in SQLite
     but one key under our collation — uq_entity is (book_id, untranslated) in
     utf8mb4_unicode_ci, which folds e.g. 'II俑' and 'Ⅱ俑' (U+2161). MySQL
     itself decides the grouping, so the fold is exactly the key's.
 
     Only rows that agree on category and translation are merged; anything
-    else is a real disagreement and exits for a human to settle."""
+    else is a real disagreement and exits for a human to settle.
+
+    SQLite compares the key bytewise on both sides, so nothing can fold."""
+    if db.backend.name != "mysql":
+        return {}
     cur = conn.cursor()
     cur.execute("CREATE TEMPORARY TABLE import_entity_keys "
                 "(id INT, u VARCHAR(255) COLLATE utf8mb4_unicode_ci)")
@@ -188,11 +192,15 @@ def main():
                                (sb,)).fetchall()
         index_counts = dict(src.execute(
             "SELECT entity_id, COUNT(*) FROM chapter_entities GROUP BY entity_id").fetchall())
-        merges = _collation_merges(conn, entities, index_counts)
+        merges = _collation_merges(db, conn, entities, index_counts)
 
         if not args.apply:
             print("\nDry run — pass --apply to import.")
             return
+
+        # One journal entry for the whole import, not one per inserted row.
+        scope = editorial.operation(db, cur, "Import book")
+        scope.__enter__()
 
         # Book
         cols = _shared_columns(db, conn, src, "books", BOOK_SKIP)
@@ -281,6 +289,7 @@ def main():
         rows_ce = [[row[c] for c in cols] for row in index.values()]
         for i in range(0, len(rows_ce), BATCH):
             cur.executemany(sql, rows_ce[i:i + BATCH])
+        scope.__exit__(None, None, None)
 
     print(f"\nImported as book {new_book}"
           f"{'' if args.public else ' (private)'}: {len(chapter_map)} chapters, "
