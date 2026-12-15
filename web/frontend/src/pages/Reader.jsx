@@ -965,6 +965,9 @@ export default function Reader({ isPublic = false }) {
           <Link to={backPath} className={`${barText} ${barHover} p-1.5 rounded`} title="Back to book" aria-label="Back to book">
             <ArrowLeft size={20} />
           </Link>
+          <button type="button" onClick={() => tocModal.open()} className={`${barText} ${barHover} p-1.5 rounded`} title="Table of Contents" aria-label="Table of Contents">
+            <List size={20} />
+          </button>
           <div className="flex-1 min-w-0 text-center px-1">
             <span className={`text-sm font-medium ${barTextStrong} truncate block`}>
               {book.title}
@@ -975,9 +978,6 @@ export default function Reader({ isPublic = false }) {
               </span>
             )}
           </div>
-          <button type="button" onClick={() => tocModal.open()} className={`${barText} ${barHover} p-1.5 rounded`} title="Table of Contents" aria-label="Table of Contents">
-            <List size={20} />
-          </button>
           {/* Desktop inline secondary actions */}
           <div className="hidden sm:flex items-center gap-1">
             {commentsEnabled && (
