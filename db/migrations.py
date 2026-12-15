@@ -1455,7 +1455,7 @@ def _m051_discussion_category(conn, cursor, backend, logger):
 
 
 from db.editorial import install as _m045_editorial, install_chapter_comparisons
-from db.discussions import install_book_forums, install_discussions
+from db.discussions import install_book_forums, install_discussions, migrate_book_comments
 from db.community import install_community
 
 MIGRATIONS = [
@@ -1511,6 +1511,7 @@ MIGRATIONS = [
     Migration(50, "community_accounts", install_community),
     Migration(51, "discussion_category", _m051_discussion_category),
     Migration(52, "book_forums", install_book_forums),
+    Migration(53, "move_book_comments_to_forums", migrate_book_comments),
 ]
 
 

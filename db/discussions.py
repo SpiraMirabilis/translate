@@ -18,6 +18,40 @@ def install_book_forums(conn, cursor, backend, logger):
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_forum_book ON discussion_topics(book_id)')
 
 
+def migrate_book_comments(conn, cursor, backend, logger):
+    """Move each chapter-zero tree in place, preserving post IDs and moderation."""
+    if backend.name == 'sqlite' and not conn.in_transaction:
+        cursor.execute('BEGIN IMMEDIATE')
+    lock = ' FOR UPDATE' if backend.name == 'mysql' else ''
+    cursor.execute("""SELECT id, book_id, parent_id, body, created_at, status FROM comments
+                      WHERE chapter_number=0 AND topic_id IS NULL ORDER BY id""" + lock)
+    # Older replies may have a parent but no cached root_id or depth.
+    children = defaultdict(list)
+    openings = []
+    for post, book, parent, body, created, status in cursor.fetchall():
+        if parent is None:
+            openings.append((post, book, body, created, status))
+        else:
+            children[parent].append(post)
+    for opening, book, body, created, status in openings:
+        title = 'Book discussion'
+        if status == 'approved':
+            excerpt = ' '.join(body.split()).strip('\u200b ')
+            if excerpt:
+                title = excerpt if len(excerpt) <= 120 else excerpt[:119].rstrip() + '…'
+        cursor.execute("""INSERT INTO discussion_topics
+                          (title, category, book_id, opening_id, created_at)
+                          VALUES (?, 'book', ?, ?, ?)""", (title, book, opening, created))
+        topic = cursor.lastrowid
+        cursor.executemany("""UPDATE comments SET topic_id=?, book_id=NULL, chapter_number=NULL,
+                              root_id=?, depth=? WHERE id=? AND book_id=? AND chapter_number=0""",
+                           [(topic, opening if depth else None, depth, post, book)
+                            for post, depth in _walk(children, [opening])])
+    cursor.execute('SELECT id FROM comments WHERE chapter_number=0 LIMIT 1')
+    if cursor.fetchone():
+        raise ValueError('Unassigned book comments remain after forum migration')
+
+
 def install_discussions(conn, cursor, backend, logger):
     from db.migrations import add_column_if_missing
 

@@ -178,10 +178,14 @@ def test_board_upgrade_preserves_threads_and_notification_ids(backend):
     conn.close()
     run_migrations(backend, CapturingLogger())
     conn = backend.get_connection()
-    assert conn.execute("SELECT parent_id,notify_replies,topic_id FROM comments WHERE id=13").fetchone() == (12, 1, None)
+    topic, = conn.execute("SELECT id FROM discussion_topics WHERE opening_id=12 AND book_id=1").fetchone()
+    assert conn.execute("SELECT parent_id,notify_replies,topic_id,root_id,depth FROM comments WHERE id=13").fetchone() == (12, 1, topic, 12, 1)
     assert conn.execute("SELECT seq FROM sqlite_sequence WHERE name='comments'").fetchone() == (100,)
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    # BooksRepo removes forum posts before deleting their book.
+    conn.execute("DELETE FROM comments WHERE topic_id=?", (topic,))
     conn.execute("DELETE FROM books WHERE id=1")
+    assert conn.execute("SELECT COUNT(*) FROM discussion_topics").fetchone() == (0,)
     assert conn.execute("SELECT COUNT(*) FROM comments").fetchone() == (0,)
     conn.close()
 

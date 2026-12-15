@@ -129,12 +129,8 @@ def _public_book_or_none(book_id: int):
 
 
 def _chapter_visible_for_comments(book_id: int, chapter_number: int) -> bool:
-    """True when the chapter is publicly readable (or is book-level discussion)."""
-    # chapter_number 0 is the book-discussion pseudo-chapter; reject negatives.
-    if chapter_number < 0:
+    if chapter_number <= 0:
         return False
-    if chapter_number == 0:
-        return True
     return bool(_db.get_chapter(book_id=book_id, chapter_number=chapter_number,
                                 published_only=True))
 

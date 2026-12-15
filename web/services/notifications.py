@@ -44,10 +44,7 @@ def _site_name() -> str:
 
 def _build_chapter_url(book_id: int, chapter_number: int) -> str:
     base = _site_base_url()
-    if chapter_number == 0:
-        path = f"/library/book/{book_id}"
-    else:
-        path = f"/library/read/{book_id}/{chapter_number}"
+    path = f"/library/read/{book_id}/{chapter_number}"
     # ?modal=comments auto-opens the drawer on landing
     suffix = "?modal=comments"
     return f"{base}{path}{suffix}" if base else f"{path}{suffix}"
@@ -62,12 +59,13 @@ def _build_unsubscribe_url(email: str) -> str:
 
 def _render(parent: dict, reply: dict, book: dict, recipient: str) -> tuple[str, str, str]:
     site_name = _site_name()
-    chap = reply["chapter_number"]
-    chap_label = "the discussion page" if chap == 0 else f"chapter {chap}"
-    chapter_url = _build_chapter_url(reply["book_id"], chap)
     if reply.get("topic_id"):
         chap_label = "Discussion Board"
         chapter_url = f"{_site_base_url()}/library/discussions/{reply['topic_id']}?post={reply['id']}"
+    else:
+        chap = reply["chapter_number"]
+        chap_label = f"chapter {chap}"
+        chapter_url = _build_chapter_url(reply["book_id"], chap)
     unsub_url = _build_unsubscribe_url(recipient)
 
     parent_excerpt = (parent.get("body") or "")[:PARENT_PREVIEW_MAX]

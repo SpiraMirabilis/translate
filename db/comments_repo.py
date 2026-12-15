@@ -97,6 +97,8 @@ class CommentsRepo(DiscussionsRepo, CommunityRepo):
         board = topic_id is not None or title is not None
         book_id = None if board else int(data['book_id'])
         chapter_number = None if board else int(data['chapter_number'])
+        if not board and chapter_number <= 0:
+            raise ValueError('Chapter comments require a positive chapter number.')
         parent_id = data.get('parent_id')
         uuid = data['commenter_uuid']
         display_name = data['display_name'][:40]

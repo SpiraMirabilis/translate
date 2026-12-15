@@ -909,9 +909,12 @@ class BooksRepo:
         return bool(row[0])
 
     def set_book_comments_enabled(self, book_id: int, enabled: bool):
+        from web.cdn_cache import meta_tag
         with self._conn() as conn:
             cursor = conn.cursor()
             cursor.execute('UPDATE books SET comments_enabled = ? WHERE id = ?', (1 if enabled else 0, book_id))
+
+        self.enqueue_cdn_purge([meta_tag(book_id)])
 
     def get_token_ratio(self, book_id=None):
         """Return the average output-tokens-per-input-char ratio for progress estimation.

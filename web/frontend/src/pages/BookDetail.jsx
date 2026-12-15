@@ -1,8 +1,8 @@
 import { resolveChapter } from '../lib/readerAnchors'
 import { useState, useEffect, useMemo, lazy, Suspense } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useParams, Link, useNavigate } from 'react-router-dom'
-import { BookOpen, Loader2, ArrowLeft, Download, ChevronRight, Sun, Moon, Sunset, BookText, Rss, MessageCircle, MessagesSquare, X, Flag, ArrowUpDown, Search } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { useParams, Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
+import { BookOpen, Loader2, ArrowLeft, Download, ChevronRight, Sun, Moon, Sunset, BookText, Rss, MessagesSquare, X, Flag, ArrowUpDown, Search } from 'lucide-react'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useErrorReportsEnabled } from '../hooks/useErrorReportsEnabled'
 import { useLocalStorage } from '../hooks/useLocalStorage'
@@ -10,23 +10,16 @@ import { useBookFeedLink } from '../hooks/useBookFeedLink'
 import { useUrlModal } from '../hooks/useUrlState'
 import { useSite } from '../App'
 import { publicApi } from '../services/api'
-const ReaderComments = lazy(() => import('../components/ReaderComments'))
 const ReportErrorModal = lazy(() => import('../components/ReportErrorModal'))
 import ErrorState from '../components/ErrorState'
 import PublicFooter from '../components/library/PublicFooter'
 import BookCover from '../components/library/BookCover'
 import { getPublicTheme, statusChipClass } from '../components/library/theme'
 import { bookForumLink } from '../lib/comments'
-import { loadIdentity } from '../components/CommentForm'
 import TagChips from '../components/TagChips'
 import ProtagonistBadge from '../components/ProtagonistBadge'
 import { libraryHome } from '../lib/libraryHome'
 import { takeInlineJson } from '../lib/inlineData'
-
-// Sentinel chapter_number for book-level discussions. Translated novels
-// don't have a real "chapter 0" (prologues are conventionally Chapter 1
-// with a Prologue title), so we overload it as the book-page target.
-const BOOK_DISCUSSION_CH = 0
 
 const THEME_TOGGLE = [
   { id: 'light', icon: Sun,    label: 'Light' },
@@ -39,7 +32,6 @@ const INITIAL_CHAPTERS = 50
 export default function BookDetail() {
   const { bookId } = useParams()
   const navigate = useNavigate()
-  const queryClient = useQueryClient()
   const [showAll, setShowAll] = useState(false)
   const [chapterDesc, setChapterDesc] = useState(false)
   const [chapterQuery, setChapterQuery] = useState('')
@@ -48,21 +40,9 @@ export default function BookDetail() {
   const { site_name, public_site_name, azw3_available } = useSite()
   const t = getPublicTheme(prefs.theme)
 
-  const commentsModal = useUrlModal('comments')
-  const commentsOpen = commentsModal.isOpen
+  const [searchParams] = useSearchParams()
   const reportModal = useUrlModal('report')
   const reportsEnabled = useErrorReportsEnabled()
-
-  // Identity header lets the API include the caller's own pending comments.
-  const commentCountQuery = useQuery({
-    queryKey: ['public', 'comment-count', bookId, BOOK_DISCUSSION_CH],
-    queryFn: () => publicApi.getChapterCommentCount(bookId, BOOK_DISCUSSION_CH, loadIdentity()?.uuid),
-    enabled: !!bookId,
-  })
-  const commentCount = commentCountQuery.data?.count || 0
-  const commentsEnabled = commentCountQuery.data ? commentCountQuery.data.enabled !== false : true
-  const refreshCommentCount = () =>
-    queryClient.invalidateQueries({ queryKey: ['public', 'comment-count', bookId, BOOK_DISCUSSION_CH] })
 
   const inlineBook = takeInlineJson('book-data')
   const matchedInline = inlineBook && Number(inlineBook.data?.bookId) === Number(bookId)
@@ -178,18 +158,17 @@ export default function BookDetail() {
     ? storedProgress.scrollRatio : 0
   const currentIdx = currentChapter != null ? chapters.findIndex(ch => ch.chapter === currentChapter) : -1
   const hasProgress = currentChapter != null
-    && currentChapter > BOOK_DISCUSSION_CH
+    && currentChapter > 0
     && currentIdx >= 0
     && (currentChapter > 1 || storedScrollRatio > 0.05)
   const readPct = hasProgress && chapters.length > 0
     ? Math.min(100, Math.round(((currentIdx + 1) / chapters.length) * 100))
     : 0
-  // First real chapter to open when there's no saved progress. Skips the
-  // book-discussion sentinel and doesn't assume chapters start at 1.
-  const firstChapter = chapters.find(ch => ch.chapter > BOOK_DISCUSSION_CH)?.chapter ?? 1
+  // Published chapters needn't start at 1.
+  const firstChapter = chapters.find(ch => ch.chapter > 0)?.chapter ?? 1
   // Highest-numbered published chapter (the list is already published-only).
   const latestChapter = chapters.reduce(
-    (best, ch) => (ch.chapter > BOOK_DISCUSSION_CH && (!best || ch.chapter > best.chapter) ? ch : best),
+    (best, ch) => (ch.chapter > 0 && (!best || ch.chapter > best.chapter) ? ch : best),
     null,
   )
 
@@ -217,6 +196,11 @@ export default function BookDetail() {
     requestAnimationFrame(() => {
       document.getElementById(`chapter-row-${currentChapter}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     })
+  }
+
+  // Older reply emails linked directly to the book comments drawer.
+  if (searchParams.get('modal') === 'comments') {
+    return <Navigate replace to={bookForumLink(bookId)} />
   }
 
   if (loading) {
@@ -437,23 +421,7 @@ export default function BookDetail() {
                   <Rss size={15} />
                   RSS
                 </a>
-                {commentsEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => commentsModal.open()}
-                    title="Book comments"
-                    className={`${t.subtitle} ${t.hoverTextPrimary} py-1 font-medium text-sm transition-colors inline-flex items-center gap-1.5`}
-                  >
-                    <MessageCircle size={15} />
-                    Comments
-                    {commentCount > 0 && (
-                      <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-medium flex items-center justify-center">
-                        {commentCount > 99 ? '99+' : commentCount}
-                      </span>
-                    )}
-                  </button>
-                )}
-                {commentsEnabled && (
+                {book.comments_enabled !== false && (
                   <Link to={bookForumLink(bookId)}
                     className={`${t.link} py-1 font-medium text-sm inline-flex items-center gap-1.5`}>
                     <MessagesSquare size={15} /> Book forum
@@ -622,18 +590,6 @@ export default function BookDetail() {
             chapters={chapters}
             defaultChapter={null}
             theme={prefs.theme}
-          />
-        </Suspense>
-      )}
-
-      {commentsOpen && (
-        <Suspense fallback={null}>
-          <ReaderComments
-            open
-            onClose={() => { commentsModal.close(); refreshCommentCount() }}
-            bookId={Number(bookId)}
-            chapterNumber={BOOK_DISCUSSION_CH}
-            themeMode={prefs.theme}
           />
         </Suspense>
       )}

@@ -440,6 +440,7 @@ def shape_public_book(book: dict) -> dict:
     cover_high_url = _cover_high_url(book)
     return {
         "id": book["id"],
+        "comments_enabled": bool(book.get("comments_enabled", True)),
         "title": book["title"],
         "source_title": book.get("source_title"),
         # NU's name for the series, where it isn't ours ("also known as").

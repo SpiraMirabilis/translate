@@ -145,14 +145,16 @@ def test_moderator_sessions_and_inline_removal(admin_client, api_client, db, web
     assert guest.put(url, json={'pinned': True}).status_code == 403
     assert mod.put(url, json={'pinned': True}).status_code == 200
     book = db.create_book('Moderator demo')
-    cid = db.create_comment(dict(**fields(), book_id=book, chapter_number=0, ip='127.0.0.1'))
+    db.save_chapter(book_id=book, chapter_number=1, untranslated_content=['One'],
+                    translated_content=['One'], title='One')
+    cid = db.create_comment(dict(**fields(), book_id=book, chapter_number=1, ip='127.0.0.1'))
     db.set_comment_status(cid, 'approved')
     path = f'/api/public/comments/{cid}'
     assert mod.put(path, json={'body': 'rewrite'}).status_code == 403
     assert mod.delete(path).status_code == 200
     assert db.get_comment(cid)['status'] == 'deleted'
     assert admin_client.get(f'/api/comments/{cid}').json()['body'] == 'Hello'
-    assert mod.get(f'/api/public/comments/chapter/{book}/0').json()['viewer']['account']['role'] == 'moderator'
+    assert mod.get(f'/api/public/comments/chapter/{book}/1').json()['viewer']['account']['role'] == 'moderator'
     change = admin + '/' + str(issued.json()['id'])
     new_key = admin_client.put(change, json={'active': True}).json()['key']
     assert mod.put(url, json={'locked': True}).status_code == 403
@@ -200,7 +202,7 @@ def test_moderator_name_reserved_across_guest_posts(reader, db):
     paths = [
         (BOARD, {'title': 'New topic'}),
         (f'{BOARD}/{topic}/replies', {'display_name': ' site   HOST '}),
-        ('/api/public/comments', {'book_id': book, 'chapter_number': 0,
+        ('/api/public/comments', {'book_id': book, 'chapter_number': 1,
                                   'display_name': 'Ｓｉｔｅ Host', 'email': 'host@example.com'}),
         ('/api/public/comments', {'book_id': book, 'chapter_number': 1,
                                   'display_name': 'Site Ho\u200bst'}),
@@ -221,8 +223,10 @@ def test_moderator_name_reserved_across_guest_posts(reader, db):
 
 def test_deleted_tab_keeps_originals_private_and_restorable(admin_client, api_client, db):
     book = db.create_book('Moderation')
+    db.save_chapter(book_id=book, chapter_number=1, untranslated_content=['One'],
+                    translated_content=['One'], title='One')
     guest = dict(**fields(), ip='localhost')
-    post = db.create_comment(dict(guest, book_id=book, chapter_number=0, body='Private after removal'))
+    post = db.create_comment(dict(guest, book_id=book, chapter_number=1, body='Private after removal'))
     db.set_comment_status(post, 'approved')
     path = f'/api/comments/{post}'
     assert admin_client.delete(path).status_code == 200
@@ -231,7 +235,7 @@ def test_deleted_tab_keeps_originals_private_and_restorable(admin_client, api_cl
     assert deleted[0]['body'] == 'Private after removal'
     assert deleted[0]['deleted_at']
     assert api_client.get('/api/comments?status=deleted').status_code == 401
-    public = f'/api/public/comments/chapter/{book}/0'
+    public = f'/api/public/comments/chapter/{book}/1'
     response = api_client.get(public, headers={'X-Commenter-UUID': guest['commenter_uuid']})
     assert 'Private after removal' not in response.text
     assert response.json()['comments'][0]['body'] == '[removed]'
@@ -298,7 +302,11 @@ def test_book_forums_and_all_topics(reader, db):
     db.create_comment(dict(**user, title='Site chat', ip='localhost'))
     assert reader.get(f'{BOARD}?book_id={other}').json()['topics'] == []
     assert [t['title'] for t in reader.get(BOARD + '?category=general').json()['topics']] == ['Site chat']
-    assert reader.get(f'/api/public/comments/chapter/{book}/0').json()['comments'] == []
+    legacy = f'/api/public/comments/chapter/{book}/0'
+    assert reader.get(legacy).json()['enabled'] is False
+    assert reader.get(legacy + '/count').json()['enabled'] is False
+    assert reader.post('/api/public/comments', json=dict(
+        user, book_id=book, chapter_number=0, turnstile_token='pass')).status_code == 404
     reply = reader.post(f'{BOARD}/{topic_id}/replies', json=dict(user, turnstile_token=''))
     assert reply.status_code == 200, reply.text
     topics = reader.get(BOARD).json()['topics']
@@ -340,3 +348,44 @@ def test_unavailable_book_forum_is_hidden_everywhere(reader, db, flag):
     assert reader.delete(path, headers=headers).status_code == 404
     db.update_book(book, **{flag: True})
     assert reader.get(f'{BOARD}/{topic_id}').status_code == 200
+
+
+def test_move_book_comments_to_forums(db, reader):
+    from db.migrations import run_migrations
+    import logging
+
+    book = db.create_book('Book threads')
+    guest = dict(fields(), book_id=book, chapter_number=1, ip='localhost', notify_replies=True)
+    with pytest.raises(ValueError, match='positive'):
+        db.create_comment(dict(guest, chapter_number=0))
+
+    def add(body, parent=None):
+        post = db.create_comment(dict(guest, body=body, parent_id=parent))
+        db.set_comment_status(post, 'approved')
+        return post
+
+    first = add('First thread')
+    reply = add('A reply', first)
+    nested = add('Nested', reply)
+    second = add('Removed text')
+    db.set_comment_status(second, 'deleted')
+    chapter = add('Keep on chapter')
+    with db._conn() as conn:
+        conn.execute('UPDATE comments SET chapter_number=0 WHERE id<>?', (chapter,))
+        conn.execute('DELETE FROM schema_migrations WHERE version=53')
+        conn.commit()
+    before = [db.get_comment(i) for i in (first, reply, nested, second, chapter)]
+    run_migrations(db.backend, logging.getLogger(__name__))
+    topic = db.get_comment(first)['topic_id']
+    other = db.get_comment(second)['topic_id']
+    assert topic and other and other != topic
+    assert db.get_topic(other)['title'] == 'Book discussion'
+    for old in before:
+        if old['id'] != chapter:
+            old.update(book_id=None, chapter_number=None,
+                       topic_id=other if old['id'] == second else topic)
+        assert db.get_comment(old['id']) == old
+    for url in (BOARD, f'{BOARD}?book_id={book}'):
+        assert [t['title'] for t in reader.get(url).json()['topics']] == ['First thread']
+    posts = reader.get(f'{BOARD}/{topic}').json()['comments']
+    assert [p['id'] for p in posts] == [first, reply, nested]
