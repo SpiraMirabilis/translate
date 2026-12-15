@@ -71,6 +71,34 @@ class TestBooksCrud:
         admin_client.put(f"/api/books/{book_id}", json={"source_title": ""})
         assert admin_client.get(f"/api/books/{book_id}").json()["source_title"] is None
 
+    def test_source_urls_round_trip(self, admin_client):
+        book_id = _create_book(admin_client, source_urls=["uukanshu.cc/book/23222/",
+                                                          "https://twkan.com/book/9486.html"])
+        book = admin_client.get(f"/api/books/{book_id}").json()
+        assert book["source_url"] == "https://uukanshu.cc/book/23222/"
+        assert book["source_urls"] == ["https://uukanshu.cc/book/23222/", "https://twkan.com/book/9486.html"]
+        # Reorder: the list wins over a stale single field sent alongside it.
+        resp = admin_client.put(f"/api/books/{book_id}", json={
+            "source_url": "https://uukanshu.cc/book/23222/",
+            "source_urls": ["https://twkan.com/book/9486.html", "http://www.uukanshu.cc/book/23222",
+                            "https://uukanshu.cc/book/23222/"]})
+        assert resp.status_code == 200, resp.text
+        book = admin_client.get(f"/api/books/{book_id}").json()
+        assert book["source_url"] == "https://twkan.com/book/9486.html"
+        assert book["source_urls"] == ["https://twkan.com/book/9486.html", "http://www.uukanshu.cc/book/23222"]
+        # The old single field still replaces the primary.
+        admin_client.put(f"/api/books/{book_id}", json={"source_url": "https://ixdzs.tw/read/1/"})
+        assert admin_client.get(f"/api/books/{book_id}").json()["source_urls"] == [
+            "https://ixdzs.tw/read/1/", "http://www.uukanshu.cc/book/23222"]
+        admin_client.put(f"/api/books/{book_id}", json={"source_urls": []})
+        book = admin_client.get(f"/api/books/{book_id}").json()
+        assert book["source_url"] is None and book["source_urls"] == []
+
+    def test_source_urls_rejects_non_urls(self, admin_client):
+        book_id = _create_book(admin_client)
+        resp = admin_client.put(f"/api/books/{book_id}", json={"source_urls": ["not a url"]})
+        assert resp.status_code == 400
+
     def test_nu_title_round_trip(self, admin_client):
         book_id = _create_book(admin_client, title="NU Book", nu_title="Mirror of the Emperor God")
         assert admin_client.get(f"/api/books/{book_id}").json()["nu_title"] == "Mirror of the Emperor God"

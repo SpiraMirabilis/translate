@@ -122,6 +122,15 @@
 .desk-sidebar a.active svg {
   color: #b4a9ff;
 }
+/* A sub-page link, shown under its parent while that section is open
+   (Scraping → Gaps). */
+.desk-sidebar a.desk-sub {
+  padding-left: 36px;
+  font-size: 12.5px;
+}
+.desk-sidebar.compact a.desk-sub {
+  padding-inline: 0;
+}
 .desk-sidebar small {
   margin-left: auto;
   padding: 0 6px;

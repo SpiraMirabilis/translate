@@ -1,10 +1,11 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  X, Loader2, RefreshCw, Link2, Download, AlertTriangle, ExternalLink, Ban, RotateCcw, Search,
+  X, Loader2, RefreshCw, Link2, Download, AlertTriangle, ExternalLink, Ban, RotateCcw, Search, FileSearch,
 } from 'lucide-react'
 import { api } from '../../services/api'
 import ComboBox from '../ComboBox'
+import GapsModal from './GapsModal'
 import { relativeTime } from '../../lib/relativeTime'
 import { MODES, TASK_STATUS_CHIP, taskLabel, taskSummary, OPEN_TASK_STATES } from '../../lib/scrape'
 
@@ -23,6 +24,12 @@ export default function SourceModal({ bookId, onClose }) {
   const [rangeTo, setRangeTo] = useState('')
   const [filter, setFilter] = useState('')
   const [form, setForm] = useState(null)
+  const [showGaps, setShowGaps] = useState(false)
+  const gapData = useQuery({
+    queryKey: ['book-gaps', bookId],
+    queryFn: () => api.getBookGaps(bookId),
+  }).data
+  const gapCount = (gapData?.findings || []).filter(f => f.status === 'open' || f.status === 'ready').length
 
   const { data, isPending } = useQuery({
     queryKey: ['book-scrape', bookId],
@@ -125,6 +132,20 @@ export default function SourceModal({ bookId, onClose }) {
             ) : (
               <p className="text-xs text-amber-400 mt-0.5">No source URL — set one in Edit Book first.</p>
             )}
+            {(() => {
+              const alts = (data?.sources || []).filter(r => r.status === 'confirmed' && !r.primary)
+              return alts.length > 0 && (
+                <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2">
+                  <span>Alternates:</span>
+                  {alts.map(r => (
+                    <a key={r.id} href={r.url} target="_blank" rel="noreferrer" title={r.url}
+                       className="text-slate-400 hover:text-indigo-300 inline-flex items-center gap-0.5">
+                      {r.site} <ExternalLink size={10} />
+                    </a>
+                  ))}
+                </div>
+              )
+            })()}
           </div>
           <button className="btn-ghost p-1" onClick={onClose}><X size={16} /></button>
         </div>
@@ -328,6 +349,18 @@ export default function SourceModal({ bookId, onClose }) {
               </div>
             )}
 
+            {/* Gap checker: its own window (GapsModal) */}
+            {data.source_url && (
+              <div className="card p-3 flex items-center gap-3 text-sm">
+                <FileSearch size={16} className="text-slate-400 shrink-0" />
+                <span className="flex-1 text-slate-300">
+                  Gaps, placeholders, duplicates &amp; other sources
+                  {gapCount > 0 && <span className="ml-2 text-xs text-amber-300">{gapCount} to look at</span>}
+                </span>
+                <button className="btn btn-secondary text-xs" onClick={() => setShowGaps(true)}>Open gaps…</button>
+              </div>
+            )}
+
             {/* Recent tasks */}
             {data.tasks?.length > 0 && (
               <div>
@@ -340,6 +373,7 @@ export default function SourceModal({ bookId, onClose }) {
           </div>
         )}
       </div>
+      {showGaps && <GapsModal bookId={bookId} title={data?.title} onClose={() => setShowGaps(false)} />}
     </div>
   )
 }

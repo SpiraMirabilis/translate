@@ -28,6 +28,9 @@ export const TASK_STATUS_CHIP = {
 export function taskLabel(t) {
   if (t.kind === 'toc') return { sweep: 'Daily TOC check', forced: 'TOC check (now)', onboard: 'TOC check (new site)' }[t.reason] || 'TOC check'
   if (t.kind === 'autostart') return 'Auto-translate start'
+  if (t.kind === 'search') return 'Find other sources'
+  if (t.kind === 'alt_toc') return `TOC check (${t.options?.site || 'other source'})`
+  if (t.kind === 'alt_chapters') return `Fetch ch ${t.options?.chapter_number ?? '?'} (${t.options?.site || 'source'})`
   const what = t.reason === 'backfill' ? 'Backfill' : 'Scrape new'
   return t.max_chapters ? `${what} (≤${t.max_chapters} ch)` : what
 }
@@ -58,6 +61,16 @@ export function taskSummary(t) {
     return parts.join(' · ')
   }
   if (t.kind === 'autostart') return s.started ? 'Translation started' : (s.reason || '')
+  if (t.kind === 'search') {
+    const n = (s.candidates || []).length
+    return `${n} candidate${n === 1 ? '' : 's'}`
+  }
+  if (t.kind === 'alt_toc') {
+    if (s.error) return s.error
+    return `${s.toc_count} entries` + (s.score != null ? ` · ${Math.round(s.score * 100)}% match` : '')
+      + (s.verdict ? ` · ${s.verdict}` : '')
+  }
+  if (t.kind === 'alt_chapters') return s.ok ? `found (${(s.chars ?? 0).toLocaleString()} chars)` : (s.reason || '')
   const parts = [`${(s.added || []).length} queued`]
   if (s.skipped_existing?.length) parts.push(`${s.skipped_existing.length} already present`)
   if (s.skipped_notes?.length) parts.push(`${s.skipped_notes.length} author's note(s) skipped`)

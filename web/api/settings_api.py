@@ -12,6 +12,9 @@ from providers import get_factory
 
 router = APIRouter(prefix="/api/settings")
 
+GAP_SETTINGS = ("gap_check_enabled", "gap_tiny_min_chars", "gap_tiny_ratio", "gap_alt_min_ratio",
+                "gap_recheck_hours", "gap_audit_days", "gap_search_retry_days")
+
 _config = None
 
 
@@ -244,6 +247,8 @@ def get_settings():
         "scrape_sweep_hours": settings_store.get("scrape_sweep_hours", "5,13,21"),
         "scrape_chunk_size": settings_store.get("scrape_chunk_size", 50),
         "scrape_default_gap": settings_store.get("scrape_default_gap", 10),
+        # Gap checker (gap_check.py / alt_sources.py), read live by the worker.
+        **{k: settings_store.get(k) for k in GAP_SETTINGS},
         "scrape_translation_model": settings_store.get("scrape_translation_model",
                                                         "claudecode:claude-opus-5-5"),
         "scrape_engine": settings_store.get("scrape_engine", ""),
@@ -320,6 +325,13 @@ class SettingsUpdate(BaseModel):
     scrape_sweep_hours: Optional[str] = None
     scrape_chunk_size: Optional[int] = None
     scrape_default_gap: Optional[int] = None
+    gap_check_enabled: Optional[bool] = None
+    gap_tiny_min_chars: Optional[int] = None
+    gap_tiny_ratio: Optional[float] = None
+    gap_alt_min_ratio: Optional[float] = None
+    gap_recheck_hours: Optional[int] = None
+    gap_audit_days: Optional[int] = None
+    gap_search_retry_days: Optional[int] = None
     scrape_translation_model: Optional[str] = None
     scrape_engine: Optional[str] = None
     scrape_notify_url: Optional[str] = None
@@ -401,6 +413,11 @@ def update_settings(req: SettingsUpdate):
                 raise HTTPException(status_code=400, detail=f"{key} must start with http:// or https://")
     if "scrape_engine" in updates and updates["scrape_engine"] not in ("", "patchright", "extension"):
         raise HTTPException(status_code=400, detail="scrape_engine must be blank, patchright or extension")
+    for key, lo, hi in (("gap_tiny_min_chars", 0, 100000), ("gap_tiny_ratio", 0, 1),
+                        ("gap_alt_min_ratio", 1, 100), ("gap_recheck_hours", 1, 24 * 30),
+                        ("gap_audit_days", 1, 365), ("gap_search_retry_days", 1, 365)):
+        if key in updates and updates[key] is not None and not lo <= updates[key] <= hi:
+            raise HTTPException(status_code=400, detail=f"{key} must be between {lo} and {hi}")
     if "scrape_default_gap" in updates and updates["scrape_default_gap"] < 0:
         raise HTTPException(status_code=400, detail="scrape_default_gap must be >= 0")
     if "scrape_translation_model" in updates:

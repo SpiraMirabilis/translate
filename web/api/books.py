@@ -51,6 +51,7 @@ class BookCreate(BaseModel):
     description: Optional[str] = None
     genre: Optional[str] = None
     source_url: Optional[str] = None
+    source_urls: Optional[List[str]] = None  # primary first; wins over source_url
     notes: Optional[str] = None
     is_original: Optional[bool] = False  # original work written in the web editor
 
@@ -67,6 +68,10 @@ class BookUpdate(BaseModel):
     status: Optional[str] = None
     comments_enabled: Optional[bool] = None
     source_url: Optional[str] = None
+    # The whole confirmed source list, primary first (book_sources). Wins over
+    # source_url; [] clears every source. Candidates found by search are not
+    # part of it — see /api/books/{id}/sources.
+    source_urls: Optional[List[str]] = None
     notes: Optional[str] = None
     trad_to_simp: Optional[int] = None  # tri-state: null=inherit global, 0=off, 1=on
     tags: Optional[List[str]] = None
@@ -238,6 +243,9 @@ def create_book(req: BookCreate):
     extras = {k: v for k, v in (("source_url", req.source_url), ("notes", req.notes),
                                 ("source_title", req.source_title),
                                 ("nu_title", req.nu_title)) if v}
+    if req.source_urls:
+        extras.pop("source_url", None)
+        extras["source_urls"] = _normalize_source_urls(req.source_urls)
     if extras:
         _entity_manager.update_book(book_id, **extras)
 
@@ -364,6 +372,9 @@ def update_book(book_id: int, req: BookUpdate):
         kwargs['tags'] = _normalize_tags(kwargs['tags'])
     if 'modules' in kwargs:
         kwargs['modules'] = _normalize_modules(kwargs['modules'])
+    if 'source_urls' in kwargs:
+        kwargs.pop('source_url', None)
+        kwargs['source_urls'] = _normalize_source_urls(kwargs['source_urls'])
     from modules import ModuleTaskBusyError, module_task_runner
     try:
         success = _entity_manager.update_book(book_id, **kwargs)
@@ -396,6 +407,27 @@ def _normalize_tags(tags):
         cleaned.append(s)
     if len(cleaned) > 30:
         raise HTTPException(status_code=400, detail="Too many tags (max 30 per book).")
+    return cleaned
+
+
+_MAX_SOURCES = 12
+
+
+def _normalize_source_urls(urls):
+    """Validate and clean a source list: http(s) URLs (a bare domain gets
+    https://), duplicates by url_key dropped, order kept."""
+    from urllib.parse import urlsplit
+    from db.sources_repo import clean_source_urls
+    for u in urls or []:
+        if not isinstance(u, str):
+            raise HTTPException(status_code=400, detail="Source URLs must be strings.")
+    cleaned = clean_source_urls(urls)
+    for u in cleaned:
+        parts = urlsplit(u)
+        if parts.scheme not in ("http", "https") or "." not in (parts.hostname or ""):
+            raise HTTPException(status_code=400, detail=f"Not a web address: {u}")
+    if len(cleaned) > _MAX_SOURCES:
+        raise HTTPException(status_code=400, detail=f"Too many sources (max {_MAX_SOURCES}).")
     return cleaned
 
 

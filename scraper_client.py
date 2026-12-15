@@ -17,9 +17,10 @@ Both calls block until the job finishes (polling), raising ScraperError if it
 fails. Use submit_* / wait / result for finer control. A job that stops on an
 unsolved challenge fails; retry(job_id) resumes it where it left off.
 
-Backfills (a whole new book) should be submitted with priority="low": they
-run when nothing else is queued and step aside between pages for normal
-jobs, so daily updates never wait behind them. Results can be read while a
+Backfills (a whole new book) should be submitted with priority="low" (or 0): they
+run when nothing higher-priority is queued and step aside between pages for higher-priority
+jobs (default 100; any number or "low"=0, "normal"=100, "high"=200), so daily updates
+never wait behind them. Results can be read while a
 job runs, in slices, so translation can start before a backfill finishes:
 
     job = sc.submit_chapters(book_url, priority="low")
@@ -41,6 +42,13 @@ Any other page, through the same browser and challenge handling:
     html = sc.page("https://example.com/", wait_ms=2000).decode()
     png = sc.page("https://example.com/", format="screenshot")
 
+Where else is this book? Search every supported site by title (any script):
+
+    found = sc.search(["我在精神病院學斬神"], author="三九音域")
+    for m in found["matches"]:       # exact-title hits: site, title, author, url
+        ...                          # m["url"] goes straight to sc.toc() / sc.chapters()
+    # found["sites"]: per site, status ok | blocked | failed | unsupported, and its hits
+
 NovelUpdates (the scraper's browser holds the login; you own the workflow):
 
     hit = sc.nu_search(["我，死靈法師，遵紀守法", "我，死灵法师，遵纪守法"])  # trad + simp
@@ -51,6 +59,7 @@ NovelUpdates (the scraper's browser holds the login; you own the workflow):
 
 Command line:
     python scraper_client.py toc <url>
+    python scraper_client.py search <title> [<title> ...] [--author NAME] [--site NAME ...]
     python scraper_client.py chapters <url> [--from N] [--to N] [--max N] [-o out.json]
     python scraper_client.py page <url> [--screenshot] [--wait MS] [--viewport] [-o out]
     python scraper_client.py status <job-id> | result <job-id> | retry <job-id> | cancel <job-id>
@@ -62,6 +71,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import sys
 import time
@@ -128,10 +138,11 @@ class ScraperClient:
     # -- jobs --------------------------------------------------------------
     def submit_chapters(self, url: str, from_chapter: int | None = None, to_chapter: int | None = None,
                         max_chapters: int | None = None, from_url: str | None = None,
-                        delay_ms: int | None = None, priority: str | None = None,
+                        delay_ms: int | None = None, priority: int | float | str | None = None,
                         engine: str | None = None, notify_url: str | None = None,
                         notify_kind: str | None = None, notify_secret: str | None = None) -> dict:
-        """Queue a chapter scrape. priority="low" for backfills. notify_url also
+        """Queue a chapter scrape. priority is any number (higher runs first, default 100)
+        or "low" (0), "normal" (100), "high" (200). notify_url also
         gets the job's "blocked" notice (notify_kind "ntfy" or "json"); notify_secret
         signs json notices (check with verify_signature) or is the ntfy token. Returns the
         job (an identical active job is returned instead, with deduped=True)."""
@@ -141,15 +152,18 @@ class ScraperClient:
                 "notifyUrl": notify_url, "notifyKind": notify_kind, "notifySecret": notify_secret}
         return self._req("POST", "/jobs", {k: v for k, v in body.items() if v is not None})[1]
 
-    def submit_toc(self, url: str, engine: str | None = None, notify_url: str | None = None,
+    def submit_toc(self, url: str, engine: str | None = None,
+                   priority: int | float | str | None = None,
+                   notify_url: str | None = None,
                    notify_kind: str | None = None, notify_secret: str | None = None) -> dict:
         """Queue a table-of-contents lookup."""
-        body = {"url": url, "engine": engine, "notifyUrl": notify_url, "notifyKind": notify_kind,
+        body = {"url": url, "engine": engine, "priority": priority,
+                "notifyUrl": notify_url, "notifyKind": notify_kind,
                 "notifySecret": notify_secret}
         return self._req("POST", "/toc", {k: v for k, v in body.items() if v is not None})[1]
 
     def submit_page(self, url: str, format: str | None = None, wait_ms: int | None = None,
-                    full_page: bool | None = None, priority: str | None = None,
+                    full_page: bool | None = None, priority: int | float | str | None = None,
                     notify_url: str | None = None, notify_kind: str | None = None,
                     notify_secret: str | None = None) -> dict:
         """Queue a fetch of any http(s) page: format "html" (default) or "screenshot"
@@ -229,12 +243,28 @@ class ScraperClient:
             raise ScraperError(f"page job {job['id']} {job['status']}: {job.get('error', '')}", job)
         return self.page_content(job["id"])
 
-    def toc(self, url: str, poll: float = 5, timeout: float | None = None) -> dict:
+    def toc(self, url: str, poll: float = 5, timeout: float | None = None, **kwargs) -> dict:
         """Read a book's TOC: chapterCount, latest, chapters[{position, number, title, url}]."""
-        job = self.submit_toc(url)
+        job = self.submit_toc(url, **kwargs)
         job = self.wait(job["id"], poll=poll, timeout=timeout)
         if job["status"] != "done":
             raise ScraperError(f"toc job {job['id']} {job['status']}: {job.get('error', '')}", job)
+        return self.result(job["id"])
+
+    def submit_search(self, names: list[str], author: str | None = None, sites: list[str] | None = None,
+                      engine: str | None = None, priority: int | float | str | None = None) -> dict:
+        """Queue a title search. sites: adapter names (GET /sites); default all."""
+        body = {"names": names, "author": author, "sites": sites, "engine": engine, "priority": priority}
+        return self._req("POST", "/search", {k: v for k, v in body.items() if v is not None})[1]
+
+    def search(self, names: list[str], poll: float = 3, timeout: float | None = None, **kwargs) -> dict:
+        """Find a book on the supported sites by its untranslated title (any script;
+        the scraper converts). {matches: [{site, title, author, url}], sites: [{site,
+        status, hits}]}. A challenged site is skipped (status blocked), never waited on."""
+        job = self.submit_search(names, **kwargs)
+        job = self.wait(job["id"], poll=poll, timeout=timeout)
+        if job["status"] != "done":
+            raise ScraperError(f"search job {job['id']} {job['status']}: {job.get('error', '')}", job)
         return self.result(job["id"])
 
     # --- NovelUpdates -------------------------------------------------------
@@ -325,7 +355,21 @@ def _main(argv: list[str]) -> int:
     c = sub.add_parser("chapters"); c.add_argument("book_url")
     c.add_argument("--from", dest="from_chapter", type=int); c.add_argument("--to", dest="to_chapter", type=int)
     c.add_argument("--max", dest="max_chapters", type=int); c.add_argument("-o", "--out")
-    c.add_argument("--backfill", action="store_true", help="submit with priority=low")
+    def _parse_priority(s: str) -> int | float | str:
+        if s in ("low", "normal", "high"):
+            return s
+        try:
+            n = float(s)
+            if not math.isfinite(n):
+                raise ValueError
+            return int(n) if n.is_integer() else n
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"invalid priority {s!r}: use a number or low/normal/high")
+
+    c.add_argument("--priority", type=_parse_priority, help="number (higher runs first, default 100) or low/normal/high")
+    c.add_argument("--backfill", action="store_true", help="submit with priority=low (0)")
+    se = sub.add_parser("search"); se.add_argument("names", nargs="+", help="the title, in any script")
+    se.add_argument("--author"); se.add_argument("--site", dest="sites", action="append", help="repeatable; default all")
     pg = sub.add_parser("page"); pg.add_argument("page_url")
     pg.add_argument("--screenshot", action="store_true"); pg.add_argument("--wait", type=int, help="ms after load")
     pg.add_argument("--viewport", action="store_true", help="screenshot only the window, not the whole page")
@@ -353,9 +397,16 @@ def _main(argv: list[str]) -> int:
             r = sc.toc(a.book_url)
             print(f"{r['chapterCount']} chapters; latest: {r['latest']}", file=sys.stderr)
             out = r
+        elif a.cmd == "search":
+            out = sc.search(a.names, author=a.author, sites=a.sites)
+            for s in out["sites"]:
+                print(f"  {s['site']:12} {s['status']:11} "
+                      + (f"{s['exactCount']} exact of {len(s['hits'])}" if s["status"] == "ok" else s.get("error", "")),
+                      file=sys.stderr)
         elif a.cmd == "chapters":
+            priority = a.priority if a.priority is not None else ("low" if a.backfill else None)
             out = sc.chapters(a.book_url, from_chapter=a.from_chapter, to_chapter=a.to_chapter,
-                              max_chapters=a.max_chapters, priority="low" if a.backfill else None,
+                              max_chapters=a.max_chapters, priority=priority,
                               on_update=show)
             if a.out:
                 with open(a.out, "w", encoding="utf-8") as f:

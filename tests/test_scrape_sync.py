@@ -127,6 +127,7 @@ SETTINGS = {
     "scrape_default_gap": 10, "scrape_toc_spacing_seconds": 0, "scraper_url": "http://x",
     "scrape_engine": "", "scrape_notify_url": "", "scraper_vnc_url": "",
     "scrape_translation_model": "claudecode:global-model",
+    "gap_check_enabled": False, "gap_audit_days": 7,
 }
 
 

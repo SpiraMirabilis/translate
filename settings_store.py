@@ -171,6 +171,20 @@ SCHEMA = {
     # with a blocked job, and that wins.
     "scrape_notify_url":       ("SCRAPE_NOTIFY_URL",       "",                        str),
     "scraper_vnc_url":         ("SCRAPER_VNC_URL",         "",                        str),
+    # Gap checker (gap_check.py). A chapter is "tiny" — a likely placeholder or
+    # author's note standing in for a real chapter — when its source is under
+    # max(gap_tiny_min_chars, gap_tiny_ratio × the book's median). An alternate
+    # source's text replaces it only when at least gap_alt_min_ratio × as long.
+    # The worker audits linked books every gap_audit_days, re-scrapes a tiny
+    # frontier chapter from the primary after gap_recheck_hours, and searches
+    # a site that was blocked or failed again after gap_search_retry_days.
+    "gap_check_enabled":       ("GAP_CHECK_ENABLED",       False,                     bool),
+    "gap_tiny_min_chars":      ("GAP_TINY_MIN_CHARS",      300,                       int),
+    "gap_tiny_ratio":          ("GAP_TINY_RATIO",          0.3,                       float),
+    "gap_alt_min_ratio":       ("GAP_ALT_MIN_RATIO",       3.0,                       float),
+    "gap_recheck_hours":       ("GAP_RECHECK_HOURS",       24,                        int),
+    "gap_audit_days":          ("GAP_AUDIT_DAYS",          7,                         int),
+    "gap_search_retry_days":   ("GAP_SEARCH_RETRY_DAYS",   7,                         int),
     # NovelUpdates posting (nu_sync.py, the NU lane in t9-scraper.service).
     # Off until switched on; which books post is per book (book_nu.mode).
     "nu_enabled":              ("NU_ENABLED",              False,                     bool),

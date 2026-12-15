@@ -1,13 +1,13 @@
 import '../admin.css'
 import { useState, useEffect } from 'react'
-import { Outlet, NavLink, useMatch } from 'react-router-dom'
+import { Outlet, NavLink, useMatch, useLocation } from 'react-router-dom'
 import PromptHost from './jobs/PromptHost'
 import ErrorBoundary from './ErrorBoundary'
 import { useJobs } from '../hooks/useJobs'
 import { useWs, useSite } from '../App'
 import { api } from '../services/api'
 import {
-  PanelLeft, Layers, Languages, BookOpen, Database, ListChecks, Settings, HelpCircle, Wifi, WifiOff, Menu, X, ScrollText, MessageSquarePlus, MessageSquare, Users, Asterisk, Flag, CloudDownload, Newspaper
+  PanelLeft, Layers, Languages, BookOpen, Database, ListChecks, Settings, HelpCircle, Wifi, WifiOff, Menu, X, ScrollText, MessageSquarePlus, MessageSquare, Users, Asterisk, Flag, CloudDownload, Newspaper, FileSearch
 } from 'lucide-react'
 
 const nav = [
@@ -16,7 +16,9 @@ const nav = [
   { to: '/studio',          icon: Layers,            label: 'Book studio'     },
   { to: '/entities',        icon: Database,          label: 'Entities'        },
   { to: '/queue',           icon: ListChecks,        label: 'Queue'           },
-  { to: '/scraping',        icon: CloudDownload,     label: 'Scraping',        badgeKey: 'scrape' },
+  { to: '/scraping',        icon: CloudDownload,     label: 'Scraping',        badgeKey: 'scrape',
+    // Sub-pages show under their parent while you're in that section.
+    children: [{ to: '/scraping/gaps', icon: FileSearch, label: 'Gaps', badgeKey: 'gaps' }] },
   { to: '/novelupdates',    icon: Newspaper,         label: 'NovelUpdates',    badgeKey: 'nu' },
   { to: '/recommendations', icon: MessageSquarePlus, label: 'Recommendations', badgeKey: 'recs' },
   { to: '/comments',        icon: MessageSquare,     label: 'Comments',        badgeKey: 'comments' },
@@ -42,6 +44,10 @@ export default function Layout() {
   const [newReportsCount, setNewReportsCount] = useState(0)
   const [scrapeAttentionCount, setScrapeAttentionCount] = useState(0)
   const [nuAttentionCount, setNuAttentionCount] = useState(0)
+  const [gapsCount, setGapsCount] = useState(0)
+  const { pathname } = useLocation()
+  // A section's sub-links show while you're on it or one of its sub-pages.
+  const inSection = to => pathname === to || pathname.startsWith(`${to}/`)
 
   useEffect(() => {
     const fetchCounts = () => {
@@ -62,6 +68,10 @@ export default function Layout() {
         .then(data => setScrapeAttentionCount(data.count || 0))
         .catch(e => console.warn('Failed to load scrape badge count:', e))
       // A held series, a book waiting on a human decision, a blocked NU job, or a lane hold.
+      // Gap findings with the real text ready to Replace, or still waiting for it.
+      api.gapsCount()
+        .then(data => setGapsCount(data.count || 0))
+        .catch(e => console.warn('Failed to load gaps badge count:', e))
       api.nuCount()
         .then(data => setNuAttentionCount(data.count || 0))
         .catch(e => console.warn('Failed to load NovelUpdates badge count:', e))
@@ -82,6 +92,7 @@ export default function Layout() {
     reports: newReportsCount,
     scrape: scrapeAttentionCount,
     nu: nuAttentionCount,
+    gaps: gapsCount,
     jobs: active.length,
   }
 
@@ -106,14 +117,15 @@ export default function Layout() {
       {mobileOpen && (
         <div className="md:hidden fixed inset-0 z-30 bg-black/60" onClick={() => setMobileOpen(false)}>
           <div className="absolute top-12 left-0 right-0 bottom-0 overflow-y-auto bg-slate-950 border-b border-slate-800 py-2" onClick={e => e.stopPropagation()}>
-            {nav.map(({ to, icon: Icon, label, badgeKey }) => (
+            {nav.flatMap(item => [item, ...(item.children && inSection(item.to)
+              ? item.children.map(c => ({ ...c, sub: true })) : [])]).map(({ to, icon: Icon, label, badgeKey, children, sub }) => (
               <NavLink
                 key={to}
                 to={to}
-                end={to === '/'}
+                end={to === '/' || !!children}
                 onClick={() => setMobileOpen(false)}
                 className={({ isActive }) =>
-                  `flex items-center gap-3 px-5 py-3 text-sm transition-colors
+                  `flex items-center gap-3 ${sub ? 'pl-11 pr-5' : 'px-5'} py-3 text-sm transition-colors
                    ${isActive
                      ? 'bg-indigo-600/20 text-indigo-300'
                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'}`
@@ -150,11 +162,19 @@ export default function Layout() {
           }).map(([title, paths]) => <section key={title}>
             {!compact && <h2 className="desk-label">{title}</h2>}
             {paths.map(path => {
-              const { to, icon: Icon, label, badgeKey } = nav.find(n => n.to === path)
-              return <NavLink key={to} to={to} end={to === '/'} title={label} aria-label={label}>
-                <Icon size={17}/>{!compact && label}
-                {badges[badgeKey] > 0 && <small>{badges[badgeKey] > 99 ? '99+' : badges[badgeKey]}</small>}
-              </NavLink>
+              const { to, icon: Icon, label, badgeKey, children } = nav.find(n => n.to === path)
+              return <div key={to}>
+                <NavLink to={to} end={to === '/' || !!children} title={label} aria-label={label}>
+                  <Icon size={17}/>{!compact && label}
+                  {badges[badgeKey] > 0 && <small>{badges[badgeKey] > 99 ? '99+' : badges[badgeKey]}</small>}
+                </NavLink>
+                {children && inSection(to) && children.map(c => (
+                  <NavLink key={c.to} to={c.to} className="desk-sub" title={c.label} aria-label={c.label}>
+                    <c.icon size={15}/>{!compact && c.label}
+                    {badges[c.badgeKey] > 0 && <small>{badges[c.badgeKey] > 99 ? '99+' : badges[c.badgeKey]}</small>}
+                  </NavLink>
+                ))}
+              </div>
             })}
           </section>)}
         </nav>

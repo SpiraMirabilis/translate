@@ -80,8 +80,12 @@ class TranslationModule:
         """
         if self.default_enabled:
             return True
-        url = (book.get("source_url") or "") if (book and hasattr(book, "get")) else ""
-        return any(p in url for p in self.auto_url_patterns)
+        # Every confirmed source counts, not just the primary: text from an
+        # alternate source (gap_check repairs) needs that site's cleaner too.
+        urls = []
+        if book and hasattr(book, "get"):
+            urls = list(book.get("source_urls") or []) or [book.get("source_url") or ""]
+        return any(p in (u or "") for u in urls for p in self.auto_url_patterns)
 
     @property
     def has_auto(self):
@@ -100,7 +104,7 @@ class TranslationModule:
         if self.default_enabled:
             return "on for every book"
         if self.auto_url_patterns:
-            return "on when Source URL matches " + ", ".join(self.auto_url_patterns)
+            return "on when a source URL matches " + ", ".join(self.auto_url_patterns)
         return "off unless turned on"
 
     # --- transform hooks ---

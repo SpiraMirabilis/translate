@@ -14,7 +14,7 @@ _BOOK_SCRAPE_FIELDS = {
     "mode", "auto_gap", "number_offset", "linked", "cursor_url", "cursor_number",
     "run_options", "last_toc", "toc_count", "toc_latest_title", "pending_count",
     "last_checked_at", "last_sweep_at", "last_new_at", "consecutive_failures",
-    "last_error", "hold_reason", "warnings", "unplaced", "unplaced_pending",
+    "last_error", "hold_reason", "warnings", "unplaced", "unplaced_pending", "gap_audited_at",
     "cursor_unverified",
 }
 _BOOK_SCRAPE_JSON = {"run_options", "last_toc", "unplaced"}
@@ -31,6 +31,10 @@ _TASK_JSON = {"options", "progress", "result_summary"}
 # A task in one of these states occupies the scraper lane. "suspending" =
 # being cancelled for a pause, to be requeued (not finished) once it stops.
 LANE_STATES = ("running", "blocked", "cancelling", "suspending")
+# Task kinds that run a job on the scraper (autostart never does). search,
+# alt_toc and alt_chapters are the gap checker's (alt_sources.py).
+LANE_KINDS = ("toc", "chapters", "search", "alt_toc", "alt_chapters")
+_LANE_KINDS_SQL = ", ".join(f"'{k}'" for k in LANE_KINDS)
 OPEN_STATES = ("queued",) + LANE_STATES
 
 
@@ -334,14 +338,14 @@ class ScrapeRepo:
     def lane_task(self):
         """The task currently on the scraper (at most one, by construction)."""
         rows = self._select_tasks(
-            f"t.kind IN ('toc', 'chapters') AND t.status IN ({', '.join('?' * len(LANE_STATES))})",
+            f"t.kind IN ({_LANE_KINDS_SQL}) AND t.status IN ({', '.join('?' * len(LANE_STATES))})",
             LANE_STATES, order="t.id", limit=1)
         return rows[0] if rows else None
 
     def next_scrape_task(self, now: str):
         """Next queued scraper task that is due: lowest priority, then oldest."""
         rows = self._select_tasks(
-            "t.kind IN ('toc', 'chapters') AND t.status = 'queued' "
+            f"t.kind IN ({_LANE_KINDS_SQL}) AND t.status = 'queued' "
             "AND (t.not_before IS NULL OR t.not_before <= ?)",
             (now,), order="t.priority, t.id", limit=1)
         return rows[0] if rows else None

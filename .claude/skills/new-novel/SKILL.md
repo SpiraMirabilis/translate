@@ -84,7 +84,9 @@ Proceed without asking once the title and pen name are chosen.
 
 1. **Traditional or Simplified?** twkan, jpxs123, ixdzs.tw and novel543 serve Traditional.
    ixdzs8.com served Simplified. Anything else: look at the page text from step 1.
-2. Run `create_book.py --title … --author … --source-title … --source-url … --trad yes|no`,
+2. Run `create_book.py --title … --author … --source-title … --source-url … --trad yes|no`
+   (repeat `--source-url` for other sites carrying the book: the first is the primary,
+   the rest are alternates the gap checker takes missing or placeholder chapters from),
    read the dry run (it flags title/URL/original-title collisions and unsupported
    sites), then add `--apply`. The book is **private**. Scrape mode is `queue`, which
    never translates, and the whole book downloads in 50-chapter chunks.

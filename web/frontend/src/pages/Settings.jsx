@@ -867,6 +867,45 @@ function ScrapingPanel({ settings, edit, setOriginal }) {
           </div>
         </div>
       </section>
+      <section className="card settings-panel">
+        <h2>Gap checker</h2>
+        <label className="settings-toggle">
+          <input
+            type="checkbox"
+            checked={!!settings.gap_check_enabled}
+            onChange={e => edit('gap_check_enabled', e.target.checked)}
+          />
+          Audit linked books for missing and placeholder chapters
+        </label>
+        <p className="text-xs text-slate-500">
+          When on, the scrape worker audits each linked book every few days and after every scraped batch: missing
+          chapter numbers, chapters the source lists but we don&apos;t hold, and placeholders (an author&apos;s notice or
+          a site&apos;s error page saved as the chapter). For a placeholder it re-reads the source, then looks for the
+          chapter on other sites. Nothing is replaced on its own; findings show in each book&apos;s Source Scraping
+          dialog. Auto-translate waits on a queued placeholder. When off, “Audit now” in that dialog still works.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[
+            ['gap_audit_days', 'Audit every (days)', 7, 'How often each linked book is audited, besides after every scrape.', 1],
+            ['gap_tiny_min_chars', 'Placeholder: under (chars)', 300, 'A chapter shorter than this, or than the ratio below, is checked.', 1],
+            ['gap_tiny_ratio', 'Placeholder: under (× median)', 0.3, 'Share of the book’s median chapter length.', 0.05],
+            ['gap_recheck_hours', 'Re-read the source after (hours)', 24, 'An author’s placeholder is first re-read from the book’s own source this much later (error pages at once).', 1],
+            ['gap_alt_min_ratio', 'Replacement at least (× ours)', 3, 'Text from another site must be this many times longer than the placeholder.', 0.5],
+            ['gap_search_retry_days', 'Search other sites every (days)', 7, 'At most one automatic title search per book in this time.', 1],
+          ].map(([key, label, dflt, help, step]) => (
+            <div key={key}>
+              <label className="label" htmlFor={key}>{label}</label>
+              <input id={key}
+                type="number" min="0" step={step}
+                className="input text-sm"
+                value={settings[key] === null ? '' : settings[key] ?? dflt}
+                onChange={e => edit(key, e.target.value === '' ? null : e.target.valueAsNumber)}
+              />
+              <p className="text-xs text-slate-500 mt-1">{help}</p>
+            </div>
+          ))}
+        </div>
+      </section>
     </>
   )
 }

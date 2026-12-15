@@ -45,6 +45,8 @@ PRIORITY_CATCHUP = 30
 # the catch-ups (new chapters for books already on), before backfills.
 PRIORITY_ONBOARD = 35
 PRIORITY_BACKFILL = 40
+PRIORITY_GAP = 45          # gap-checker jobs (alt_sources.py): after everything else
+ALT_KINDS = ("search", "alt_toc", "alt_chapters")
 
 # A book whose checks failed this many times in a row is skipped by the daily
 # sweep until someone runs "Check now".
@@ -74,6 +76,9 @@ DEFAULTS = {
     "scrape_notify_url": "",
     "scraper_vnc_url": "",
     "scrape_translation_model": "claudecode:claude-opus-5-5",
+    # The gap checker (gap_check.py, alt_sources.py); off until switched on.
+    "gap_check_enabled": False,
+    "gap_audit_days": 7,
 }
 
 
@@ -780,6 +785,23 @@ def queue_chapter_chunk(db, book_id, reason, entries, *, base_number, mode=None,
 # Admin API (translation starts live in the admin process)
 # ---------------------------------------------------------------------------
 
+def queued_placeholders(db, book_id):
+    """Queued (untranslated) chapters the gap checker flagged as an error page,
+    a notice standing in for the chapter, or a copy of an earlier chapter.
+    Auto-translate waits for them: otherwise the notice is what gets
+    translated and published (book 136's ch1106)."""
+    if not setting("gap_check_enabled"):
+        return []
+    try:
+        rows = db.list_gap_findings(book_id, statuses=("open", "ready"), kinds=("tiny", "duplicate"))
+    except Exception:
+        return []
+    return sorted(f["chapter_number"] for f in rows
+                  if (f.get("detail") or {}).get("where") == "queued"
+                  and (f["kind"] == "duplicate"
+                       or (f.get("detail") or {}).get("verdict") in ("fetch_error", "suspect")))
+
+
 def autostart_eligibility(db, book_id):
     """(ok, reason) for auto-translating a book now. Checked by the worker
     before it hands a start to the admin's translation queue, and again by
@@ -794,6 +816,11 @@ def autostart_eligibility(db, book_id):
         return False, (f"{state['unplaced_pending']} unnumbered entr"
                        f"{'y' if state['unplaced_pending'] == 1 else 'ies'} awaiting a decision "
                        f"(Source Scraping)")
+    blocked = queued_placeholders(db, book_id)
+    if blocked:
+        return False, (f"queued ch{', ch'.join(str(n) for n in blocked[:5])} look"
+                       f"{'s' if len(blocked) == 1 else ''} like a placeholder, error page or duplicate, not the "
+                       f"chapter — replace or dismiss it under Gaps (Source Scraping)")
     rows = db.list_book_scrapes(book_id=book_id)
     if not rows or not rows[0].get("queued_count"):
         return False, "nothing queued"
@@ -892,7 +919,70 @@ class ScrapeEngine:
         self.refresh_sites()
         self.schedule_sweep()
         self.run_autostarts()
+        self.gap_step()
         return self.step_lane()
+
+    # -- gap checker (gap_check.py, alt_sources.py) ---------------------------
+
+    def gap_step(self):
+        """Audit at most one linked book per tick whose last audit is older
+        than gap_audit_days, then plan fetches/searches for what it found.
+        Audits are database reads (plus Jev for new tiny chapters); the
+        scraper work they plan waits in the lane at PRIORITY_GAP."""
+        if not setting("gap_check_enabled"):
+            return None
+        days = int(setting("gap_audit_days") or 7)
+        cutoff = (self.clock() - datetime.timedelta(days=days)).isoformat(timespec="seconds")
+        for b in self.db.list_book_scrapes():
+            if not b.get("linked"):
+                continue
+            st = self.db.get_book_scrape(b["book_id"])
+            if st.get("gap_audited_at") and st["gap_audited_at"] >= cutoff:
+                continue
+            return self.audit_book(b["book_id"], first=not st.get("gap_audited_at"))
+        return self.recheck_step()
+
+    RECHECK_SWEEP = datetime.timedelta(hours=1)
+
+    def recheck_step(self):
+        """Hourly: plan again for books with a placeholder or duplicate still
+        open, so its primary is re-read once a day (alt_sources.plan_fetches
+        decides what is due; an open fetch is never doubled)."""
+        import alt_sources
+        now = self.clock()
+        if getattr(self, "_recheck_at", None) and now - self._recheck_at < self.RECHECK_SWEEP:
+            return None
+        self._recheck_at = now
+        planned = []
+        for book_id in alt_sources.books_to_recheck(self.db):
+            try:
+                planned += alt_sources.plan_fetches(self.db, book_id, clock=self.clock)
+            except Exception as e:
+                self._log("warning", f"book {book_id}: re-check planning failed: {e}")
+        return {"rechecks": planned} if planned else None
+
+    def audit_book(self, book_id, first=False):
+        import alt_sources
+        import gap_check
+        try:
+            findings = gap_check.store_audit(self.db, book_id, now=self.clock())
+            planned = alt_sources.plan_fetches(self.db, book_id, clock=self.clock)
+            # A book's first audit looks for other sources even with nothing
+            # to fix yet: alternates are what alt_gap compares against.
+            if first and not any(s["status"] == "confirmed" and not s["primary"]
+                                 for s in self.db.list_book_sources(book_id)):
+                t = alt_sources.enqueue_search(self.db, book_id, clock=self.clock)
+                if t:
+                    planned.append(t)
+        except Exception as e:
+            self._log("warning", f"gap audit of book {book_id} failed: {e}")
+            self.db.update_book_scrape(book_id, gap_audited_at=self._now())
+            return None
+        actionable = [f for f in findings if gap_check.is_actionable(f)]
+        if actionable:
+            self._log("info", f"gap audit, book {book_id}: {len(actionable)} finding(s), "
+                              f"{len(planned)} scraper task(s) planned")
+        return {"findings": len(actionable), "planned": planned}
 
     # -- supported sites -----------------------------------------------------
 
@@ -1026,7 +1116,7 @@ class ScrapeEngine:
 
     def submit(self, task):
         url = self._book_url(task["book_id"])
-        if not url:
+        if not url and task["kind"] not in ALT_KINDS:
             self.db.update_scrape_task(task["id"], status="failed", last_error="book has no source URL",
                                        finished_at=self._now())
             return
@@ -1056,6 +1146,9 @@ class ScrapeEngine:
     def _submit_fresh(self, sc, task, url):
         # Blank engine = the scraper's own default (Patchright today).
         engine = (str(setting("scrape_engine") or "")).strip() or None
+        if task["kind"] in ALT_KINDS:
+            import alt_sources
+            return alt_sources.submit(self, sc, task, engine)
         notify = notify_kwargs()
         if task["kind"] == "toc":
             return sc.submit_toc(url, engine=engine, **notify)
@@ -1111,6 +1204,10 @@ class ScrapeEngine:
                                        progress=None, vnc_url=None)
             self._log("info", f"task {task['id']} (book {task['book_id']}) suspended for the pause")
             return
+        if task["kind"] in ALT_KINDS:
+            import alt_sources
+            alt_sources.finish(self, task, job, sc)
+            return
         if task["kind"] == "toc":
             if status == "done":
                 try:
@@ -1155,7 +1252,9 @@ class ScrapeEngine:
             self._fail(task, job.get("error") or "scrape job failed", retryable=True,
                        summary=report)
 
-    def _fail(self, task, error, *, retryable, drop_job=False, summary=None):
+    def _fail(self, task, error, *, retryable, drop_job=False, summary=None, count_book=True):
+        """count_book=False: a gap-checker job (search, another source's TOC
+        or chapter) — its failures never count against the book's scraping."""
         attempts = (task.get("attempts") or 0) + 1
         fields = {"attempts": attempts, "last_error": error, "vnc_url": None}
         if summary is not None:
@@ -1171,6 +1270,9 @@ class ScrapeEngine:
             return
         fields.update(status="failed", finished_at=self._now())
         self.db.update_scrape_task(task["id"], **fields)
+        if not count_book:
+            self._log("warning", f"task {task['id']} ({task['kind']}, book {task['book_id']}) failed: {error}")
+            return
         state = self.db.get_book_scrape(task["book_id"])
         self.db.update_book_scrape(task["book_id"],
                                    consecutive_failures=(state.get("consecutive_failures") or 0) + 1,
@@ -1497,6 +1599,10 @@ class ScrapeEngine:
             self._log("info", f"book {book_id}: next chunk queued as task {tid} "
                               f"({len(remaining)} chapter(s) left)")
             return
+        if chain_added and setting("gap_check_enabled"):
+            # New chapters: look for placeholders now, before an auto-start
+            # can translate one (queued_placeholders holds it).
+            self.audit_book(book_id)
         if task.get("reason") == "catchup" and chain_added and state.get("mode") == "auto":
             self.request_autostart(book_id)
 

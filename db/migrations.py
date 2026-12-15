@@ -1328,6 +1328,124 @@ def _m044_revision_identity(conn, cursor, backend, logger):
     """)
 
 
+_BOOK_SOURCES_DDL = {
+    "sqlite": [
+        """
+        CREATE TABLE IF NOT EXISTS book_sources (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            book_id INTEGER NOT NULL,
+            position INTEGER,
+            url TEXT NOT NULL,
+            url_key TEXT NOT NULL,
+            site TEXT,
+            status TEXT NOT NULL DEFAULT 'confirmed',
+            found_via TEXT NOT NULL DEFAULT 'manual',
+            match_score REAL,
+            last_toc TEXT,
+            toc_count INTEGER,
+            detail TEXT,
+            checked_at TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_book_sources_key ON book_sources(book_id, url_key)",
+        """
+        CREATE TABLE IF NOT EXISTS gap_findings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            book_id INTEGER NOT NULL,
+            chapter_number INTEGER,
+            kind TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open',
+            detail TEXT,
+            source_id INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_gap_findings_key ON gap_findings(book_id, chapter_number, kind)",
+        "CREATE INDEX IF NOT EXISTS idx_gap_findings_status ON gap_findings(status, book_id)",
+    ],
+    "mysql": [
+        """
+        CREATE TABLE IF NOT EXISTS book_sources (
+            id INTEGER PRIMARY KEY AUTO_INCREMENT,
+            book_id INTEGER NOT NULL,
+            position INTEGER,
+            url TEXT NOT NULL,
+            url_key VARCHAR(500) NOT NULL,
+            site VARCHAR(255),
+            status VARCHAR(16) NOT NULL DEFAULT 'confirmed',
+            found_via VARCHAR(16) NOT NULL DEFAULT 'manual',
+            match_score DOUBLE,
+            last_toc LONGTEXT,
+            toc_count INTEGER,
+            detail MEDIUMTEXT,
+            checked_at VARCHAR(50),
+            created_at VARCHAR(50) NOT NULL,
+            UNIQUE KEY idx_book_sources_key (book_id, url_key(255)),
+            FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS gap_findings (
+            id INTEGER PRIMARY KEY AUTO_INCREMENT,
+            book_id INTEGER NOT NULL,
+            chapter_number INTEGER,
+            kind VARCHAR(32) NOT NULL,
+            status VARCHAR(16) NOT NULL DEFAULT 'open',
+            detail MEDIUMTEXT,
+            source_id INTEGER,
+            created_at VARCHAR(50) NOT NULL,
+            updated_at VARCHAR(50) NOT NULL,
+            UNIQUE KEY idx_gap_findings_key (book_id, chapter_number, kind),
+            KEY idx_gap_findings_status (status, book_id),
+            FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """,
+    ],
+}
+
+
+def _m047_book_sources(conn, cursor, backend, logger):
+    """A book's source URLs as an ordered list (db/sources_repo.py).
+    `book_sources`: position 0 = the primary, which `books.source_url` mirrors
+    (its 23 readers stay as they are); confirmed alternates follow; candidates
+    found by the scraper's title search and rejected ones carry no position.
+    `gap_findings`: what gap_check.py found per chapter, so a dismissal
+    survives the next audit. Seeds one primary row per book with a source URL."""
+    import datetime
+    from scrape_sync import site_of, url_key
+    for ddl in _BOOK_SOURCES_DDL[backend.name]:
+        cursor.execute(ddl)
+    _m048_gap_audited_at(conn, cursor, backend, logger)
+    now = datetime.datetime.now().isoformat(timespec="seconds")
+    cursor.execute("SELECT id, source_url FROM books WHERE source_url IS NOT NULL AND source_url <> ''")
+    rows = cursor.fetchall()
+    cursor.execute("SELECT book_id FROM book_sources")
+    seeded = {r[0] for r in cursor.fetchall()}
+    added = 0
+    for book_id, url in rows:
+        url = (url or "").strip()
+        if book_id in seeded or not url_key(url):
+            continue
+        cursor.execute(
+            "INSERT INTO book_sources (book_id, position, url, url_key, site, status, found_via, created_at) "
+            "VALUES (?, 0, ?, ?, ?, 'confirmed', 'migrated', ?)",
+            (book_id, url, url_key(url), site_of(url), now))
+        added += 1
+    logger.info(f"book_sources: seeded {added} primary source(s) from books.source_url")
+
+
+def _m048_gap_audited_at(conn, cursor, backend, logger):
+    """When gap_check last audited the book (the worker's weekly audit). Its
+    own migration because production applied 47 before 47 added the column."""
+    add_column_if_missing(conn, cursor, backend, "book_scrape", "gap_audited_at",
+                          "ALTER TABLE book_scrape ADD COLUMN gap_audited_at TEXT",
+                          "ALTER TABLE book_scrape ADD COLUMN gap_audited_at VARCHAR(50)")
+
+
 def _m051_discussion_category(conn, cursor, backend, logger):
     """Early deployments ran migration 49 before categories were added."""
     add_column_if_missing(
@@ -1387,6 +1505,8 @@ MIGRATIONS = [
     Migration(44, "chapter_revision_identity", _m044_revision_identity),
     Migration(45, "editorial", _m045_editorial),
     Migration(46, "chapter_comparisons", install_chapter_comparisons),
+    Migration(47, "book_sources", _m047_book_sources),
+    Migration(48, "book_scrape_gap_audited_at", _m048_gap_audited_at),
     Migration(49, "discussions", install_discussions),
     Migration(50, "community_accounts", install_community),
     Migration(51, "discussion_category", _m051_discussion_category),

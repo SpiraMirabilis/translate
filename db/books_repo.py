@@ -300,6 +300,19 @@ class BooksRepo:
                 "source_title": row[22] if len(row) > 22 else None,
                 "nu_title": row[23] if len(row) > 23 else None,
             }
+            # Confirmed sources, primary first. A book whose source_url has no
+            # book_sources row yet (written before migration 47 reached this
+            # copy) still reports it as its primary.
+            try:
+                urls = self.book_source_urls(book_info["id"])
+            except Exception:
+                urls = []
+            primary = (book_info["source_url"] or "").strip()
+            if primary:
+                from scrape_sync import url_key
+                if not urls or url_key(urls[0]) != url_key(primary):
+                    urls = [primary] + [u for u in urls if url_key(u) != url_key(primary)]
+            book_info["source_urls"] = urls
 
             return book_info
             
@@ -329,6 +342,14 @@ class BooksRepo:
         # book's module-task slot up front (raises ModuleTaskBusyError if
         # taken) and snapshot the enabled set so we can fire add/remove events
         # on the diff. The claim is released below unless a backfill starts.
+        # source_urls = the whole confirmed list, primary first (book_sources);
+        # its first entry is mirrored into books.source_url like a plain
+        # source_url update, which is what scraping and most readers follow.
+        source_list = None
+        if 'source_urls' in kwargs:
+            from db.sources_repo import clean_source_urls
+            source_list = clean_source_urls(kwargs.pop('source_urls'))
+            kwargs['source_url'] = source_list[0] if source_list else None
         module_trigger = ('modules' in kwargs) or ('source_url' in kwargs)
         if module_trigger:
             module_task_runner.claim(book_id, "module change")
@@ -388,6 +409,12 @@ class BooksRepo:
             SET {', '.join(set_clause)}
             WHERE id = ?
             ''', values)
+
+                # Keep book_sources in step with the mirror, in the same transaction.
+                if source_list is not None:
+                    self._write_source_list(cursor, book_id, source_list)
+                elif 'source_url' in kwargs:
+                    self._sync_primary_source(cursor, book_id, kwargs.get('source_url'))
 
             # Invalidate cached EPUB if metadata that affects it changed
             epub_fields = {'title', 'author', 'language', 'description', 'cover_image'}

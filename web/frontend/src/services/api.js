@@ -306,6 +306,21 @@ export const api = {
   resumeScraping:     () => post('/api/scrape/resume', {}),
   resolveUnplaced:    (bookId, itemId, action, chapterNumber) =>
     post(`/api/books/${bookId}/scrape/unplaced/${itemId}`, { action, chapter_number: chapterNumber ?? null }),
+  // Gap checker + alternate sources (gap_check.py / alt_sources.py)
+  getBookGaps:        (bookId) => get(`/api/books/${bookId}/gaps`),
+  runGapAudit:        (bookId) => post(`/api/books/${bookId}/gaps/audit`, {}),
+  actOnGap:           (bookId, findingId, action) => post(`/api/books/${bookId}/gaps/${findingId}`, { action }),
+  replaceAllGaps:     (bookId) => post(`/api/books/${bookId}/gaps/replace-all`, {}),
+  getAllGaps:         ({ statuses = 'open,ready', kinds = '' } = {}) =>
+                        get(`/api/gaps?statuses=${encodeURIComponent(statuses)}&kinds=${encodeURIComponent(kinds)}`),
+  gapsCount:          () => get('/api/gaps/count'),
+  getGapRanges:       (bookId) => get(`/api/books/${bookId}/gaps/ranges`),
+  fillGapRange:       (bookId, first, last, sourceId) =>
+                        post(`/api/books/${bookId}/gaps/fill`, { first, last, source_id: sourceId ?? null }),
+  shiftGapRun:        (bookId, first, last) => post(`/api/books/${bookId}/gaps/shift`, { first, last }),
+  searchSources:      (bookId) => post(`/api/books/${bookId}/sources/search`, {}),
+  addSource:          (bookId, url) => post(`/api/books/${bookId}/sources`, { action: 'confirm', url }),
+  actOnSource:        (bookId, sourceId, action) => post(`/api/books/${bookId}/sources/${sourceId}`, { action }),
   cancelScrapeTask:   (taskId) => post(`/api/scrape/tasks/${taskId}/cancel`, {}),
   retryScrapeTask:    (taskId) => post(`/api/scrape/tasks/${taskId}/retry`, {}),
   setScraperToken:    (token) => post('/api/settings/scraper-token', { api_key: token }),

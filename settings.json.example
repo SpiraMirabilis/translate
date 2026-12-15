@@ -245,6 +245,28 @@
   // env: SCRAPER_VNC_URL
   "scraper_vnc_url": "",
 
+  // Gap checker (gap_check.py). A chapter is "tiny" — a likely placeholder or
+  // author's note standing in for a real chapter — when its source is under
+  // max(gap_tiny_min_chars, gap_tiny_ratio × the book's median). An alternate
+  // source's text replaces it only when at least gap_alt_min_ratio × as long.
+  // The worker audits linked books every gap_audit_days, re-scrapes a tiny
+  // frontier chapter from the primary after gap_recheck_hours, and searches
+  // a site that was blocked or failed again after gap_search_retry_days.
+  // env: GAP_CHECK_ENABLED
+  "gap_check_enabled": false,
+  // env: GAP_TINY_MIN_CHARS
+  "gap_tiny_min_chars": 300,
+  // env: GAP_TINY_RATIO
+  "gap_tiny_ratio": 0.3,
+  // env: GAP_ALT_MIN_RATIO
+  "gap_alt_min_ratio": 3.0,
+  // env: GAP_RECHECK_HOURS
+  "gap_recheck_hours": 24,
+  // env: GAP_AUDIT_DAYS
+  "gap_audit_days": 7,
+  // env: GAP_SEARCH_RETRY_DAYS
+  "gap_search_retry_days": 7,
+
   // NovelUpdates posting (nu_sync.py, the NU lane in t9-scraper.service).
   // Off until switched on; which books post is per book (book_nu.mode).
   // env: NU_ENABLED

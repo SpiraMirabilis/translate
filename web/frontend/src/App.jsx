@@ -43,6 +43,7 @@ const Help            = lazy(() => import('./pages/Help'))
 const Recommendations = lazy(() => import('./pages/Recommendations'))
 const ErrorReports = lazy(() => import('./pages/ErrorReports'))
 const Scraping = lazy(() => import('./pages/Scraping'))
+const Gaps = lazy(() => import('./pages/Gaps'))
 const NovelUpdates = lazy(() => import('./pages/NovelUpdates'))
 const CommentsAdmin   = lazy(() => import('./pages/CommentsAdmin'))
 const ApiCalls        = lazy(() => import('./pages/ApiCalls'))
@@ -301,6 +302,7 @@ const router = createBrowserRouter(createRoutesFromElements(
         <Route path="recommendations" element={lazyEl(<Recommendations />)} />
         <Route path="error-reports" element={lazyEl(<ErrorReports />)} />
         <Route path="scraping" element={lazyEl(<Scraping />)} />
+        <Route path="scraping/gaps" element={lazyEl(<Gaps />)} />
         <Route path="novelupdates" element={lazyEl(<NovelUpdates />)} />
         <Route path="comments" element={lazyEl(<CommentsAdmin />)} />
         <Route path="footnotes" element={lazyEl(<FootnoteCandidates />)} />

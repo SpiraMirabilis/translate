@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { api } from '../../services/api'
 import { Plus, X, Check, Loader2 } from 'lucide-react'
+import SourceUrlsInput, { extractUrls, mergeUrls, urlKey } from './SourceUrlsInput'
 
 export default function BookFormModal({ book, onClose, onSaved, onCoverChanged }) {
   const [form, setForm] = useState({
@@ -14,7 +15,8 @@ export default function BookFormModal({ book, onClose, onSaved, onCoverChanged }
     genre: '',
     total_source_chapters: book?.total_source_chapters || '',
     status: book?.status || 'ongoing',
-    source_url: book?.source_url || '',
+    source_urls: Array.isArray(book?.source_urls) && book.source_urls.length
+      ? book.source_urls : (book?.source_url ? [book.source_url] : []),
     notes: book?.notes || '',
     tags: Array.isArray(book?.tags) ? book.tags : [],
     is_original: book?.is_original || false,
@@ -30,6 +32,7 @@ export default function BookFormModal({ book, onClose, onSaved, onCoverChanged }
   const [allTags, setAllTags] = useState([])
   const [tagInput, setTagInput] = useState('')
   const [tagFocused, setTagFocused] = useState(false)
+  const [sourceInput, setSourceInput] = useState('')
 
   // Fetch genres on mount (new books only)
   useEffect(() => {
@@ -115,16 +118,26 @@ export default function BookFormModal({ book, onClose, onSaved, onCoverChanged }
   const handleSave = async () => {
     if (!form.title.trim()) { setError('Title is required'); return }
     setSaving(true); setError(null)
+    // An address still in the source box when Save is clicked counts too.
+    const sourceUrls = mergeUrls(form.source_urls, extractUrls(sourceInput).urls)
     try {
       if (book) {
         // Don't send genre or source_language on edit
         const { genre: _genre, source_language: _source_language, ...editForm } = form
         // A tag still in the box when Save is clicked counts — don't drop it.
         editForm.tags = mergeTags(form.tags, [tagInput])
+        if (Array.isArray(book.source_urls)) {
+          editForm.source_urls = sourceUrls
+        } else {
+          // A book record without the list (an older server): saving a partial
+          // list would drop alternates we never saw — send the primary only.
+          delete editForm.source_urls
+          editForm.source_url = sourceUrls[0] || ''
+        }
         editForm.total_source_chapters = editForm.total_source_chapters ? parseInt(editForm.total_source_chapters, 10) : null
         await api.updateBook(book.id, editForm)
       } else {
-        await api.createBook(form)
+        await api.createBook({ ...form, source_urls: sourceUrls })
       }
       onSaved()
     } catch (e) {
@@ -213,7 +226,26 @@ export default function BookFormModal({ book, onClose, onSaved, onCoverChanged }
           )}
           <div><label className="label">{form.is_original ? 'Language' : 'Target Language'}</label><input className="input" value={form.language} onChange={e => setForm(f => ({...f, language: e.target.value}))} placeholder="en" /></div>
           {!form.is_original && (
-            <div><label className="label">Source URL</label><input className="input" value={form.source_url} onChange={e => setForm(f => ({...f, source_url: e.target.value}))} placeholder="https://..." /></div>
+            <div className="md:col-span-2">
+              <label className="label">Source URLs</label>
+              <SourceUrlsInput
+                urls={form.source_urls}
+                onChange={urls => setForm(f => ({ ...f, source_urls: urls }))}
+                input={sourceInput}
+                onInputChange={setSourceInput}
+              />
+              <p className="text-xs text-slate-500 mt-1">
+                The starred source is the primary: scraping follows it. The others are alternates the gap
+                checker can take a missing or placeholder chapter from. Paste one or several links; the star
+                makes a source primary.
+                {book && (book.source_urls?.[0] || book.source_url) && form.source_urls[0] &&
+                  urlKey(form.source_urls[0]) !== urlKey(book.source_urls?.[0] || book.source_url) && (
+                  <span className="block text-amber-400 mt-0.5">
+                    The primary changes: saving re-reads the new source's TOC and relinks scraping.
+                  </span>
+                )}
+              </p>
+            </div>
           )}
           <div>
             <label className="label">Status</label>

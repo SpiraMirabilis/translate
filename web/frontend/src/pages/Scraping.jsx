@@ -49,7 +49,8 @@ export default function Scraping() {
   }
   const visibleBooks = books.filter(b => showOff || b.mode !== 'off')
   const attention = (b) => b.mode !== 'off'
-    && (b.hold_reason || b.unplaced_pending > 0 || b.consecutive_failures >= settings.failure_limit)
+    && (b.hold_reason || b.unplaced_pending > 0 || b.consecutive_failures >= settings.failure_limit
+        || b.gap_attention > 0)
 
   return (
     <div className="p-6 max-w-6xl mx-auto space-y-6">
@@ -207,6 +208,7 @@ export default function Scraping() {
                     <td className="px-3 py-2 text-xs max-w-[16rem]">
                       {b.unplaced_pending > 0 ? <span className="text-amber-300 truncate block">{b.unplaced_pending} unnumbered entr{b.unplaced_pending === 1 ? 'y' : 'ies'} to place</span>
                         : b.hold_reason ? <span className="text-amber-300 truncate block" title={b.hold_reason}>held: {b.hold_reason}</span>
+                        : b.gap_attention > 0 ? <span className="text-amber-300 truncate block">{b.gap_attention} gap finding{b.gap_attention === 1 ? '' : 's'} to look at</span>
                         : b.consecutive_failures >= settings.failure_limit ? <span className="text-rose-300 truncate block" title={b.last_error}>failing: {b.last_error}</span>
                           : b.last_error ? <span className="text-rose-300/80 truncate block" title={b.last_error}>{b.last_error}</span>
                             : b.warnings ? <span className="text-amber-300/80 truncate block" title={b.warnings}>⚠ {b.warnings}</span>

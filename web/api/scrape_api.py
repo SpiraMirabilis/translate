@@ -57,8 +57,13 @@ def overview():
     known = scrape_sync.load_supported_sites()
     sites = known["sites"] if known else None
     books = _db.list_book_scrapes()
+    try:
+        gaps = _db.gap_attention_by_book() if scrape_sync.setting("gap_check_enabled") else {}
+    except Exception:
+        gaps = {}
     for b in books:
         b["site_supported"] = scrape_sync.site_supported(b.get("source_url") or "", sites)
+        b["gap_attention"] = gaps.get(b["book_id"], 0)
     return {
         "settings": {
             "enabled": bool(scrape_sync.setting("scrape_enabled")),
@@ -154,8 +159,14 @@ async def scraper_notify(request: Request):
 @router.get("/api/scrape/count")
 def attention_count():
     # A forgotten pause stops everything, so it counts too.
+    gaps = 0
+    if scrape_sync.setting("gap_check_enabled"):
+        try:
+            gaps = _db.count_gap_attention()
+        except Exception:
+            gaps = 0
     return {"count": _db.count_scrape_attention(scrape_sync.FAILURE_LIMIT)
-            + (1 if scrape_sync.load_pause() else 0)}
+            + (1 if scrape_sync.load_pause() else 0) + gaps}
 
 
 @router.get("/api/books/{book_id}/scrape")
@@ -175,6 +186,10 @@ def get_book_scrape(book_id: int):
     return {
         "book_id": book_id,
         "source_url": book.get("source_url"),
+        "source_title": book.get("source_title"),
+        # Every source row (primary first, confirmed alternates, then search
+        # candidates and rejected ones) without their stored TOCs.
+        "sources": _db.list_book_sources(book_id),
         "site": scrape_sync.site_of(book.get("source_url") or ""),
         "site_supported": scrape_sync.site_supported(
             book.get("source_url") or "", (scrape_sync.load_supported_sites() or {}).get("sites")),
@@ -356,3 +371,307 @@ def retry_task(task_id: int):
     _db.update_scrape_task(task_id, status="queued", not_before=None, attempts=0,
                            finished_at=None, last_error=None)
     return _db.get_scrape_task(task_id)
+
+
+# ---------------------------------------------------------------------------
+# Gap checker: findings, alternate sources, Replace (gap_check.py, alt_sources.py)
+# ---------------------------------------------------------------------------
+
+_LIVE_FINDINGS = ("open", "ready", "dismissed", "fixed")
+
+
+def _translating(book_id):
+    from web.api import queue_api
+    reg = getattr(queue_api, "_registry", None)
+    return bool(reg and book_id in reg.running_book_ids())
+
+
+def _finding_view(f):
+    d = dict(f.get("detail") or {})
+    alt = d.pop("alt", None)
+    if alt:
+        lines = [l for l in alt.get("lines") or [] if str(l).strip()]
+        d["alt"] = {k: v for k, v in alt.items() if k != "lines"}
+        d["alt"]["preview"] = lines[:3]
+    return {**{k: v for k, v in f.items() if k != "detail"}, "detail": d}
+
+
+@router.get("/api/books/{book_id}/gaps")
+def get_gaps(book_id: int, all: bool = False):
+    """The book's gap findings (actionable ones unless all=true), its sources
+    and the last title search."""
+    import alt_sources
+    book = _book_or_404(book_id)
+    findings = _db.list_gap_findings(book_id, statuses=None if all else _LIVE_FINDINGS)
+    search = alt_sources.last_search(_db, book_id)
+    return {
+        "book_id": book_id,
+        "title": book.get("title"),
+        "source_title": book.get("source_title"),
+        "enabled": bool(scrape_sync.setting("gap_check_enabled")),
+        "audited_at": _db.get_book_scrape(book_id).get("gap_audited_at"),
+        "findings": [_finding_view(f) for f in findings],
+        "sources": _db.list_book_sources(book_id),
+        "search": search and {k: search.get(k) for k in
+                              ("id", "status", "created_at", "finished_at", "result_summary", "last_error")},
+        "translating": _translating(book_id),
+    }
+
+
+@router.post("/api/books/{book_id}/gaps/audit")
+async def run_gap_audit(book_id: int):
+    """Audit now (Jev may be asked about new short chapters) and plan the
+    scraper work; the worker runs it."""
+    import alt_sources
+    import gap_check
+    _book_or_404(book_id)
+
+    def work():
+        found = gap_check.store_audit(_db, book_id)
+        planned = alt_sources.plan_fetches(_db, book_id)
+        return {"findings": sum(1 for f in found if gap_check.is_actionable(f)), "planned": planned}
+    return await run_in_threadpool(work)
+
+
+def _start_retranslation(book_id, count):
+    """Translate the `count` re-queued chapters now (they sit at the front of
+    the queue), with the model auto-translate would use — never the
+    chapters' own stamped model."""
+    from web.api import queue_api
+    opts = (_db.get_book_scrape(book_id).get("run_options") or {})
+    req = queue_api.ProcessNextRequest(
+        book_id=book_id, translation_model=scrape_sync.auto_translate_model(opts),
+        no_review=opts.get("no_review", True), auto_process=True, max_chapters=count)
+    try:
+        return queue_api._submit(req)
+    except HTTPException as e:
+        return {"status": "not started", "detail": e.detail}
+
+
+@router.get("/api/gaps")
+def list_all_gaps(statuses: str = "open,ready", kinds: str = ""):
+    """Gap findings across every book, grouped by book (the Gaps page)."""
+    want = tuple(x for x in statuses.split(",") if x) or None
+    kind_list = tuple(x for x in kinds.split(",") if x) or None
+    findings = _db.list_gap_findings(statuses=want, kinds=kind_list)
+    books = {}
+    for f in findings:
+        b = books.get(f["book_id"])
+        if b is None:
+            book = _db.get_book(f["book_id"]) or {}
+            b = books[f["book_id"]] = {
+                "book_id": f["book_id"], "title": book.get("title"),
+                "translating": _translating(f["book_id"]),
+                "audited_at": (_db.get_book_scrape(f["book_id"]) or {}).get("gap_audited_at"),
+                "findings": []}
+        b["findings"].append(_finding_view(f))
+    # Every kind/status present across all findings, for the filter chips.
+    counts = {"kind": {}, "status": {}}
+    for f in _db.list_gap_findings(statuses=("open", "ready", "fixed", "dismissed", "resolved")):
+        counts["kind"][f["kind"]] = counts["kind"].get(f["kind"], 0) + 1
+        counts["status"][f["status"]] = counts["status"].get(f["status"], 0) + 1
+    order = sorted(books.values(), key=lambda b: (-sum(f["status"] == "ready" for f in b["findings"]),
+                                                  (b["title"] or "").lower()))
+    return {"enabled": bool(scrape_sync.setting("gap_check_enabled")), "books": order, "counts": counts}
+
+
+@router.get("/api/gaps/count")
+def gaps_count():
+    """Findings needing a look: text ready to Replace, or a placeholder or
+    duplicate still waiting for it."""
+    try:
+        return {"count": _db.count_gap_findings_attention()}
+    except Exception:
+        return {"count": 0}
+
+
+@router.post("/api/books/{book_id}/gaps/replace-all")
+def replace_all_gaps(book_id: int):
+    """Replace every ready finding of the book and retranslate the saved ones
+    in one job (one Replace at a time would be refused from the second on,
+    while the first translates)."""
+    import alt_sources
+    book = _book_or_404(book_id)
+    out = alt_sources.replace_ready(_db, book_id, translating=_translating(book_id))
+    done = [r for r in out["results"] if r["action"] in ("requeued", "queue_updated", "added")]
+    if not done and out["results"]:
+        raise HTTPException(status_code=409, detail="; ".join(
+            f"ch{r['chapter_number']}: {r['detail']}" for r in out["results"]))
+    if out["requeued"]:
+        out["start"] = _start_retranslation(book_id, out["requeued"])
+    if done:
+        try:
+            _db.add_activity_log("scrape", f"Gap fix ({book.get('title')}): replaced ch"
+                                           + ", ch".join(str(r["chapter_number"]) for r in sorted(
+                                               done, key=lambda r: r["chapter_number"])))
+        except Exception:
+            pass
+    return out
+
+
+@router.get("/api/books/{book_id}/gaps/ranges")
+async def gap_ranges(book_id: int):
+    """Missing-chapter ranges and what each source says about them (the Gaps
+    window): which source lists exactly the missing chapters, and the
+    renumbering that would make one fit."""
+    import gap_repair
+    _book_or_404(book_id)
+    out = await run_in_threadpool(gap_repair.view, _db, book_id)
+    return {**out, "translating": _translating(book_id)}
+
+
+class RangeRequest(BaseModel):
+    first: int
+    last: int
+    source_id: Optional[int] = None
+
+
+@router.post("/api/books/{book_id}/gaps/fill")
+def fill_gap_range(book_id: int, req: RangeRequest):
+    """Fetch a missing range from a source that lists exactly those chapters
+    and queue each at its number (the worker runs it, a chunk at a time)."""
+    import gap_repair
+    book = _book_or_404(book_id)
+    try:
+        task_id = gap_repair.fill_range(_db, book_id, req.first, req.last, req.source_id)
+    except gap_repair.RepairError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    try:
+        _db.add_activity_log("scrape", f"Gap fill ({book.get('title')}): fetching ch{req.first}–{req.last}")
+    except Exception:
+        pass
+    return {"status": "queued", "task_id": task_id}
+
+
+@router.post("/api/books/{book_id}/gaps/shift")
+def shift_gap_run(book_id: int, req: RangeRequest):
+    """Renumber our chapters first..last down by one — only the shift the
+    range analysis suggests right now. Changes those chapters' URLs."""
+    import gap_repair
+    _book_or_404(book_id)
+    try:
+        out = gap_repair.shift_run(_db, book_id, req.first, req.last, translating=_translating(book_id))
+    except gap_repair.RepairError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    try:
+        import gap_check
+        gap_check.store_audit(_db, book_id)    # the hole it closed resolves now
+    except Exception:
+        pass
+    return out
+
+
+class GapAction(BaseModel):
+    action: str            # replace | dismiss | reopen | fetch (an alt_gap chapter)
+
+
+@router.post("/api/books/{book_id}/gaps/{finding_id}")
+def act_on_gap(book_id: int, finding_id: int, req: GapAction):
+    import alt_sources
+    _book_or_404(book_id)
+    f = _db.get_gap_finding(finding_id)
+    if not f or f["book_id"] != book_id:
+        raise HTTPException(status_code=404, detail="No such finding")
+    if req.action == "dismiss":
+        _db.update_gap_finding(finding_id, status="dismissed")
+        return {"status": "dismissed"}
+    if req.action == "reopen":
+        _db.update_gap_finding(finding_id, status="ready" if (f.get("detail") or {}).get("alt") else "open")
+        return {"status": "reopened"}
+    if req.action == "fetch":
+        try:
+            task_id = alt_sources.fetch_alt_gap(_db, book_id, f)
+        except alt_sources.ReplaceError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        return {"status": "queued" if task_id else "already queued", "task_id": task_id}
+    if req.action != "replace":
+        raise HTTPException(status_code=400, detail="action must be replace, dismiss, reopen or fetch")
+    try:
+        out = alt_sources.replace_chapter(_db, book_id, finding_id, translating=_translating(book_id))
+    except alt_sources.ReplaceError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    if out["action"] == "requeued":
+        out["start"] = _start_retranslation(book_id, 1)
+    title = (_db.get_book(book_id) or {}).get("title")
+    d = f.get("detail") or {}
+    try:
+        if out["action"] == "removed":
+            msg = f"removed ch{f['chapter_number']}, a repeat of ch{d.get('of')} (same title, nothing between on any source)"
+        else:
+            msg = (f"ch{d.get('target') or f['chapter_number']} replaced with the text "
+                   f"from {(d.get('alt') or {}).get('site')}")
+        _db.add_activity_log("scrape", f"Gap fix ({title}): {msg}")
+    except Exception:
+        pass
+    return out
+
+
+@router.post("/api/books/{book_id}/sources/search")
+def search_sources(book_id: int):
+    import alt_sources
+    book = _book_or_404(book_id)
+    if not (book.get("source_title") or "").strip():
+        raise HTTPException(status_code=400, detail="Set the book's original title first: the search uses it.")
+    tid = alt_sources.enqueue_search(_db, book_id, force=True)
+    if not tid:
+        raise HTTPException(status_code=409, detail="A search for this book is already waiting or running.")
+    return {"task_id": tid}
+
+
+class SourceAction(BaseModel):
+    action: str            # confirm | reject | forget | recheck
+    url: Optional[str] = None
+
+
+@router.post("/api/books/{book_id}/sources")
+def add_source(book_id: int, req: SourceAction):
+    """Add an alternate by hand (action=confirm with url): it joins the list
+    and its TOC is read and scored."""
+    import alt_sources
+    book = _book_or_404(book_id)
+    if not req.url:
+        raise HTTPException(status_code=400, detail="url is required")
+    from web.api.books import _normalize_source_urls
+    urls = _normalize_source_urls((book.get("source_urls") or []) + [req.url])
+    _db.update_book(book_id, source_urls=urls)
+    from db.sources_repo import clean_source_urls
+    key = scrape_sync.url_key(clean_source_urls([req.url])[0])
+    row = next((s for s in _db.list_book_sources(book_id) if s["url_key"] == key), None)
+    if row and not row["primary"]:
+        alt_sources.enqueue_alt_toc(_db, book_id, row["id"])
+    return {"source": row}
+
+
+@router.post("/api/books/{book_id}/sources/{source_id}")
+def act_on_source(book_id: int, source_id: int, req: SourceAction):
+    import alt_sources
+    book = _book_or_404(book_id)
+    s = _db.get_book_source(source_id)
+    if not s or s["book_id"] != book_id:
+        raise HTTPException(status_code=404, detail="No such source")
+    if req.action == "confirm":
+        urls = book.get("source_urls") or []
+        if s["url"] not in urls:
+            _db.update_book(book_id, source_urls=urls + [s["url"]])
+        alt_sources.plan_fetches(_db, book_id)
+        return {"status": "confirmed"}
+    if req.action == "reject":
+        if s["primary"]:
+            raise HTTPException(status_code=400, detail="The primary can't be rejected; change it in Edit Book.")
+        if s["status"] == "confirmed":
+            _db.update_book(book_id, source_urls=[u for u in book.get("source_urls") or []
+                                                  if scrape_sync.url_key(u) != s["url_key"]])
+            # Dropping it from the list deletes the row; keep it as rejected so a
+            # later search doesn't offer it again.
+            _db.add_book_source(book_id, s["url"], status="rejected", found_via=s["found_via"])
+        else:
+            _db.update_book_source(source_id, status="rejected",
+                                   detail={**(s.get("detail") or {}), "rejected_by": "admin"})
+        return {"status": "rejected"}
+    if req.action == "forget":
+        if not _db.delete_book_source(source_id):
+            raise HTTPException(status_code=400, detail="Only a candidate or rejected source can be forgotten.")
+        return {"status": "forgotten"}
+    if req.action == "recheck":
+        return {"task_id": alt_sources.enqueue_alt_toc(_db, book_id, source_id)}
+    raise HTTPException(status_code=400, detail="action must be confirm, reject, forget or recheck")

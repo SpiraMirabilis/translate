@@ -24,9 +24,10 @@ job at a time**, so t9 owns the lane:
 - **Tables** (migration 26): `book_scrape` (per book: `mode` off|queue|auto, `auto_gap`,
   `number_offset`, the cursor, the last TOC read, hold/failure state, `run_options`) and
   `scrape_tasks` (the lane; kinds `toc`, `chapters`, `autostart` — the last never
-  touches the scraper). Repo: `db/scrape_repo.py`.
+  touches the scraper — plus the gap checker's `search`, `alt_toc`, `alt_chapters`,
+  below). Repo: `db/scrape_repo.py`.
 - **Order** = priority then age: TOC checks (10) → catch-ups for auto books (20) →
-  catch-ups for queue books (30) → backfills (40). Every chapters task is a chunk of
+  catch-ups for queue books (30) → backfills (40) → gap-checker jobs (45). Every chapters task is a chunk of
   ≤ `scrape_chunk_size` (50); finishing one queues the next behind anything more
   urgent. Backfills are also sent with the scraper's `priority: "low"`.
 - ⚠️ **The cursor is a URL, never a count or TOC position** — the source URL of the
@@ -157,3 +158,175 @@ job at a time**, so t9 owns the lane:
   link themselves, modes stay off. The first read ever onboards nothing. The rollout
   script takes its default `--sites` from the same endpoint. Tests: `tests/test_scrape_sync.py` (fake
   scraper that asserts one-job-in-flight), `tests/test_scrape_api.py`.
+
+## Source URL lists (`book_sources`, migration 47, 2026-12-14)
+
+- A book has an ordered list of source URLs. `book_sources` rows: `position` 0 = the
+  **primary** (the one scraping follows), >0 = confirmed alternates, NULL = `candidate`
+  or `rejected` (found by search, kept so a later search doesn't offer them again).
+  `books.source_url` stays as a **mirror of the primary** (it has ~23 readers); write
+  the list with `update_book(book_id, source_urls=[...])` — the first entry becomes
+  `source_url`, the primary-changed reset (`on_source_url_changed`) still fires.
+  `update_book(source_url=...)` alone replaces the primary and keeps the alternates.
+  `get_book()` returns `source_urls`. Repo: `db/sources_repo.py`.
+- ⚠️ `book_scrape` (cursor, link, `number_offset`) is **primary-only**. Alternates hold
+  only their TOC and match score, never a cursor.
+- Module auto-enable (`modules/base.py`) matches **any** source URL, so an alternate's
+  cleaner (novel543 etc.) applies to text fetched from it.
+- UI: Edit Book's "Source URLs" is a chip input (`SourceUrlsInput.jsx`): paste or type
+  URLs (several at once), × removes, ☆ makes a chip primary. API: `source_urls` on
+  `POST/PUT /api/books`. `create_book.py --source-url` may be repeated.
+
+## Gap checker (`gap_check.py`, `alt_sources.py`, 2026-12-14)
+
+Finds missing chapters, **placeholders** — an author's leave notice (book 136
+ch1106: 请假一天, never replaced on uukanshu) or a site's error page saved as the
+chapter — and **duplicates** (book 136 ch1160 held ch1159's text), and finds the real
+text on another site. **Nothing is replaced on its own**:
+the admin clicks Replace.
+
+- **Detectors** (`gap_check.py`, read-only; CLI `python3 gap_check.py -b N | --linked
+  | --all [--json] [--store]`):
+  `number_gap` (numbers missing from 1..max over chapters ∪ queue), `toc_gap` (primary
+  TOC entries before the cursor we don't hold, aligned by title with an LIS),
+  `toc_cursor_missing`, `tiny` (below `max(gap_tiny_min_chars, gap_tiny_ratio ×
+  median)`; verdict `fetch_error` > `expected` (notice title) > `suspect` (Jev
+  filler / notice summary) > `short` (Jev story) > `unknown`) and `alt_gap` (a story
+  chapter a confirmed alternate lists between two shared chapters that the primary
+  lacks; `free` says whether its number is unused — otherwise it needs renumbering,
+  QueueNumberingRepair.md, never automatic), and `duplicate` (ch n's source is ≥ 90%
+  the same as ch n−1's or n−2's, by shared 8-character runs over the larger set;
+  different chapters of one book share ≤ 3%. Sizes within 10% and a 5-substring
+  probe first, all sources loaded in one query: ~1 s for a 1,700-chapter book. The
+  later chapter is flagged, `detail.of` names the one it copies; texts under
+  `gap_tiny_min_chars` are left to `tiny`). The 2026-12-14 sweep found 29 in 16 books.
+- **Findings** are stored in `gap_findings` (UNIQUE book, chapter, kind): `open` →
+  `ready` (real text found, in `detail.alt`) → `fixed`; `dismissed` sticks across
+  audits; a finding no longer detected → `resolved`. Non-suspect tiny chapters are
+  kept as `info` so Jev's verdict is reused while the length is unchanged.
+- **Worker** (when `gap_check_enabled`): `ScrapeEngine.gap_step` audits one linked book
+  per tick whose `book_scrape.gap_audited_at` is older than `gap_audit_days`; every
+  ingested chunk is audited at once. A book's first audit searches for other sources.
+- **Finding text** (`alt_sources.plan_fetches`): a placeholder younger than 7 days is
+  first re-read from the **primary** once `gap_recheck_hours` have passed (authors
+  usually fix it in place); then from a confirmed alternate (its TOC entry by title,
+  else by number); with no alternate, a title search. Fetched text must pass
+  `check_replacement`: ≥ the tiny threshold, ≥ `gap_alt_min_ratio` × ours, not a
+  notice, and not ch n±1's text (an off-by-one alignment). Failures are listed under
+  `detail.rejected_alts` and the next source is tried. Fetched text is tidied
+  (`tidy_lines`: a first line that is only the chapter title, markup leftovers like
+  twkan's trailing `>`); the book's ingest modules (trad→simp, twkan ad stripper) run
+  at Replace. An error page (`fetch_error`) or a duplicate is re-read from the primary
+  at once. A duplicate skips the length ratio (it is full length); the copy coming back
+  is refused because ch n itself still holds it. A fetched chapter whose title differs
+  from our stored Chinese heading is refused (`title_mismatch`; notice headings and
+  English titles aren't compared) — that catches an entry two or more off, which the
+  n±1 text check can't (book 177's map was three off).
+- **Which side of a duplicate is the copy** (`alt_sources.triage_duplicate`, run by
+  `plan_fetches` and stored as `detail.triage`, redone whenever the set of sources
+  with a TOC changes). Titles first — `title_at`: the stored heading / queued title,
+  else the primary TOC entry ch n maps to:
+  - **same title** (book 199: 第336章 and 第337章 both 懸念編織 on every site — the
+    chapter posted twice). Each source is asked what it lists between the repeat and
+    our next chapter's entry (looking back ≤30 entries). A different chapter there →
+    `action: "fetch"` (that entry, title check skipped) → Replace ch n. Nothing on
+    any source, **with at least one alternate among them** (the primary made the
+    repeat, so it can't vouch alone) → `action: "remove"`: the finding goes `ready`
+    with `detail.resolution = "remove"`, and **Remove the repeat** (its own click with a
+    confirm; never part of Replace all — `remove_repeat`) drops the queued item or
+    deletes the saved chapter and records its number as a *dismissed* `number_gap`
+    (a skipped number). No next chapter (the repeat is the last) → undecided.
+  - **different titles**: first the **title words** (`title_owner`): the two-character
+    terms of each title (simplified; terms only one title has; particles like 的/一个
+    dropped) looked up in the shared text. One title with a hit and the other none
+    owns the text (`triage.owner`). Book 15: the text shared by 第1045章 獻上忠誠，古神？
+    and 第1046章 有效期矩陣成型，法旨 mentions 古神 and none of 1046's words → ch1046
+    is the copy. Owner "n" sets `detail.target = of` straight away. Without a verdict
+    the alternates decide: an *alternate* (never the primary — serving the shared text
+    under ch n's title is how the copy happened) returning the shared text for ch n's
+    own title flips it (`target = of`, `flip_site`, `tried` restarts, the old list →
+    `tried_for_n`) — **undone** (`copy_on_both`) as soon as an alternate also serves
+    the shared text under ch `of`'s title: mirrors (ixdzs8, sto9 copy twkan) carry the
+    copy on both titles, which proves nothing. Replace rewrites the target (ch `of`;
+    `_replace_reason` names ch n as what it copied).
+  - **The primary again, daily** (`plan_fetches` step 3, `PRIMARY_RECHECK_DAYS` 30):
+    once no source is left to try, a placeholder or duplicate goes back to the primary
+    every `gap_recheck_hours` while the finding is under a month old — twkan fixes
+    duplicates itself, after a while. `ScrapeEngine.recheck_step` (hourly, from
+    `gap_step` when no audit is due) runs `plan_fetches` for `books_to_recheck`.
+  The range analysis (`gap_repair`) skips a TOC entry repeating the title just
+  before it, so a removed repeat isn't offered back as a missing chapter.
+- **Which TOC entry is ch n** (`primary_entry_for`), in order: a unique title match on
+  the stored heading, read from its 第N章 (some sites prefix the book's title); the
+  number map walked back from the cursor; the single entry between ch n−1 and n+1 (an
+  unnumbered 番外); a short title whose number agrees; the single entry the site
+  numbers n (none when numbering restarts per volume).
+- **Search** = the scraper's `POST /search` (`names` = `books.source_title`, `author` =
+  the CJK part of `books.author`). Exact hits become `candidate` sources; their TOC is
+  read (`alt_toc`) and aligned with the primary's (LIS over normalized titles), scored over the stretch
+  both TOCs cover — a mirror that stopped updating is judged on what it has, and
+  scaled down below 30 matched titles: ≥ 0.8 in order, unless the site shows a different author → confirmed (joins `source_urls`); < 0.3 →
+  rejected (`detail.rejected_by = "score"`, re-scored on the next read; an admin
+  reject sticks); otherwise it stays a candidate for the admin. An exact title is not proof
+  of the same book. Searches per book are limited to one per `gap_search_retry_days`
+  (the UI's "Find other sources" forces one). Gap jobs never count against the book's
+  scrape failures (`_fail(count_book=False)`).
+- ⚠️ **Auto-translate waits** on a queued chapter with an open/ready `tiny` finding of
+  verdict `fetch_error`/`suspect`, or a `duplicate` finding (`queued_placeholders` in
+  `autostart_eligibility`) — otherwise the notice or copy is what gets translated and published.
+- **Replace** (`alt_sources.replace_chapter`): a queued chapter has its queued text
+  swapped (source ingest cleaners applied); a translated one is re-queued at the front
+  with the new text as its stored source and translated at once with the auto-translate
+  model (refused while the book is translating — so several Replaces on one book need
+  the first to finish — or **Replace all**). The model's retranslation note says what the old source was
+  (`_replace_reason`: a placeholder, or a copy of ch `of`).
+- **UI**: **Scraping → Gaps** (`/scraping/gaps`, `pages/Gaps.jsx`; the nav shows the
+  sub-link while you're in the Scraping section — `children` on a `Layout.jsx` nav
+  entry) lists every book's findings, grouped by book (books with text found first),
+  status chips (needs a look / text found / still looking / closed, filtered server-side)
+  and kind chips (filtered client-side, with counts), Replace/Dismiss per finding and
+  **Replace all N found** per book. A book's title (or **Fix gaps…**) opens the **Gaps
+  window** (`GapsModal.jsx`; also Source Scraping → "Open gaps…", which no longer
+  embeds the findings): Missing chapters (below), Placeholders & duplicates (Replace,
+  Replace all), Only on another source (alt_gap: **Fetch from <site>** → checked like a
+  placeholder's text → **Add as ch N** at its free number; a taken number points to
+  QueueNumberingRepair.md; one inside a missing range defers to that range), and the
+  Sources section (`GapsPanel.jsx::SourcesSection`: Confirm/Reject/Re-check, add by URL,
+  Find other sources). `GapsPanel.jsx` now only holds these shared pieces. The `/scraping` badge and book rows count books
+  with ready findings or open placeholder/duplicate ones; the Gaps badge counts those
+  findings. API: `GET /api/gaps?statuses=&kinds=`, `GET /api/gaps/count`,
+  `GET /api/books/{id}/gaps`, `POST …/gaps/audit`, `POST …/gaps/{fid}`
+  (replace|dismiss|reopen), `POST …/gaps/replace-all` (`alt_sources.replace_ready`:
+  highest chapter first, then one auto-translate-model job for the re-queued ones;
+  while the book translates only queued chapters are swapped), `POST …/sources` (add),
+  `POST …/sources/{sid}` (confirm|reject|forget|recheck), `POST …/sources/search`.
+- **Missing ranges** (`gap_repair.py`, `GET /api/books/{id}/gaps/ranges`): a run
+  a..b of numbers held neither saved nor queued. For each source with a TOC (primary
+  first, then confirmed alternates) our ch a-1 and b+1 are located — primary via
+  `primary_entry_for`, alternates by the stored heading's `match_key` — and the story
+  entries between them counted (notes such as 请假 aside). It **fits** only when the
+  count equals the free numbers **and** the source's own numbers run one by one inside
+  the run (`_numbering_skew`; B28's wfxs/biquge matched on count only because each
+  dropped 第482章 and listed a 请假 — a fill would have put everything after it one off).
+  The border isn't judged: sites jump or mistype numbers there (B174 第246→267章,
+  B134 第1100章 for 1110) and position is still right. Every source with nothing
+  between our neighbours → `kind: "hole"` (a skipped number; Dismiss accepts it).
+  One entry too many everywhere, with a free number h just below and ch h+1..a-1
+  reading one behind their numbers (B28: a 请假条 took ch244, ch245–250 hold
+  第244–249章) → a **shift** suggestion. `POST …/gaps/shift {first,last}`
+  (`shift_run`) renumbers only the currently suggested run, never while translating,
+  then re-audits; it changes those chapters' reader URLs, so the UI confirms first.
+  `POST …/gaps/fill {first,last,source_id}` (`fill_range`) queues `alt_chapters` tasks
+  with `options.fill` (one fill per book at a time; chunks of `scrape_chunk_size` TOC
+  positions, `max_chapters` = the span). `on_fill` queues each fetched page at **its
+  mapped number** (never numbered from titles), refusing a number taken meanwhile, a
+  page whose title disagrees with its TOC entry (`title_mismatch`), <50 chars or an
+  error page; then queues the next chunk, and after the last re-audits and, in auto
+  mode, asks for an autostart.
+- Settings (Settings → Scraping → Gap checker): `gap_check_enabled` (off by default), `gap_tiny_min_chars` 300,
+  `gap_tiny_ratio` 0.3, `gap_alt_min_ratio` 3, `gap_recheck_hours` 24,
+  `gap_audit_days` 7, `gap_search_retry_days` 7.
+- Tests: `tests/test_gap_check.py` (detectors), `tests/test_alt_sources.py` (two-site
+  fake scraper: search → confirm → fetch → Replace), `tests/test_book_sources.py`,
+  `tests/test_gap_repair.py` (the B28 shift → chunked fill, refusals, alt_gap add);
+  frontend `GapsModal.test.jsx`.

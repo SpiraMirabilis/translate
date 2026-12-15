@@ -114,6 +114,10 @@ underline and color use `⟦…⟧` sentinels mirrored in `chapterMarkdown.js`,
 book; links are verified by content before anything is skipped; everything the source lists
 is queued in source order (anomalies raise warnings, not holds). Auto-translate uses the
 book's override model else `scrape_translation_model`, never the latest chapter's model.
+Books have a source-URL **list** (`book_sources`; `books.source_url` mirrors the primary,
+the cursor is primary-only). The gap checker (`gap_check.py`, `alt_sources.py`, `gap_repair.py`) finds
+missing, placeholder and duplicate chapters, searches other sites and offers Replace, Fill and
+Shift in the Gaps window — never automatic; a fill needs a source whose count and numbering fit.
 
 ### NovelUpdates → `docs/novelupdates.md`
 `nu_sync.py`, its own one-job lane on the scraper, kill switch `nu_enabled`. ⚠️
