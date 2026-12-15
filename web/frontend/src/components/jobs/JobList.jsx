@@ -12,7 +12,7 @@ import ErrorBoundary from '../ErrorBoundary'
  * what "running" looks like.
  */
 export default function JobList({ onCancel, onStopAuto, emptyText = null }) {
-  const { active, pending = [], maxConcurrent, refresh } = useJobs()
+  const { active, pending = [], maxConcurrent, startHold, refresh } = useJobs()
   const booksQuery = useQuery({
     queryKey: ['books', 'minimal'],
     queryFn: () => api.listBooksMinimal(),
@@ -30,6 +30,11 @@ export default function JobList({ onCancel, onStopAuto, emptyText = null }) {
       <div className="flex items-center gap-2 text-xs text-slate-500">
         <span>{active.length} of {maxConcurrent} translation slots in use</span>
         {pending.length > 0 && <span>· {pending.length} waiting</span>}
+        {startHold && (
+          <span className="text-amber-300" title={`until ${startHold.until.replace('T', ' ')}`}>
+            · starts held{startHold.reason ? ` (${startHold.reason})` : ''}: nothing new starts until it's released
+          </span>
+        )}
       </div>
       {active.map((job) => (
         <ErrorBoundary key={job.book_id ?? 'nobook'} label={`Job card (book ${job.book_id ?? '—'})`}>

@@ -150,6 +150,16 @@ book in flight would corrupt it — but different books share nothing.
   `DELETE /api/translate/pending/{id}` and `PUT …/{id}/priority` edit it; the WS
   `translation_queue_changed` (never replayed) refetches it. `JobList` renders the
   waiting list. Tests: `tests/test_multibook_translation_http.py`.
+- **Restart hold** (2026-12-14): `POST /api/translate/pending/hold {minutes, reason}`
+  stops all dispatching — every start waits, even with slots free — until
+  `DELETE /api/translate/pending/hold` or the expiry (≤ 240 min). It's a file
+  (`logs/start_queue_hold.json`, so it survives the admin restart; tests redirect it in
+  conftest). `restart_t9.py` holds for 15 min and refreshes it every minute while
+  draining, so waiting starts aren't started mid-drain and cut off; after the restart
+  it queues the stopped runs with `priority` and releases, so they get their slots
+  before the starts that were already waiting. Released on every exit (timeout,
+  Ctrl-C, failed resume); a crashed script's hold lapses on its own. `queue: false`
+  starts bypass it. Shown as `hold` in `/api/translate/jobs`, `start_hold` in `/status`.
 - **Endpoints**: `GET /api/translate/jobs` (per-book list the UI hydrates from),
   `POST /api/queue/process-all` (one worker per queued book, up to the cap).
   Control endpoints (`cancel`, `submit-review`, `skip-review`,

@@ -84,6 +84,15 @@ def no_sqlite_path_override(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolated_start_hold(monkeypatch, tmp_path):
+    """The start queue's restart hold is a file under logs/: a test holding
+    the queue must never hold production's, and a real restart in progress
+    must not hold every test's starts."""
+    from web.services import start_queue
+    monkeypatch.setattr(start_queue, "HOLD_FILE", str(tmp_path / "start_queue_hold.json"))
+
+
+@pytest.fixture(autouse=True)
 def no_live_footnote_scan(monkeypatch):
     """Keep the footnote scanner from making real model calls in tests.
 

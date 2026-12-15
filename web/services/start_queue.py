@@ -25,13 +25,26 @@ Starting is done by the same functions the endpoints always used (the
 like an immediate one. A 409 from a starter means "not now" (the slot went to
 a direct ``queue=false`` start, say) and the request keeps its place; any
 other refusal drops it, logged to the activity log.
+
+A **hold** (``hold`` / ``release``) stops all dispatching: every start waits,
+even with slots free. restart_t9.py holds the queue while it drains running
+jobs and restarts the admin, so waiting requests aren't started mid-drain
+(and cut off by the restart), then queues its resumed runs with priority
+and releases. The hold lives in a file so it survives the restart, and it
+expires by itself (the script refreshes it while it works).
 """
+import datetime
+import json
 import logging
+import os
 import threading
 
 from db.translation_requests_repo import PRIORITY_HIGH, PRIORITY_NORMAL
 
 log = logging.getLogger(__name__)
+
+HOLD_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                         "logs", "start_queue_hold.json")
 
 KINDS = ("queue", "text")
 SOURCES = ("manual", "scrape")
@@ -96,6 +109,41 @@ class StartQueue:
             self.hub.send_message_sync({"type": "translation_queue_changed"})
         except Exception:
             pass
+
+    # -- hold ---------------------------------------------------------------------
+
+    def held(self):
+        """{"until", "reason"} while starts are held, else None."""
+        try:
+            with open(HOLD_FILE) as f:
+                data = json.load(f)
+            until = datetime.datetime.fromisoformat(data["until"])
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if until <= datetime.datetime.now():
+            return None
+        return {"until": data["until"], "reason": data.get("reason") or ""}
+
+    def hold(self, minutes=15, reason=""):
+        """Hold every start for `minutes` (call again to extend)."""
+        until = datetime.datetime.now() + datetime.timedelta(minutes=max(1, min(int(minutes), 240)))
+        data = {"until": until.isoformat(timespec="seconds"), "reason": reason}
+        os.makedirs(os.path.dirname(HOLD_FILE), exist_ok=True)
+        tmp = HOLD_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, HOLD_FILE)
+        self._changed()
+        return data
+
+    def release(self):
+        try:
+            os.remove(HOLD_FILE)
+        except FileNotFoundError:
+            pass
+        self._changed()   # wakes the dispatcher: waiting starts go now
 
     # -- public API ---------------------------------------------------------------
 
@@ -225,7 +273,7 @@ class StartQueue:
         Returns {request_id: ("started", response) | ("dropped", exception)}."""
         from fastapi import HTTPException
 
-        if self.db is None:
+        if self.db is None or self.held():
             return {}
         outcomes = {}
         for row in self.db.list_translation_requests():

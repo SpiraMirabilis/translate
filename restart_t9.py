@@ -3,15 +3,26 @@
 
 Idle server → restart at once. Busy server:
 
+  0. hold the translation start queue (POST /api/translate/pending/hold):
+     starts waiting for a slot stay waiting — none is started mid-drain only
+     to be cut off by the restart — and new ones (the scrape worker's
+     auto-starts, the UI) join them. Waiting starts are stored in the DB and
+     survive the restart;
   1. record every running book: its chapter in flight, the chapters left
      (auto-process cap, else the book's queue), and the run's options;
   2. stop auto-process for those books (stop_auto_process.stop_auto) —
      the chapter in flight still finishes;
-  3. poll /api/translate/status until no job is left;
+  3. poll /api/translate/status until no job is left (refreshing the hold);
   4. systemctl --user restart t9.service, then wait for /api/health;
-  5. restart each book's auto-process run with its recorded options
-     (start_auto_process.start_auto), with `priority` so it takes back its
-     slot ahead of starts that were already waiting.
+  5. queue each book's auto-process run again with its recorded options
+     (start_auto_process.start_auto), with `priority` so it goes ahead of the
+     starts that were already waiting;
+  6. release the hold: the resumed runs take their slots first, then the
+     waiting starts in their order.
+
+The hold expires by itself after HOLD_MINUTES if this script dies, and is
+released on every exit (timeout, Ctrl-C, a failed resume). The idle path and
+--restore hold the queue too, for the same reason.
 
 Step 1 is saved to logs/restart_t9_state.json before anything is stopped, so a
 run interrupted while draining (Ctrl-C, a lost SSH session) can be finished
@@ -52,6 +63,8 @@ from stop_auto_process import NotAuthenticated, stop_auto
 from translation_status import IDLE_STATUSES, book_progress, fetch_status
 
 STATE_FILE = Path(__file__).resolve().parent / "logs" / "restart_t9_state.json"
+HOLD_MINUTES = 15          # the hold outlives a crashed script by at most this
+HOLD_REFRESH_SECONDS = 60
 
 
 def log(msg: str) -> None:
@@ -151,7 +164,62 @@ def save_state(runs: list[dict]) -> None:
         indent=2))
 
 
-def drain(url, password, runs, poll, timeout) -> bool:
+class StartHold:
+    """The start-queue hold for the length of a restart. Every call is best
+    effort: an admin without the endpoint (older code) just isn't held."""
+
+    def __init__(self, url, password):
+        self.url, self.password = url, password
+        self.active = False
+        self._last = 0.0
+
+    def hold(self) -> bool:
+        try:
+            with t9_client.client(self.url, self.password, timeout=15) as c:
+                r = c.post("/api/translate/pending/hold",
+                           json={"minutes": HOLD_MINUTES, "reason": "restart_t9.py"})
+        except httpx.HTTPError:
+            return False
+        self._last = time.monotonic()
+        self.active = r.status_code == 200
+        return self.active
+
+    def refresh(self) -> None:
+        if self.active and time.monotonic() - self._last >= HOLD_REFRESH_SECONDS:
+            self.hold()
+
+    def release(self) -> bool:
+        if not self.active:
+            return False
+        try:
+            with t9_client.client(self.url, self.password, timeout=15) as c:
+                ok = c.delete("/api/translate/pending/hold").status_code == 200
+        except httpx.HTTPError:
+            ok = False
+        if ok:
+            self.active = False
+        return ok
+
+
+def hold_starts(url, password, status=None) -> StartHold:
+    hold = StartHold(url, password)
+    if hold.hold():
+        waiting = (status or {}).get("pending_count")
+        log(f"holding translation starts{f' ({waiting} waiting keep their places)' if waiting else ''}")
+    else:
+        log("⚠ could not hold the start queue (older admin?) — waiting starts may "
+            "start while draining")
+    return hold
+
+
+def finish_hold(hold: StartHold) -> None:
+    if hold.release():
+        log("released the start queue")
+    elif hold.active:
+        log(f"⚠ could not release the start queue — it lifts by itself within {HOLD_MINUTES} min")
+
+
+def drain(url, password, runs, poll, timeout, hold=None) -> bool:
     """Wait until no job is running. False on timeout.
 
     A book that starts auto-processing meanwhile (the scrape worker's
@@ -163,6 +231,8 @@ def drain(url, password, runs, poll, timeout) -> bool:
     last_line = None
     parked_warned = set()
     while True:
+        if hold:
+            hold.refresh()
         jobs = live_jobs(get_status(url, password))
         if not jobs:
             return True
@@ -222,7 +292,8 @@ def restore(url, password, runs) -> bool:
             if r.status_code == 200:
                 log(f"book {bid}: auto-process resumed at {describe_item(r.json().get('item'))}")
             elif r.status_code == 202:
-                log(f"book {bid}: waiting for a slot (position {r.json().get('position', '?')})")
+                log(f"book {bid}: queued at position {r.json().get('position', '?')} "
+                    "(priority — it starts once the hold is released)")
             elif r.status_code == 404:
                 log(f"book {bid}: queue is empty now — nothing to resume")
             else:
@@ -258,6 +329,7 @@ def main() -> int:
                         help=f"Only resume the runs saved in {STATE_FILE.name}.")
     args = parser.parse_args()
 
+    hold = None
     try:
         if args.restore:
             if not STATE_FILE.exists():
@@ -268,17 +340,21 @@ def main() -> int:
                 log(describe(run))
             if args.dry_run:
                 return 0
+            hold = hold_starts(args.url, args.password)
             ok = restore(args.url, args.password, runs)
             if ok:
                 STATE_FILE.unlink(missing_ok=True)
             return 0 if ok else 1
 
-        jobs = live_jobs(get_status(args.url, args.password))
+        status = get_status(args.url, args.password)
+        jobs = live_jobs(status)
+        waiting = status.get("pending_count") or 0
         if not jobs:
-            log("idle — nothing translating")
+            log("idle — nothing translating" + (f"; {waiting} start(s) waiting" if waiting else ""))
             if args.dry_run:
                 log("dry run: would restart now")
                 return 0
+            hold = hold_starts(args.url, args.password, status)
             restart_services(args.public)
             if not wait_healthy(args.url):
                 log("⚠ t9.service did not report healthy within 180s")
@@ -291,12 +367,15 @@ def main() -> int:
         log(f"{len(runs)} book(s) translating:")
         for run in runs:
             log("  " + describe(run))
+        if waiting:
+            log(f"{waiting} start(s) waiting for a slot — held through the restart, kept in order")
         if args.dry_run:
             for run in runs:
                 if run["resume"]:
                     log(f"  would resume with: {resume_command(run)}")
             return 0
         save_state(runs)
+        hold = hold_starts(args.url, args.password, status)
 
         # 2. stop auto-process (in-flight chapters still finish)
         with t9_client.client(args.url, args.password, timeout=15) as c:
@@ -307,7 +386,7 @@ def main() -> int:
                         f"ch{run['chapter_in_flight']}")
 
         # 3. wait for the in-flight chapters
-        if not drain(args.url, args.password, runs, args.poll, args.timeout):
+        if not drain(args.url, args.password, runs, args.poll, args.timeout, hold=hold):
             log(f"gave up after {args.timeout:.0f}s — t9.service NOT restarted. "
                 "Auto-process stays stopped; resume with:")
             for run in runs:
@@ -325,7 +404,8 @@ def main() -> int:
             return 1
         log("t9.service is up")
 
-        # 5. restore
+        # 5. queue the stopped runs again (with priority), 6. release (finally)
+        hold.refresh()
         ok = restore(args.url, args.password, runs)
         if ok:
             STATE_FILE.unlink(missing_ok=True)
@@ -342,6 +422,9 @@ def main() -> int:
             print(f"\nInterrupted. Stopped runs are saved in {STATE_FILE}; "
                   "`python3 restart_t9.py --restore` resumes them.", file=sys.stderr)
         return 1
+    finally:
+        if hold is not None:
+            finish_hold(hold)
 
 
 if __name__ == "__main__":

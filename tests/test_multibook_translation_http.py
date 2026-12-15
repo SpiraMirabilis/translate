@@ -438,3 +438,41 @@ def test_a_waiting_scrape_start_is_rechecked_at_its_turn(admin_client, stub_runs
     stub_runs.end(a)
     _dispatch()
     assert _pending(admin_client) == [] and stub_runs.running_book_ids() == set()
+
+
+def test_a_hold_keeps_starts_waiting_until_released(admin_client, stub_runs, monkeypatch):
+    """restart_t9.py holds the queue while it drains and restarts: nothing
+    starts — not even with a slot free — and a priority start queued during
+    the hold goes first once it's released."""
+    monkeypatch.setattr(stub_runs, "_max_concurrent", 1)
+    assert _start(admin_client, 1).status_code == 200
+    assert _start(admin_client, 2).status_code == 202            # waiting for the slot
+
+    r = admin_client.post("/api/translate/pending/hold", json={"minutes": 5, "reason": "restart_t9.py"})
+    assert r.status_code == 200 and r.json()["status"] == "held"
+    assert admin_client.get("/api/translate/jobs").json()["hold"]["reason"] == "restart_t9.py"
+    assert admin_client.get("/api/translate/status").json()["start_hold"] is not None
+
+    stub_runs.end(1)                                              # the drain finished
+    _dispatch()
+    assert stub_runs.running_book_ids() == set()                  # held: book 2 keeps waiting
+    third = _start(admin_client, 3, priority=True)                # the resumed run, with priority
+    assert third.status_code == 202
+    assert [p["book_id"] for p in _pending(admin_client)] == [3, 2]
+
+    assert admin_client.delete("/api/translate/pending/hold").status_code == 200
+    _dispatch()
+    assert stub_runs.running_book_ids() == {3}                    # priority first
+    assert admin_client.get("/api/translate/jobs").json()["hold"] is None
+
+
+def test_a_hold_expires_by_itself(admin_client, stub_runs, monkeypatch):
+    import datetime
+    import json
+    from web.services import start_queue as sq
+    from web.services.job_manager import start_queue
+    past = (datetime.datetime.now() - datetime.timedelta(minutes=1)).isoformat(timespec="seconds")
+    with open(sq.HOLD_FILE, "w") as f:
+        json.dump({"until": past, "reason": "a crashed restart"}, f)
+    assert start_queue.held() is None
+    assert _start(admin_client, 1).status_code == 200

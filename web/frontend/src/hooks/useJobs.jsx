@@ -131,6 +131,8 @@ export function JobsProvider({ children }) {
       // Starts waiting for a free slot, in run order (never carries pasted text).
       pending,
       pendingFor: (bookId) => pending.filter((p) => (p.book_id ?? null) === (bookId ?? null)),
+      // {until, reason} while restart_t9.py holds every start, else null.
+      startHold: data?.hold || null,
       prompts: pendingPrompts(jobs),
       maxConcurrent,
       atCapacity: active.length >= maxConcurrent,

@@ -27,7 +27,8 @@ Two uvicorn processes from one factory (`web/app_factory.py`, `create_app(public
   **www.boonnovels.org**. Only `/api/public/*`, `/api/health`, `/simple`, an
   `/api/auth/status` stub and the Library/Reader SPA routes; the vhost proxies wholesale.
 - Restart **both** after backend changes to shared modules (use `restart_t9.py`, which
-  drains running translations). The frontend build only goes live after a restart.
+  holds the start queue, drains running translations and resumes them first). The
+  frontend build only goes live after a restart.
 - `settings_store` reloads settings.json on mtime change, so most settings reach both
   processes live. `deploy/t9_watchdog.py` restarts failing units and can reboot the VM.
 - Comment automod and reply-notification email run in the **public** process (BackgroundTasks).

@@ -467,11 +467,36 @@ async def list_jobs():
         "max_concurrent": _registry.max_concurrent(),
         # Starts waiting for a free slot, in run order.
         "pending": await asyncio.to_thread(_start_queue.list) if _start_queue else [],
+        "hold": _start_queue.held() if _start_queue else None,
     }
 
 
 class PendingPriorityRequest(BaseModel):
     priority: bool
+
+
+class HoldRequest(BaseModel):
+    minutes: int = 15
+    reason: str = ""
+
+
+@router.post("/api/translate/pending/hold")
+def hold_starts(req: HoldRequest = HoldRequest()):
+    """Hold every translation start (restart_t9.py, while it restarts the
+    admin): new starts wait in the queue even with slots free. Expires by
+    itself after `minutes`; post again to extend."""
+    if _start_queue is None:
+        raise HTTPException(status_code=503, detail="No start queue.")
+    return {"status": "held", **_start_queue.hold(req.minutes, req.reason)}
+
+
+@router.delete("/api/translate/pending/hold")
+def release_starts():
+    """End a hold: waiting starts dispatch now, in order."""
+    if _start_queue is None:
+        raise HTTPException(status_code=503, detail="No start queue.")
+    _start_queue.release()
+    return {"status": "released"}
 
 
 @router.delete("/api/translate/pending/{request_id}")
@@ -517,6 +542,7 @@ async def get_status():
         "max_concurrent": _registry.max_concurrent(),
         "pending_book_ids": pending_book_ids,
         "pending_count": len(pending),
+        "start_hold": _start_queue.held() if _start_queue else None,
     }
 
     # Back-compat: single-job clients read these at the top level. Only
