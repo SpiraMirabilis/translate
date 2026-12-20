@@ -119,6 +119,22 @@ def test_lost_claim_rolls_back_save(db):
     assert db.release_queue_item(newer["id"], newer["claimed_at"])
 
 
+def test_released_but_unclaimed_claim_still_completes(db):
+    # A claim handed back to the queue while its worker was still translating
+    # (and not claimed again since) used to fail the save with "no longer
+    # owned by this worker" and stop the run. The worker completes it instead.
+    b = db.create_book("book")
+    db.add_to_queue(b, ["content"])
+    item = db.claim_next_queue_item(b)
+    assert db.release_queue_item(item["id"])
+    db.strict_writes = True
+    db.save_chapter(b, 1, "title", ["content"], ["text"],
+                    before_commit=lambda cursor: db.complete_claim(cursor, item))
+    assert db.get_chapter(book_id=b, chapter_number=1)
+    assert db.get_queue_count(b) == 0
+    assert not db.list_queue(b, include_processing=True)
+
+
 def test_replace(db, admin_client):
     b = db.create_book("book")
     db.save_chapter(b, 1, "first", ["stored"], ["old"])

@@ -1,7 +1,9 @@
 import json
 import os
+import sys
 import datetime
 import socket
+import threading
 from db.results import QueueClaim
 import traceback
 from modules import apply_source_ingest, apply_source_module
@@ -21,6 +23,14 @@ def worker_identity():
     pid_suffix = f":{os.getpid()}"
     host_budget = max(1, 64 - len(pid_suffix))
     return f"{socket.gethostname()[:host_budget]}{pid_suffix}"
+
+
+def _releaser():
+    """Who is releasing a claim: pid, program and thread, for the warning log.
+    A worker that loses its claim mid-chapter fails at save time; this line is
+    how to find out which process took it."""
+    prog = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "?"
+    return f"pid {os.getpid()} ({prog}, thread {threading.current_thread().name})"
 
 
 def _pid_is_alive(pid):
@@ -526,12 +536,40 @@ class QueueRepo:
                 raise
             return False
 
-    @staticmethod
-    def complete_claim(cursor, item):
+    def complete_claim(self, cursor, item):
+        """Retire a finished claim inside the chapter-save transaction.
+
+        If the row was handed back to the queue while this worker still held
+        it (a sweep or a release that misjudged the worker), and nobody has
+        claimed it since, take it back: the translation in hand is for exactly
+        that row, and the save transaction holds the write lock, so no one can
+        claim it in between. Only a row that is gone or held by another claim
+        fails the save.
+        """
         cursor.execute("DELETE FROM queue WHERE id = ? AND status = 'processing' AND claimed_at = ?",
                        (item["id"], item["claimed_at"]))
-        if cursor.rowcount != 1:
-            raise RuntimeError("Queue item is no longer owned by this worker")
+        if cursor.rowcount == 1:
+            return
+        cursor.execute("SELECT status, claimed_at, claimed_by FROM queue WHERE id = ?", (item["id"],))
+        row = cursor.fetchone()
+        if row and (row[0] is None or row[0] == "queued"):
+            # Re-stamp first so the retire_queue_receipt trigger sees a
+            # processing row, exactly as on the normal path.
+            cursor.execute(
+                "UPDATE queue SET status = 'processing', claimed_at = ? "
+                "WHERE id = ? AND (status IS NULL OR status = 'queued')",
+                (item["claimed_at"], item["id"]))
+            cursor.execute("DELETE FROM queue WHERE id = ? AND status = 'processing' AND claimed_at = ?",
+                           (item["id"], item["claimed_at"]))
+            if cursor.rowcount == 1:
+                self.logger.warning(
+                    f"Queue item {item['id']} (book {item.get('book_id')}, ch{item.get('chapter_number')}) "
+                    f"was released while this worker held it; nobody re-claimed it, so the "
+                    f"finished translation completes it")
+                return
+        state = ("deleted" if not row
+                 else f"status={row[0]}, claimed_at={row[1]}, claimed_by={row[2]}")
+        raise RuntimeError(f"Queue item is no longer owned by this worker ({state})")
 
     def release_queue_item(self, queue_id, claimed_at=None):
         """Return a claimed item to the queue (status=queued) after cancel/error."""
@@ -544,7 +582,10 @@ class QueueRepo:
                     (" AND claimed_at = ?" if claimed_at else ""),
                     (queue_id, claimed_at) if claimed_at else (queue_id,),
                 )
-                return cursor.rowcount > 0
+                released = cursor.rowcount > 0
+            if released:
+                self.logger.warning(f"Queue item {queue_id} released back to the queue by {_releaser()}")
+            return released
         except Exception as e:
             self.logger.error(f"Error releasing queue item {queue_id}: {e}")
             if self.strict_writes:
@@ -592,8 +633,9 @@ class QueueRepo:
                         (qid, owners[qid]),
                     )
             if dead:
-                self.logger.info(
-                    f"Re-queued {len(dead)} claim(s) held by dead worker(s): {dead}"
+                self.logger.warning(
+                    f"Re-queued {len(dead)} claim(s) held by dead worker(s) "
+                    f"{sorted({owners[q] for q in dead})}: {dead} — swept by {_releaser()}"
                 )
             return len(dead)
         except Exception as e:
@@ -627,7 +669,7 @@ class QueueRepo:
                         (qid, stamp or ""))
                     n += cursor.rowcount
             if n:
-                self.logger.info(f"Released {n} stale queue claim(s)")
+                self.logger.warning(f"Released {n} stale queue claim(s) — swept by {_releaser()}")
             return n
         except Exception as e:
             self.logger.error(f"Error releasing stale queue claims: {e}")
