@@ -429,6 +429,10 @@ _adj_alt = "|".join(sorted(_EMPHASIS_ADJ, key=len, reverse=True))
 #      fractional prefix ("two or three ke", "a quarter of a ke")
 #   3. a hyphenated/bare fraction directly on the unit ("a quarter-shichen")
 def _build_pattern(unit_names: str) -> re.Pattern:
+    # "a shichen and a half" = 1.5 shichen. Not when the half counts a noun of
+    # its own ("two zhang and a half chi", "a shichen and a half dozen men").
+    half = (r"\s+and\s+a\s+half(?![\w-])(?!\s+(?:" + unit_names
+            + r"|hour|day|month|year|minute|mile|meter|dozen|hundred|thousand|million)s?\b)")
     return re.compile(
         r"(?<!\w)(?:(?<!')|(?=\d))"          # not preceded by word char or apostrophe ('2,000 is fine)
         r"(?<!\d[,.])"                      # nor mid-number: '2,000 must not start at "000"
@@ -459,10 +463,13 @@ def _build_pattern(unit_names: str) -> re.Pattern:
         r"(?:(?P<more>more|" + _adj_alt + r")[\s\-]+)?"  # optional filler ("two more/whole/full shichen")
         r"(?P<unit>" + unit_names + r")"    # unit name
         r"s?"                               # optional plural
+        r"(?P<half>" + half + r")?"         # trailing half ("two shichen and a half")
         # Possessive ("half a zhuxiang's time"), either apostrophe. Captured so
         # the conversion can carry it onto its output (_convert_possessive).
         r"(?P<poss>['’]s(?![\w'’]))?"
-        r"(?!\s*\()"                        # negative lookahead: not already annotated
+        # Negative lookahead: not already annotated. The half is repeated here so
+        # "three li and a half (1.75 km)" can't match again by giving it back.
+        r"(?!(?:\s+and\s+a\s+half)?\s*\()"
         # Nor by a word char or apostrophe. A curly ’ is also a closing quote, so
         # only ’ + letter is excluded — that one is a possessive this match gave
         # back to the annotation check above ("ten li’s (5 km)").
@@ -491,6 +498,87 @@ def _build_bare_pattern(unit_names: str) -> re.Pattern:
     )
 
 
+# Ordinal on an hour unit: "in the third shichen" is around the sixth hour, not
+# the third. The bare pattern used to swallow these and swap only the word
+# (第三个时辰 -> "the third hour", book 177 ch198).
+_ORDINALS = {
+    w: n for n, w in enumerate(
+        ("first second third fourth fifth sixth seventh eighth ninth tenth eleventh "
+         "twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth "
+         "nineteenth").split(), start=1)
+}
+_TENS_ORDINALS = {w[:-1] + "ieth": n for w, n in _TENS.items()}
+_ORDINAL_WORDS = {n: w for w, n in {**_ORDINALS, **_TENS_ORDINALS}.items()}
+
+_ordinal = (
+    r"(?:\d+(?:st|nd|rd|th)"
+    r"|(?:(?:" + "|".join(_TENS) + r")[\s\-])?(?:" + "|".join(_ORDINALS) + r")"
+    r"|" + "|".join(_TENS_ORDINALS) + r")"
+)
+
+
+def _build_ordinal_pattern(unit_names: str) -> re.Pattern:
+    return re.compile(
+        # Not the denominator of a fraction ("one-third shichen", "two thirds").
+        r"(?<!['’\w\-])(?<!\bone\s)"
+        r"(?P<ord>" + _ordinal + r")[\s\-]+"
+        r"(?P<ordhalf>half[\s\-]+)?"
+        r"(?P<unit>" + unit_names + r")"
+        r"(?!\s*\()(?!\w|['’](?!s\b)\w)",
+        re.IGNORECASE
+    )
+
+
+# A rate or interval on an hour unit: "one stone per shichen" is one every two
+# hours. The bare pattern made it "per hour", doubling the rate.
+def _build_interval_pattern(unit_names: str) -> re.Pattern:
+    return re.compile(
+        r"(?<!['’\w\-])(?P<every>every|each|per)\s+"
+        r"(?P<unit>" + unit_names + r")"
+        r"(?!\s*\()(?!['’\w\-])",
+        re.IGNORECASE
+    )
+
+
+# Not an interval: "every day, every shichen", "peace in every shichen", "with
+# every shichen that passed", "each shichen was divided in two". There the
+# shichen is just "hour", which the bare pattern supplies.
+_NOT_INTERVAL_BEFORE_RE = re.compile(
+    r"(?:\b(?:every|each)\s+[\w\-]+(?:\s*,)?(?:\s+and)?"
+    r"|\b(?:in|of|with|to|for|at|during|through|throughout))\s+$", re.IGNORECASE)
+_NOT_INTERVAL_AFTER_RE = re.compile(
+    r"\s*,?\s*(?:and\s+)?(?:every|each)\b"
+    r"|\s+(?:of|that|is|was|has|had|counts|counted|matters|mattered|felt|seemed)\b",
+    re.IGNORECASE)
+
+
+def _is_interval(match: re.Match) -> bool:
+    if match.group("every").lower() == "per":
+        return True
+    s = match.string
+    return not (_NOT_INTERVAL_BEFORE_RE.search(s[:match.start()])
+                or _NOT_INTERVAL_AFTER_RE.match(s, match.end()))
+
+
+def _parse_ordinal(text: str) -> int:
+    text = text.lower()
+    if text[0].isdigit():
+        return int(re.match(r"\d+", text).group(0))
+    if text in _TENS_ORDINALS:
+        return _TENS_ORDINALS[text]
+    words = re.split(r"[\s\-]+", text)
+    return _ORDINALS[words[-1]] + (_TENS[words[0]] if len(words) > 1 else 0)
+
+
+def _format_ordinal(n: int, digits: bool) -> str:
+    if digits or n >= 100:
+        suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+        return f"{n}{suffix}"
+    if n in _ORDINAL_WORDS:
+        return _ORDINAL_WORDS[n]
+    return f"{_WORD_TENS[n // 10]}-{_ORDINAL_WORDS[n % 10]}"
+
+
 class _UnitSet:
     """One language's units and the patterns compiled from them."""
 
@@ -500,6 +588,11 @@ class _UnitSet:
         self.pattern = _build_pattern(_unit_alternation(units))
         bare = [n for n, u in units.items() if u.action == "replace" and u.unit == "hour"]
         self.bare_pattern = _build_bare_pattern(_unit_alternation(bare)) if bare else None
+        scaled = [n for n in bare if units[n].value != 1.0]
+        self.ordinal_pattern = (
+            _build_ordinal_pattern(_unit_alternation(scaled)) if scaled else None)
+        self.interval_pattern = (
+            _build_interval_pattern(_unit_alternation(scaled)) if scaled else None)
         # The earthly-branch clock ("third ke of the wu hour") and qualified
         # ke ("every ke") are the Chinese time system; they run only for a
         # table that carries it.
@@ -969,7 +1062,7 @@ def _swap_unit_word(match: re.Match, base_unit: str, *, singular: bool) -> str:
         if m.group(1)[:1].isupper():
             want = want.capitalize()
         head = head[:m.start(1)] + want + m.group(2)
-    return head + _match_case(match.group("unit"), label)
+    return head + _match_case(match.group("unit"), label) + (match.group("half") or "")
 
 
 def _is_compound_adjective(match: re.Match, art: Optional[str],
@@ -1073,6 +1166,8 @@ def _convert_match(match: re.Match, uset: _UnitSet) -> str:
     base_value, base_unit, action, numeral = (
         unit_info.value, unit_info.unit, unit_info.action, unit_info.numeral)
 
+    half_str = gd.get("half") or ""
+
     # ── Vague quantifier path ("several shichen" -> "several hours") ──
     # Only for hour-based replace units; anything else is left untouched so we
     # don't misstate magnitude ("several jiazi", "several ke") or try to annotate
@@ -1089,12 +1184,12 @@ def _convert_match(match: re.Match, uset: _UnitSet) -> str:
             return full
         vague_norm = re.sub(r"\s+", " ", vague_str.strip())
         if base_unit == "hour":
-            return _match_case(full, f"{vague_norm} {base_unit}s")
+            return _match_case(full, f"{vague_norm} {base_unit}s") + half_str
         # The ke is a quarter hour, so a vague count of them is a vague count
         # of quarter hours ("how many ke" -> "how many quarter hours"); the
         # magnitude needs no scaling. Before this they were left as pinyin.
         if base_unit == "minute" and base_value == 15:
-            return _match_case(full, f"{vague_norm} quarter hours")
+            return _match_case(full, f"{vague_norm} quarter hours") + half_str
         return full
 
     # ── Determine the numeric quantity ──
@@ -1127,6 +1222,9 @@ def _convert_match(match: re.Match, uset: _UnitSet) -> str:
                 return full
             number *= frac_mult
 
+    if half_str:
+        number += 0.5
+
     # ── One-to-one units (gongli = km, gongjin = kg): swap the word only ──
     # The count needs no arithmetic, so it stays exactly as written: "6,432
     # gongjin" -> "6,432 kilograms", "a thousand gongjin" -> "a thousand
@@ -1134,6 +1232,7 @@ def _convert_match(match: re.Match, uset: _UnitSet) -> str:
     if one_to_one:
         return _swap_unit_word(match, base_unit, singular=(
             number == 1.0
+            or (half_str and number == 1.5)
             or (number < 1.0 and not any(c.isdigit() for c in num_str))))
 
     # ── Emphasis modifier ("a full …", "another …", "the whole …") ──
@@ -1266,6 +1365,35 @@ def _convert_match(match: re.Match, uset: _UnitSet) -> str:
     else:
         # Default: annotate — leaves the original phrase untouched
         return f"{full} ({formatted} {final_unit})"
+
+
+def _convert_ordinal_match(match: re.Match, uset: _UnitSet) -> str:
+    """"the third shichen" -> "the sixth hour"; "the second half shichen" ->
+    "the second hour". The first one is the opening span rather than a mark on
+    the clock, so it reads "the first two hours"."""
+    full = match.group(0)
+    unit_info = uset.lookup(match.group("unit"))
+    if unit_info is None:
+        return full
+    n = _parse_ordinal(match.group("ord"))
+    size = unit_info.value * (0.5 if match.group("ordhalf") else 1)
+    if n < 1 or not float(size).is_integer():
+        return full
+    digits = match.group("ord")[0].isdigit()
+    if n == 1 and size > 1:
+        out = (f"{_format_ordinal(1, digits)} {_number_to_words(size)} {unit_info.unit}s")
+    else:
+        out = f"{_format_ordinal(int(n * size), digits)} {unit_info.unit}"
+    return _match_case(full, out)
+
+
+def _convert_interval_match(match: re.Match, uset: _UnitSet) -> str:
+    """"every shichen" / "per shichen" -> "every two hours"."""
+    full = match.group(0)
+    unit_info = uset.lookup(match.group("unit"))
+    if unit_info is None:
+        return full
+    return _match_case(full, f"every {_number_to_words(unit_info.value)} {unit_info.unit}s")
 
 
 def _convert_bare_match(match: re.Match, uset: _UnitSet) -> str:
@@ -1624,12 +1752,14 @@ def convert_units(lines: List[str], cleaning_model: Optional[str] = None,
 
     # Pass 1: Collect all matches across all lines. Precedence (highest first):
     #   1. point-in-time expressions (_POINT_RE) — "third ke of the wu hour"
-    #   2. quantity-bearing spans (uset.pattern)  — "two shichen"
-    #   3. bare units (uset.bare_pattern)         — "the appointed shichen"
+    #   2. ordinals (uset.ordinal_pattern)        — "the third shichen"
+    #   3. intervals (uset.interval_pattern)      — "every shichen"
+    #   4. quantity-bearing spans (uset.pattern)  — "two shichen"
+    #   5. bare units (uset.bare_pattern)         — "the appointed shichen"
     # Lower-precedence matches are dropped where they overlap a higher one, so a
     # phrase is handled exactly once.
     all_matches = []  # List of (line_idx, match_obj, match_id)
-    match_kind: dict = {}  # match_id -> "point" | "main" | "bare"
+    match_kind: dict = {}  # match_id -> "point" | "ordinal" | "interval" | "main" | "bare" | "keq"
     for line_idx, line in enumerate(lines):
         point_spans = []
         for match in (_POINT_RE.finditer(line) if uset.chinese_time else ()):
@@ -1641,10 +1771,27 @@ def convert_units(lines: List[str], cleaning_model: Optional[str] = None,
             match_kind[len(all_matches)] = "point"
             all_matches.append((line_idx, match, len(all_matches)))
 
+        for match in (uset.ordinal_pattern.finditer(line) if uset.ordinal_pattern else ()):
+            if any(s < match.end() and match.start() < e for s, e in point_spans):
+                continue
+            if _name_rejects(match):
+                continue
+            point_spans.append((match.start(), match.end()))
+            match_kind[len(all_matches)] = "ordinal"
+            all_matches.append((line_idx, match, len(all_matches)))
+        for match in (uset.interval_pattern.finditer(line) if uset.interval_pattern else ()):
+            if any(s < match.end() and match.start() < e for s, e in point_spans):
+                continue
+            if _name_rejects(match) or not _is_interval(match):
+                continue
+            point_spans.append((match.start(), match.end()))
+            match_kind[len(all_matches)] = "interval"
+            all_matches.append((line_idx, match, len(all_matches)))
+
         main_spans = []
         for match in uset.pattern.finditer(line):
             if any(s < match.end() and match.start() < e for s, e in point_spans):
-                continue  # part of a point-in-time expression; skip
+                continue  # part of a point-in-time or ordinal expression; skip
             if _strict_rejects(match, uset):
                 continue  # the English word ("a ping", "ping-pong"), not the unit
             if _name_rejects(match):
@@ -1690,7 +1837,7 @@ def convert_units(lines: List[str], cleaning_model: Optional[str] = None,
         # leaving ~30 durations as pinyin across book 106 even after
         # unit_cleaning_prompt.txt was told 'ke' is genuine.
         def _needs_classifier(m):
-            if match_kind.get(m[2]) in ("point", "keq"):
+            if match_kind.get(m[2]) in ("point", "ordinal", "interval", "keq"):
                 return False
             unit_text = m[1].groupdict().get("unit") or ""
             info = uset.lookup(unit_text)
@@ -1722,6 +1869,11 @@ def convert_units(lines: List[str], cleaning_model: Optional[str] = None,
                 # Only text before this match changes, and matches are applied
                 # right to left, so earlier offsets stay valid.
                 prefix, replacement = _drop_indefinite_before_point(prefix, replacement)
+            elif kind == "ordinal":
+                replacement = _convert_ordinal_match(match, uset)
+                prefix = _agree_indefinite_before(prefix, replacement)
+            elif kind == "interval":
+                replacement = _convert_interval_match(match, uset)
             elif kind == "bare":
                 replacement = _convert_bare_match(match, uset)
             elif kind == "keq":

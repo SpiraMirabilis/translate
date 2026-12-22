@@ -239,7 +239,13 @@ the other languages' patterns.
 - Scales: kg → t ≥1000, m² → ha ≥10,000, L → m³ ≥1000 and → mL <1.
 - `units.json` is re-read on mtime change (a broken edit keeps the previous table and
   logs); the Settings editor validates with `parse_units` before saving.
-- Covered by `tests/test_unit_converter_languages.py`.
+- **Ordinals scale** on hour units ("the third shichen" → "the sixth hour"; the first is a
+  span, "the first two hours"), and a trailing half is part of the count ("a shichen and a
+  half" → "three hours", "three li and a half (1.75 km)"). Before 2026-12-22 the ordinal fell
+  to the bare-unit path ("third hour") and the half was dropped ("two hours and a half").
+- **Intervals scale** too: "every/each/per shichen" → "every two hours". Figurative uses
+  ("every day, every shichen", "in every shichen") stay "every hour" (`_is_interval`).
+- Covered by `tests/test_unit_converter_languages.py` and `tests/test_unit_converter_ordinals.py`.
 
 ## 529 "Overloaded" retry
 When a provider returns a transient 529 "Overloaded" (the Claude Code CLI prints `API Error: 529 Overloaded`; the Anthropic SDK raises with status 529), the translation engine no longer treats it as a JSON-parse failure. Instead it waits a configurable interval and retries — looping until the service recovers, **without** consuming the per-chunk retry budget (which is reserved for genuine parse/connection errors).
