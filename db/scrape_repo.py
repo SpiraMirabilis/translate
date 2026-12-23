@@ -145,6 +145,22 @@ class ScrapeRepo:
             r["have_max"] = max(heads) if heads else None
         return rows
 
+    def completed_books_short_of_source(self, book_id: int = None) -> set:
+        """IDs of completed books whose last source TOC runs well past our
+        highest chapter: by over 10% of the TOC and at least 25 entries. The
+        margin is for notices and afterwords, which the TOC counts too (B106
+        has 45 of them in 732 entries and is fully translated)."""
+        sql = ("SELECT t.id FROM (SELECT b.id, s.toc_count, "
+               "COALESCE((SELECT MAX(c.chapter_number) FROM chapters c WHERE c.book_id = b.id), 0) AS have "
+               "FROM books b JOIN book_scrape s ON s.book_id = b.id "
+               "WHERE b.status = 'completed' AND s.toc_count IS NOT NULL"
+               + (" AND b.id = ?" if book_id is not None else "") + ") t "
+               "WHERE t.toc_count - t.have >= 25 AND (t.toc_count - t.have) * 10 > t.toc_count")
+        with self._conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, (book_id,) if book_id is not None else ())
+            return {row[0] for row in cursor.fetchall()}
+
     def max_translated_chapter(self, book_id: int):
         with self._conn() as conn:
             cursor = conn.cursor()

@@ -375,6 +375,20 @@ def _nu_alias(book) -> str | None:
     return nu
 
 
+def _unfinished_books(book_id: int = None) -> set:
+    """Book ids whose translation isn't done: new chapters still queued, or
+    (completed books) a source TOC that runs well past our last chapter."""
+    return _db.books_awaiting_translation(book_id) | _db.completed_books_short_of_source(book_id)
+
+
+def public_status(book: dict, unfinished) -> str:
+    """The status readers see. books.status describes the original, so a
+    completed book shows as ongoing while its translation is `unfinished`
+    (a set from _unfinished_books)."""
+    status = book.get("status") or "ongoing"
+    return "ongoing" if status == "completed" and book["id"] in unfinished else status
+
+
 def public_book_list(sort: str = 'popular') -> dict:
     """The Library payload, `{"books": [...]}` — public books, public fields.
 
@@ -386,6 +400,7 @@ def public_book_list(sort: str = 'popular') -> dict:
     books = _db.list_books(order_by=_REPO_SORT.get(sort, sort))
     latest = _db.latest_published_chapters()
     recent = _recent_views()
+    unfinished = _unfinished_books()
     # Return only public-facing fields, filtered to public books
     out = []
     for b in books:
@@ -411,7 +426,7 @@ def public_book_list(sort: str = 'popular') -> dict:
             # Public counts/dates exclude drafts and not-yet-due scheduled chapters
             "chapter_count": b.get("published_chapter_count", 0),
             "total_source_chapters": b.get("total_source_chapters"),
-            "status": b.get("status", "ongoing"),
+            "status": public_status(b, unfinished),
             "source_language": b.get("source_language"),
             "tags": b.get("tags") or [],
             "created_date": b.get("created_date"),
@@ -454,7 +469,7 @@ def shape_public_book(book: dict) -> dict:
         "cover_thumb_url": cover_thumb_url,
         "source_language": book.get("source_language"),
         "total_source_chapters": book.get("total_source_chapters"),
-        "status": book.get("status", "ongoing"),
+        "status": public_status(book, _unfinished_books(book["id"])),
         "view_count": book.get("view_count", 0),
         "tags": book.get("tags") or [],
     }

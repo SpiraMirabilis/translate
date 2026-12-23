@@ -46,6 +46,51 @@ def test_public_books_served(pub_client, public_book):
     assert any(b["id"] == public_book for b in resp.json()["books"])
 
 
+def test_completed_book_shows_ongoing_while_chapters_are_queued(pub_client, db, public_book):
+    def shown():
+        listed = {b["id"]: b for b in pub_client.get("/api/public/books").json()["books"]}
+        detail = pub_client.get(f"/api/public/books/{public_book}").json()
+        assert listed[public_book]["status"] == detail["status"]
+        return detail["status"]
+
+    db.update_book(public_book, status="completed")
+    assert shown() == "completed"
+    # Redoing a chapter readers already have doesn't reopen the book.
+    db.add_to_queue(book_id=public_book, content=["原文"], title="第1章", chapter_number=1,
+                    retranslation_reason="redo")
+    assert shown() == "completed"
+    db.add_to_queue(book_id=public_book, content=["正文"], title="第2章", chapter_number=2)
+    assert shown() == "ongoing"
+    assert db.get_book(book_id=public_book)["status"] == "completed"
+    # Still ongoing while the last chapter is being translated.
+    db.clear_queue(public_book)
+    assert shown() == "completed"
+    db.add_to_queue(book_id=public_book, content=["正文"], title="第2章", chapter_number=2)
+    assert db.claim_next_queue_item(book_id=public_book, worker_id="w")
+    assert db.get_queued_book_ids() == []
+    assert shown() == "ongoing"
+    # Other statuses are shown as they are.
+    db.update_book(public_book, status="hiatus")
+    assert shown() == "hiatus"
+
+
+@pytest.mark.parametrize("have,toc,expected", [
+    (100, 400, "ongoing"),     # source runs far past us, nothing queued
+    (687, 732, "completed"),   # 45 notices, under 10%
+    (100, 120, "completed"),   # under 25 entries
+    (400, 400, "completed"),
+])
+def test_completed_book_shows_ongoing_when_far_short_of_the_source(pub_client, db, have, toc, expected):
+    book_id = db.create_book("Short Book", author="A")
+    db.save_chapter(book_id=book_id, chapter_number=have, untranslated_content=["x"],
+                    translated_content=["Chapter", "y"], title="T")
+    db.update_book(book_id, status="completed")
+    db.update_book_scrape(book_id, toc_count=toc)
+    listed = {b["id"]: b for b in pub_client.get("/api/public/books").json()["books"]}
+    assert listed[book_id]["status"] == expected
+    assert pub_client.get(f"/api/public/books/{book_id}").json()["status"] == expected
+
+
 def test_public_books_carry_source_language(pub_client, db):
     book_id = db.create_book("Korean Book", author="A", source_language="ko")
     db.save_chapter(book_id=book_id, chapter_number=1,

@@ -840,6 +840,22 @@ class QueueRepo:
             self.logger.error(f"Error getting queued book ids: {e}")
             return []
 
+    def books_awaiting_translation(self, book_id=None):
+        """The set of book IDs with new chapters still in the queue, claimed
+        ones included. Retranslations (rows with a reason) don't count: the
+        reader already has those chapters."""
+        sql = ("SELECT DISTINCT book_id FROM queue "
+               "WHERE (retranslation_reason IS NULL OR retranslation_reason = '')")
+        try:
+            with self._conn() as conn:
+                cursor = conn.cursor()
+                cursor.execute(sql + (" AND book_id = ?" if book_id is not None else ""),
+                               (book_id,) if book_id is not None else ())
+                return {row[0] for row in cursor.fetchall()}
+        except Exception as e:
+            self.logger.error(f"Error getting books awaiting translation: {e}")
+            return set()
+
     def get_next_queued_book_ids(self):
         """Distinct book IDs with claimable items, in queue order.
 

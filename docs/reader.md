@@ -93,6 +93,11 @@ unit-tested) and the parts live in `components/library/` (`BookCard`, `BookShelf
 - **Default view is shelves**: Continue reading (from the `reader-progress` localStorage
   entry, both shapes), Recently updated (48 h), New this month (31 d), Editor's choice,
   then the full grid with the chosen sort. Any search/filter collapses to one result grid.
+- **Status shown to readers** (`public.public_status`): `books.status` describes the original,
+  so a `completed` book is served as `ongoing` while new chapters are still in its queue
+  (retranslations don't count), or while the last source TOC runs past our highest chapter by
+  more than 10% and at least 25 entries (the margin is for notices and afterwords). Library, filter, book page and inlined shells all follow; the
+  admin pages show the stored status.
 - **Filters are URL state**: `?q=…&tag=a,b&status=completed&lang=korean`. `tag` is
   comma-joined and AND-ed; the old single `?tag=` deep link still works. Status
   "ongoing" includes `ongoing-trial`. `/` focuses the search box.
