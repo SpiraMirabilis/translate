@@ -152,7 +152,9 @@ job at a time**, so t9 owns the lane:
 - **Supported sites come from the scraper** (`GET /supported_sites`, a sorted array of
   domains), re-read daily by the worker into `logs/scraper_sites.json` (last good list
   kept on failure, retried hourly; Scraping page → Refresh = `POST
-  /api/scrape/sites/refresh`). The sweep skips books on unlisted sites. A **newly
+  /api/scrape/sites/refresh`). The sweep skips books on unlisted sites, and books whose status is
+  `completed` whatever their mode (since 2026-12-23; the mode is kept, so setting the book
+  back to ongoing resumes the checks, and manual checks and running catch-ups still work). A **newly
   listed** site onboards its unlinked, unfinished books with a read-only TOC check
   (`reason="onboard"`, priority 35 — after catch-ups, before backfills); title matches
   link themselves, modes stay off. The first read ever onboards nothing. The rollout

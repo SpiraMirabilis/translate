@@ -1046,7 +1046,7 @@ class ScrapeEngine:
         """Queue a TOC check per book once per sweep slot (scrape_sweep_hours).
         The slot is the latest of today's hours already passed; before the
         first one nothing fires, and a slot missed while the worker was down
-        is covered by the next one."""
+        is covered by the next one. Completed books are skipped."""
         now = self.clock()
         passed = [h for h in sweep_hours() if h <= now.hour]
         if not passed:
@@ -1060,6 +1060,10 @@ class ScrapeEngine:
         queued = 0
         for b in self.db.list_book_scrapes():
             if b["mode"] not in ("queue", "auto") or not b.get("source_url"):
+                continue
+            # A completed series gets no new chapters; the mode stays set, so
+            # reopening the book resumes the checks. Manual checks still run.
+            if b.get("book_status") == "completed":
                 continue
             # A site the scraper doesn't service would only fail and burn a
             # lane slot; the book comes back the day its site is listed.

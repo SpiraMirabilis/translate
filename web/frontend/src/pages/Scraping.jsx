@@ -213,6 +213,7 @@ export default function Scraping() {
                           : b.last_error ? <span className="text-rose-300/80 truncate block" title={b.last_error}>{b.last_error}</span>
                             : b.warnings ? <span className="text-amber-300/80 truncate block" title={b.warnings}>⚠ {b.warnings}</span>
                             : b.site_supported === false ? <span className="text-slate-500">site not supported by the scraper</span>
+                            : b.book_status === 'completed' && b.mode !== 'off' ? <span className="text-slate-500">completed — no scheduled checks</span>
                             : !b.linked ? <span className="text-slate-500">not linked</span>
                               : <span className="text-slate-500">ok</span>}
                     </td>

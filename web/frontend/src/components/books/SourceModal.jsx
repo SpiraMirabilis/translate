@@ -165,6 +165,13 @@ export default function SourceModal({ bookId, onClose }) {
               </div>
             )}
 
+            {data.book_status === 'completed' && form.mode !== 'off' && (
+              <div className="px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm text-slate-300">
+                This series is marked completed, so the scheduled check skips it. You can still check it by hand;
+                set the book back to ongoing to resume scheduled checks.
+              </div>
+            )}
+
             {state.hold_reason && (
               <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-700/50 text-sm text-amber-200 flex gap-3 items-start">
                 <AlertTriangle size={15} className="mt-0.5 shrink-0" />

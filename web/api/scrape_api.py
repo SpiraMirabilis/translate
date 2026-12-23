@@ -186,6 +186,7 @@ def get_book_scrape(book_id: int):
     return {
         "book_id": book_id,
         "source_url": book.get("source_url"),
+        "book_status": book.get("status"),
         "source_title": book.get("source_title"),
         # Every source row (primary first, confirmed alternates, then search
         # candidates and rejected ones) without their stored TOCs.

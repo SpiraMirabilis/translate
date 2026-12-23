@@ -737,6 +737,23 @@ def test_unreachable_sites_endpoint_keeps_the_last_list(db, book):
     assert scraper.sites_calls == calls  # waits out the retry interval
 
 
+@pytest.mark.parametrize("mode", ["queue", "auto"])
+def test_sweep_skips_completed_books(db, book, mode):
+    engine = make_engine(db, FakeScraper([entry(1)]))
+    db.update_book(book, status="completed")
+    db.update_book_scrape(book, mode=mode)
+    assert engine.schedule_sweep() == 0
+    assert db.list_scrape_tasks(book_id=book) == []
+    assert db.get_book_scrape(book)["mode"] == mode
+
+    # A manual check still runs, and reopening the book resumes the sweep.
+    scrape_sync.enqueue_check(db, book)
+    drain(engine)
+    assert [t["reason"] for t in db.list_scrape_tasks(book_id=book)] == ["manual"]
+    db.update_book(book, status="ongoing")
+    assert engine.schedule_sweep() == 1
+
+
 def test_site_supported_matches_subdomains():
     assert scrape_sync.site_supported("https://www.twkan.com/book/1.html", ["twkan.com"])
     assert scrape_sync.site_supported("https://m.twkan.com/book/1.html", ["twkan.com"])
