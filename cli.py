@@ -472,6 +472,7 @@ class CommandLineInterface(UserInterface):
             # Get book_id filter if provided
             filter_book_id = args.book_id if args.book_id else None
 
+            self.entity_manager.recover_translation_claims()
             # Atomically claim so a concurrent web worker can't take the same row.
             queue_item = self.entity_manager.claim_next_queue_item(
                 book_id=filter_book_id)

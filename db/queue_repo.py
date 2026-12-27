@@ -592,6 +592,21 @@ class QueueRepo:
                 raise
             return False
 
+    def recover_translation_claims(self):
+        """Run only when starting a translation worker with host PID visibility.
+
+        A scraper or reporting process may share our hostname but run in a
+        separate PID namespace. Neither sweep is safe on ordinary DB open.
+        """
+        try:
+            self.release_dead_worker_claims(include_self=(os.getpid() == 1))
+        except Exception as e:
+            self.logger.warning(f"Dead worker claim release skipped: {e}")
+        try:
+            self.release_stale_queue_claims()
+        except Exception as e:
+            self.logger.warning(f"Stale queue claim release skipped: {e}")
+
     def release_dead_worker_claims(self, include_self: bool = False):
         """Re-queue items whose claiming process is gone.
 

@@ -245,6 +245,29 @@ class TestDeadWorkerClaims:
             cur = conn.cursor()
             cur.execute("UPDATE queue SET claimed_by = ? WHERE id = ?", (owner, queue_id))
 
+    def test_scraper_status_preserves_invisible_worker(self, db, book, monkeypatch, capsys):
+        import config
+        import logger
+        import scrape_worker
+
+        db.add_to_queue(book, ["a"], title="1", chapter_number=1)
+        item = db.claim_next_queue_item()
+        # Same hostname, separate PID namespace. Exercise both startup sweeps.
+        with db._conn() as conn:
+            conn.cursor().execute(
+                "UPDATE queue SET claimed_at = '2000-01-01 00:00:00' WHERE id = ?", (item["id"],)
+            )
+        monkeypatch.setattr("db.queue_repo._pid_is_alive", lambda pid: False)
+        monkeypatch.setattr(config, "TranslationConfig", lambda: db.config)
+        monkeypatch.setattr(logger, "Logger", lambda cfg: db.logger)
+        assert scrape_worker.main(["--status"]) == 0
+        assert "lane: idle" in capsys.readouterr().out
+        assert db.get_queue_count() == 0
+
+        # A translation worker with PID visibility still recovers abandoned work.
+        db.recover_translation_claims()
+        assert db.claim_next_queue_item()["id"] == item["id"]
+
     def test_dead_pid_claim_is_requeued(self, db, book):
         import socket
 

@@ -99,6 +99,7 @@ def _bind_app_services(ctx: dict, config=None, logger=None):
     health.init(entity_manager)
 
     if not public_only:
+        entity_manager.recover_translation_claims()
         # Admin machinery — translation engine, job manager, module hooks.
         # Imported lazily so the public process never loads any of it.
         from translation_engine import TranslationEngine
