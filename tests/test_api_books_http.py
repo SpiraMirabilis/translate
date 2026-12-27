@@ -99,6 +99,24 @@ class TestBooksCrud:
         resp = admin_client.put(f"/api/books/{book_id}", json={"source_urls": ["not a url"]})
         assert resp.status_code == 400
 
+    def test_original_url_round_trip(self, admin_client):
+        book_id = _create_book(admin_client, title="Orig Book", original_url="book.qidian.com/info/1/")
+        assert admin_client.get(f"/api/books/{book_id}").json()["original_url"] == "https://book.qidian.com/info/1/"
+        assert admin_client.put(f"/api/books/{book_id}", json={"original_url": "not a url"}).status_code == 400
+        admin_client.put(f"/api/books/{book_id}", json={"original_url": ""})
+        assert admin_client.get(f"/api/books/{book_id}").json()["original_url"] is None
+
+    def test_original_url_cannot_also_be_a_source(self, admin_client):
+        resp = admin_client.post("/api/books", json={
+            "title": "Overlap", "source_urls": ["https://twkan.com/book/1.html"],
+            "original_url": "twkan.com/book/1.html"})
+        assert resp.status_code == 400
+        assert not any(b["title"] == "Overlap" for b in admin_client.get("/api/books").json()["books"])
+
+        book_id = _create_book(admin_client, title="Overlap 2", original_url="https://www.qidian.com/book/1/")
+        resp = admin_client.put(f"/api/books/{book_id}", json={"source_urls": ["qidian.com/book/1/"]})
+        assert resp.status_code == 400 and "original publication" in resp.json()["detail"]
+
     def test_nu_title_round_trip(self, admin_client):
         book_id = _create_book(admin_client, title="NU Book", nu_title="Mirror of the Emperor God")
         assert admin_client.get(f"/api/books/{book_id}").json()["nu_title"] == "Mirror of the Emperor God"

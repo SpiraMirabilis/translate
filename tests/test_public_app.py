@@ -729,3 +729,36 @@ def test_geoblock_message_placeholders(pub_client, monkeypatch):
         assert geoblock.message() == geoblock.DEFAULT_MESSAGE
     finally:
         settings_store.update({"geoblock_countries": "", "geoblock_message": ""})
+
+
+def test_book_payload_lists_the_original_and_confirmed_sources(pub_client, public_book, db, monkeypatch):
+    import scrape_sync
+    monkeypatch.setattr(scrape_sync, "setting", lambda k: {"scrape_enabled": False}.get(k))
+    url = f"/api/public/books/{public_book}"
+    body = pub_client.get(url).json()
+    assert body["original_url"] is None and body["sources"] == []
+
+    db.update_book(public_book, source_urls=["https://twkan.com/book/1.html", "www.69shuba.com/book/2/"],
+                   original_url="www.qidian.com/book/123/")
+    cand = db.add_book_source(public_book, "https://candidate.example/book/9")   # never public
+    assert cand
+    body = pub_client.get(url).json()
+    assert body["original_url"] == "https://www.qidian.com/book/123/"
+    assert body["original_site"] == "qidian.com"
+    assert body["sources"] == [{"url": "https://twkan.com/book/1.html", "site": "twkan.com"},
+                               {"url": "https://www.69shuba.com/book/2/", "site": "69shuba.com"}]
+
+    db.update_book(public_book, is_original=True)
+    body = pub_client.get(url).json()
+    assert body["original_url"] is None and body["sources"] == []
+
+
+def test_source_changes_purge_the_book_page(db, monkeypatch):
+    import scrape_sync
+    monkeypatch.setattr(scrape_sync, "setting", lambda k: {"scrape_enabled": False}.get(k))
+    book_id = db.create_book("Purge Book")
+    purged = []
+    monkeypatch.setattr(db, "enqueue_book_purge", lambda b: purged.append(b))
+    db.update_book(book_id, original_url="https://www.qidian.com/book/1/")
+    db.update_book(book_id, source_urls=["https://twkan.com/book/1.html"])
+    assert purged == [book_id, book_id]

@@ -248,7 +248,8 @@ class BooksRepo:
                 SELECT id, title, author, language, description, created_date, modified_date,
                     source_language, target_language, cover_image, categories, is_public,
                     total_source_chapters, status, comments_enabled, source_url, notes,
-                    view_count, trad_to_simp, tags, modules, is_original, source_title, nu_title
+                    view_count, trad_to_simp, tags, modules, is_original, source_title, nu_title,
+                    original_url
                 FROM books
                 WHERE id = ?
                 ''', (book_id,))
@@ -257,7 +258,8 @@ class BooksRepo:
                 SELECT id, title, author, language, description, created_date, modified_date,
                     source_language, target_language, cover_image, categories, is_public,
                     total_source_chapters, status, comments_enabled, source_url, notes,
-                    view_count, trad_to_simp, tags, modules, is_original, source_title, nu_title
+                    view_count, trad_to_simp, tags, modules, is_original, source_title, nu_title,
+                    original_url
                 FROM books
                 WHERE title = ?
                 ''', (title,))
@@ -299,6 +301,7 @@ class BooksRepo:
                 "is_original": bool(row[21]) if len(row) > 21 and row[21] is not None else False,
                 "source_title": row[22] if len(row) > 22 else None,
                 "nu_title": row[23] if len(row) > 23 else None,
+                "original_url": row[24] if len(row) > 24 else None,
             }
             # Confirmed sources, primary first. A book whose source_url has no
             # book_sources row yet (written before migration 47 reached this
@@ -350,6 +353,8 @@ class BooksRepo:
             from db.sources_repo import clean_source_urls
             source_list = clean_source_urls(kwargs.pop('source_urls'))
             kwargs['source_url'] = source_list[0] if source_list else None
+        if 'original_url' in kwargs or 'source_url' in kwargs:
+            self._check_original_not_a_source(book_id, kwargs, source_list)
         module_trigger = ('modules' in kwargs) or ('source_url' in kwargs)
         if module_trigger:
             module_task_runner.claim(book_id, "module change")
@@ -378,7 +383,7 @@ class BooksRepo:
                             'target_language', 'modified_date', 'cover_image', 'is_public',
                             'total_source_chapters', 'status', 'comments_enabled',
                             'source_url', 'notes', 'trad_to_simp', 'tags', 'modules',
-                            'is_original', 'source_title', 'nu_title']:
+                            'is_original', 'source_title', 'nu_title', 'original_url']:
                         set_clause.append(f"{key} = ?")
                         if key in ('is_public', 'comments_enabled', 'is_original'):
                             values.append(int(bool(value)))
@@ -393,6 +398,9 @@ class BooksRepo:
                             values.append(json.dumps(value) if value else None)
                         elif key in ('source_title', 'nu_title'):
                             values.append((value or '').strip() or None)
+                        elif key == 'original_url':
+                            from scrape_sync import normalize_book_url
+                            values.append(normalize_book_url(value) or None)
                         else:
                             values.append(value)
 
@@ -421,7 +429,8 @@ class BooksRepo:
             if epub_fields & set(kwargs):
                 self.invalidate_epub_cache(book_id)   # also purges the edge copies
             elif set(kwargs) & {'is_public', 'status', 'tags', 'source_title', 'nu_title',
-                                'total_source_chapters', 'comments_enabled', 'source_language'}:
+                                'total_source_chapters', 'comments_enabled', 'source_language',
+                                'original_url', 'source_url'}:
                 # Shown on the book/chapter pages and the Library (is_public
                 # above all: a book made private must leave the edge now).
                 self.enqueue_book_purge(book_id)
@@ -465,6 +474,33 @@ class BooksRepo:
             # (no-op when a backfill did start; release() is pending-only).
             if module_trigger and not events_started:
                 module_task_runner.release(book_id)
+
+    def _check_original_not_a_source(self, book_id, kwargs, source_list):
+        """The original publication (books.original_url) is shown to readers
+        and never scraped, so it may not also be a confirmed source URL: those
+        are what scraping and the gap checker fetch. Raises ValueError, before
+        anything is written, when this update would make the two overlap."""
+        from scrape_sync import normalize_book_url, url_key
+        current = None
+        if 'original_url' in kwargs:
+            original = normalize_book_url(kwargs.get('original_url'))
+        else:
+            current = self.get_book(book_id=book_id) or {}
+            original = current.get('original_url')
+        if not original:
+            return
+        if source_list is not None:
+            sources = source_list
+        else:
+            if current is None:
+                current = self.get_book(book_id=book_id) or {}
+            sources = list(current.get('source_urls') or [])
+            if 'source_url' in kwargs:          # the single-URL path replaces the primary
+                sources = ([kwargs['source_url']] if kwargs.get('source_url') else []) + sources[1:]
+        okey = url_key(original)
+        if any(url_key(u) == okey for u in sources if u):
+            raise ValueError(f"{original} is the original publication; it can't also be a "
+                             f"source URL (sources are scraped, the original never is)")
 
     def set_book_source_title(self, book_id, source_title):
         """Write source_title alone. Unlike update_book it leaves modified_date

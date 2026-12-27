@@ -1058,6 +1058,17 @@ def _m031_books_nu_title(conn, cursor, backend, logger):
         logger.info("Added nu_title column to books table")
 
 
+def _m054_books_original_url(conn, cursor, backend, logger):
+    """`original_url`: where the novel was first published (Qidian, Fanqie,
+    Munpia, author.today…), shown to readers on the book page beside the
+    mirrors we translate from. NULL until filled in."""
+    if add_column_if_missing(
+            conn, cursor, backend, "books", "original_url",
+            "ALTER TABLE books ADD COLUMN original_url TEXT",
+            "ALTER TABLE books ADD COLUMN original_url VARCHAR(1000)"):
+        logger.info("Added original_url column to books table")
+
+
 def _nu_ddl(dialect):
     """NovelUpdates posting (nu_sync.py). book_nu: per-book NU state (the series,
     the baseline chapter, holds); nu_releases: one row per chapter we posted or
@@ -1512,6 +1523,7 @@ MIGRATIONS = [
     Migration(51, "discussion_category", _m051_discussion_category),
     Migration(52, "book_forums", install_book_forums),
     Migration(53, "move_book_comments_to_forums", migrate_book_comments),
+    Migration(54, "books_original_url", _m054_books_original_url),
 ]
 
 

@@ -134,3 +134,26 @@ def test_get_book_reports_a_mirror_without_a_row(db, book):
     with db._conn() as conn:
         conn.cursor().execute("UPDATE books SET source_url = ? WHERE id = ?", (PRIMARY, book))
     assert db.get_book(book)["source_urls"] == [PRIMARY]
+
+
+def test_the_original_publication_is_never_a_source(db, book):
+    """original_url is shown to readers and never scraped: it can't join the
+    confirmed list by either route, and the list can't take it in later."""
+    QIDIAN = "https://www.qidian.com/book/123/"
+    db.update_book(book, source_urls=[PRIMARY, TWKAN])
+    with pytest.raises(ValueError):
+        db.update_book(book, original_url="twkan.com/book/9486.html")   # same url_key as TWKAN
+    assert db.get_book(book)["original_url"] is None
+
+    db.update_book(book, original_url=QIDIAN)
+    for bad in ({"source_urls": [PRIMARY, QIDIAN]}, {"source_url": "qidian.com/book/123"}):
+        with pytest.raises(ValueError):
+            db.update_book(book, **bad)
+    b = db.get_book(book)
+    assert b["source_urls"] == [PRIMARY, TWKAN] and b["original_url"] == QIDIAN
+
+    # Unrelated edits still go through, and clearing the original frees the URL.
+    assert db.update_book(book, source_urls=[TWKAN, PRIMARY])
+    assert db.update_book(book, original_url="")
+    assert db.get_book(book)["original_url"] is None
+    assert db.update_book(book, source_urls=[PRIMARY, QIDIAN])

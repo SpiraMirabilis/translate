@@ -154,6 +154,24 @@ unit-tested) and the parts live in `components/library/` (`BookCard`, `BookShelf
   blank — NovelUpdates verifies a group by that line, so it is per deployment, never code). With no book open, `ReportErrorModal` takes `books`
   and shows a type-to-filter novel picker, then fetches that book's chapters.
 
+## Book page Source panel (2026-12-16)
+
+- The meta line's "Source: Chinese" (`Intl.DisplayNames` on `source_language`) is a
+  dotted-underline toggle that opens a small panel under it
+  (`components/library/BookSources.jsx`): **Original** = `books.original_url`,
+  **Source text** = the confirmed `book_sources`, primary first. Candidates and rejected
+  sources never reach the public payload; original works get neither. With nothing
+  to list it stays plain text. Links are `nofollow noopener noreferrer`, new tab.
+- Payload: `shape_public_book` → `original_url`, `original_site`, `sources: [{url, site}]`
+  (API and the inlined `#book-data`). `update_book` purges the book's meta tag on
+  `original_url`/source changes, so the edge copy follows.
+- Backfill: `backfill_original_urls.py` — a model with web search (`--model provider:model`:
+  default `anthropic:claude-sonnet-5-5`, or `claudecode:sonnet` / `codex:…` on the CLI logins,
+  via the providers' opt-in `web_search`) proposes the publisher page, the scraper fetches it and the script checks the
+  original title and pen name are on it (`verified` → `"apply": true`; `check`,
+  `is_source`, `none` otherwise). Dry run writes `/tmp/t9_original_urls/proposals.json`;
+  `--apply FILE` after review (never over an existing value without `--overwrite`).
+
 ## Reader domain move (reader.boondollars.com → www.boonnovels.org, 2026-12-06)
 The public reader is served at **https://www.boonnovels.org** (`boonnovels.conf`,
 template `deploy/apache2-reader.conf`; `boonnovels.org` and plain HTTP 301 to it).

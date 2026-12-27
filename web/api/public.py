@@ -472,7 +472,24 @@ def shape_public_book(book: dict) -> dict:
         "status": public_status(book, _unfinished_books(book["id"])),
         "view_count": book.get("view_count", 0),
         "tags": book.get("tags") or [],
+        **public_sources(book),
     }
+
+
+def public_sources(book: dict) -> dict:
+    """Where the book comes from, for the book page's Source panel: the
+    original publication (books.original_url) and the confirmed sources we
+    translate from, primary first. Candidates and rejected sources never
+    leave the admin; neither list exists for an original work."""
+    from scrape_sync import site_of
+    if book.get("is_original"):
+        return {"original_url": None, "original_site": None, "sources": []}
+    original = (book.get("original_url") or "").strip() or None
+    # update_book keeps the original out of the source list (never scraped).
+    sources = [{"url": u, "site": site_of(u)} for u in (book.get("source_urls") or []) if u]
+    return {"original_url": original,
+            "original_site": site_of(original) if original else None,
+            "sources": sources}
 
 
 def book_edge(book: dict):

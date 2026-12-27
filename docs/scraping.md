@@ -178,6 +178,11 @@ job at a time**, so t9 owns the lane:
 - UI: Edit Book's "Source URLs" is a chip input (`SourceUrlsInput.jsx`): paste or type
   URLs (several at once), × removes, ☆ makes a chip primary. API: `source_urls` on
   `POST/PUT /api/books`. `create_book.py --source-url` may be repeated.
+- **`books.original_url`** (migration 54, 2026-12-16): where the novel was first
+  published (Qidian, Fanqie, Munpia…). Shown to readers, **never scraped**, so it is
+  kept out of the confirmed list: `update_book` raises `ValueError` (the API answers 400)
+  when an update would make it equal (by `url_key`) to any confirmed source, by either
+  route. A book whose only source *is* the publisher (B53, author.today) leaves it blank.
 
 ## Gap checker (`gap_check.py`, `alt_sources.py`, 2026-12-14)
 

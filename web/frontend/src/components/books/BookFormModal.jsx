@@ -17,6 +17,7 @@ export default function BookFormModal({ book, onClose, onSaved, onCoverChanged }
     status: book?.status || 'ongoing',
     source_urls: Array.isArray(book?.source_urls) && book.source_urls.length
       ? book.source_urls : (book?.source_url ? [book.source_url] : []),
+    original_url: book?.original_url || '',
     notes: book?.notes || '',
     tags: Array.isArray(book?.tags) ? book.tags : [],
     is_original: book?.is_original || false,
@@ -244,6 +245,15 @@ export default function BookFormModal({ book, onClose, onSaved, onCoverChanged }
                     The primary changes: saving re-reads the new source's TOC and relinks scraping.
                   </span>
                 )}
+              </p>
+            </div>
+          )}
+          {!form.is_original && (
+            <div className="md:col-span-2">
+              <label className="label">Original Publication URL</label>
+              <input className="input" inputMode="url" value={form.original_url} onChange={e => setForm(f => ({...f, original_url: e.target.value}))} placeholder="Where the novel was first published (Qidian, Fanqie, Munpia…)" />
+              <p className="text-xs text-slate-500 mt-1">
+                Readers see it on the book page under Source, above the confirmed source URLs.
               </p>
             </div>
           )}

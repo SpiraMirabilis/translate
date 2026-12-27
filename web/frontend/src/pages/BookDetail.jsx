@@ -20,6 +20,7 @@ import TagChips from '../components/TagChips'
 import ProtagonistBadge from '../components/ProtagonistBadge'
 import { libraryHome } from '../lib/libraryHome'
 import { takeInlineJson } from '../lib/inlineData'
+import { SourceToggle, SourcesPanel, hasSources } from '../components/library/BookSources'
 
 const THEME_TOGGLE = [
   { id: 'light', icon: Sun,    label: 'Light' },
@@ -35,6 +36,7 @@ export default function BookDetail() {
   const [showAll, setShowAll] = useState(false)
   const [chapterDesc, setChapterDesc] = useState(false)
   const [chapterQuery, setChapterQuery] = useState('')
+  const [sourcesOpen, setSourcesOpen] = useState(false)
   const { prefs, setPrefs, theme } = useReaderPrefs()
   const [progress] = useLocalStorage('reader-progress', {})
   const { site_name, public_site_name, azw3_available } = useSite()
@@ -331,11 +333,16 @@ export default function BookDetail() {
                   <> / {book.total_source_chapters} ({Math.min(100, Math.round((chapters.length / book.total_source_chapters) * 100))}%)</>
                 )}
               </span>
-              {book.source_language && <span>&middot; Source: {book.source_language}</span>}
+              {(book.source_language || hasSources(book)) && (
+                <span className="inline-flex items-center gap-1.5">
+                  &middot; <SourceToggle book={book} open={sourcesOpen} onToggle={() => setSourcesOpen(o => !o)} t={t} />
+                </span>
+              )}
               {book.status && book.status !== 'ongoing' && (
                 <span className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${statusChipClass(book.status, prefs.theme)}`}>{book.status}</span>
               )}
             </p>
+            {sourcesOpen && hasSources(book) && <SourcesPanel book={book} t={t} />}
             {latestChapter && (
               <Link
                 to={`/library/read/${bookId}/${latestChapter.chapter}`}

@@ -52,6 +52,7 @@ class BookCreate(BaseModel):
     genre: Optional[str] = None
     source_url: Optional[str] = None
     source_urls: Optional[List[str]] = None  # primary first; wins over source_url
+    original_url: Optional[str] = None  # where the novel was first published (shown to readers)
     notes: Optional[str] = None
     is_original: Optional[bool] = False  # original work written in the web editor
 
@@ -72,6 +73,9 @@ class BookUpdate(BaseModel):
     # source_url; [] clears every source. Candidates found by search are not
     # part of it — see /api/books/{id}/sources.
     source_urls: Optional[List[str]] = None
+    # Where the novel was first published (Qidian, Munpia…); "" clears it.
+    # Shown to readers on the book page above the confirmed sources.
+    original_url: Optional[str] = None
     notes: Optional[str] = None
     trad_to_simp: Optional[int] = None  # tri-state: null=inherit global, 0=off, 1=on
     tags: Optional[List[str]] = None
@@ -204,6 +208,16 @@ def book_catalog(
 @router.post("")
 def create_book(req: BookCreate):
     source_lang = req.source_language or "zh"
+    # Checked before the book exists: the original publication is never scraped,
+    # so it may not also be a source URL (update_book refuses that too).
+    original_url = _normalize_original_url(req.original_url)
+    source_urls = _normalize_source_urls(req.source_urls) if req.source_urls else None
+    if original_url:
+        from scrape_sync import url_key
+        if any(url_key(u) == url_key(original_url)
+               for u in (source_urls or ([req.source_url] if req.source_url else []))):
+            raise HTTPException(status_code=400, detail=(
+                f"{original_url} is the original publication; it can't also be a source URL"))
 
     # If a genre is specified, use its source_language as default. Original
     # works have no source text, so genre presets don't apply.
@@ -242,10 +256,11 @@ def create_book(req: BookCreate):
     # Apply optional metadata that create_book() doesn't accept directly
     extras = {k: v for k, v in (("source_url", req.source_url), ("notes", req.notes),
                                 ("source_title", req.source_title),
-                                ("nu_title", req.nu_title)) if v}
-    if req.source_urls:
+                                ("nu_title", req.nu_title),
+                                ("original_url", original_url)) if v}
+    if source_urls:
         extras.pop("source_url", None)
-        extras["source_urls"] = _normalize_source_urls(req.source_urls)
+        extras["source_urls"] = source_urls
     if extras:
         _entity_manager.update_book(book_id, **extras)
 
@@ -375,11 +390,15 @@ def update_book(book_id: int, req: BookUpdate):
     if 'source_urls' in kwargs:
         kwargs.pop('source_url', None)
         kwargs['source_urls'] = _normalize_source_urls(kwargs['source_urls'])
+    if 'original_url' in kwargs:
+        kwargs['original_url'] = _normalize_original_url(kwargs['original_url'])
     from modules import ModuleTaskBusyError, module_task_runner
     try:
         success = _entity_manager.update_book(book_id, **kwargs)
     except ModuleTaskBusyError as e:
         raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:                     # e.g. the original URL is also a source
+        raise HTTPException(status_code=400, detail=str(e))
     if not success:
         raise HTTPException(status_code=500, detail="Failed to update book.")
     # If the update changed the enabled-module set, the backfill now runs as a
@@ -429,6 +448,23 @@ def _normalize_source_urls(urls):
     if len(cleaned) > _MAX_SOURCES:
         raise HTTPException(status_code=400, detail=f"Too many sources (max {_MAX_SOURCES}).")
     return cleaned
+
+
+def _normalize_original_url(url):
+    """A single http(s) URL (a bare domain gets https://), or None for blank."""
+    from urllib.parse import urlsplit
+    from scrape_sync import normalize_book_url
+    if url is None:
+        return None
+    if not isinstance(url, str):
+        raise HTTPException(status_code=400, detail="The original URL must be a string.")
+    u = normalize_book_url(url)
+    if not u:
+        return None
+    parts = urlsplit(u)
+    if parts.scheme not in ("http", "https") or "." not in (parts.hostname or ""):
+        raise HTTPException(status_code=400, detail=f"Not a web address: {u}")
+    return u
 
 
 def _normalize_modules(modules):
