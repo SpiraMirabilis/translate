@@ -3,11 +3,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import FootnoteCandidates from './FootnoteCandidates'
 import FootnoteReview from './FootnoteReview'
 import { api } from '../services/api'
 
 vi.mock('../App', () => ({ useSite: () => ({ site_name: 'Test' }) }))
 vi.mock('../services/api', () => ({ api: {
+  listFootnoteCandidateBooks: vi.fn(),
   listFootnoteCandidates: vi.fn(),
   batchFootnoteCandidates: vi.fn(),
   updateFootnoteCandidate: vi.fn(),
@@ -102,4 +104,34 @@ it('restores the last valid size when an invalid entry loses focus', async () =>
     fireEvent.blur(size)
     expect(size.value).toBe('40')
   }
+})
+
+it('separates active auto-placements from outstanding reviews on both pages', async () => {
+  api.listFootnoteCandidateBooks.mockResolvedValueOnce({ books: [
+    { book_id: 201, pending: 1, applied: 2, to_review: 2, accepted: 0, rejected: 0 },
+    { book_id: 202, pending: 0, applied: 1, to_review: 0, accepted: 0, rejected: 0 },
+  ] })
+  api.listFootnoteCandidates.mockResolvedValueOnce({ candidates: [
+    { id: 1, chapter_number: 1, term_en: 'new suggestion', status: 'pending' },
+    { id: 2, chapter_number: 2, term_en: 'placed note', status: 'applied', footnote_status: 'active' },
+    { id: 3, chapter_number: 3, term_en: 'lost anchor', status: 'applied', footnote_status: 'orphaned' },
+  ] })
+  render(<QueryClientProvider client={new QueryClient()}>
+    <MemoryRouter initialEntries={['/footnotes']}>
+      <Routes>
+        <Route path="/footnotes" element={<FootnoteCandidates />} />
+        <Route path="/footnotes/:bookId" element={<FootnoteReview />} />
+      </Routes>
+    </MemoryRouter>
+  </QueryClientProvider>)
+  await screen.findByText('2 to review')
+  fireEvent.click(screen.getByRole('button', { name: 'To review 1' }))
+  expect(screen.queryByText('Book 202')).toBeNull()
+  fireEvent.click(screen.getByText('Book 201'))
+  await screen.findByText('new suggestion')
+  expect(screen.getByText('lost anchor')).toBeTruthy()
+  expect(screen.queryByText('placed note')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Auto-placed 1' }))
+  expect(screen.getByText('placed note')).toBeTruthy()
+  expect(screen.queryByText('lost anchor')).toBeNull()
 })

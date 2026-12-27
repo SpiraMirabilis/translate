@@ -298,9 +298,8 @@ class FootnoteCandidatesRepo:
     def footnote_candidate_book_counts(self):
         """Per-book candidate counts for the review GUI's book list.
 
-        Returns a list of {book_id, book_title, pending, applied, accepted,
-        rejected, total, chapters_scanned, last_scanned_at}, ordered by pending desc
-        then book id, including only books that have candidates or scans.
+        Sort by outstanding reviews, then book ID. Applied rows return to
+        review if their linked footnote disappears or loses its anchor.
         """
         try:
             with self._conn() as conn:
@@ -312,6 +311,8 @@ class FootnoteCandidatesRepo:
                         COALESCE(SUM(CASE WHEN fc.status = 'accepted' THEN 1 ELSE 0 END), 0),
                         COALESCE(SUM(CASE WHEN fc.status = 'rejected' THEN 1 ELSE 0 END), 0),
                         COUNT(fc.id),
+                        SUM(CASE WHEN fc.status IN ('pending', 'applied') AND
+                            (f.id IS NULL OR f.status != 'active') THEN 1 ELSE 0 END),
                         SUM(CASE WHEN fc.status = 'accepted' AND
                             (f.id IS NULL OR f.status != 'active') THEN 1 ELSE 0 END)
                     FROM books b
@@ -325,16 +326,16 @@ class FootnoteCandidatesRepo:
                     " FROM footnote_scans GROUP BY book_id")
                 scan_rows = {r[0]: (r[1], r[2]) for r in cursor.fetchall()}
             out = []
-            for bid, title, pending, applied, accepted, rejected, total, needs_placement in cand_rows:
+            for bid, title, pending, applied, accepted, rejected, total, to_review, needs_placement in cand_rows:
                 scanned, last = scan_rows.get(bid, (0, None))
                 out.append({
                     "book_id": bid, "book_title": title,
-                    "pending": int(pending), "applied": int(applied),
+                    "to_review": int(to_review), "pending": int(pending), "applied": int(applied),
                     "accepted": int(accepted), "needs_placement": int(needs_placement),
                     "rejected": int(rejected), "total": int(total),
                     "chapters_scanned": scanned, "last_scanned_at": last,
                 })
-            out.sort(key=lambda r: (-(r["pending"] + r["applied"]), r["book_id"]))
+            out.sort(key=lambda r: (-r["to_review"], r["book_id"]))
             return out
         except Exception as e:
             self.logger.error(f"Error counting footnote candidates: {e}")

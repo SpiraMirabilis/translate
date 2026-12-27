@@ -6,7 +6,7 @@ import { api } from '../services/api'
 import { useSite } from '../App'
 
 const queues = [
-  ['review', 'To review', b => b.pending + b.applied],
+  ['review', 'To review', b => b.to_review],
   ['repair', 'Kept without placement', b => b.needs_placement],
   ['all', 'All books', () => 1],
 ]
@@ -47,7 +47,7 @@ export default function FootnoteCandidates() {
         : !visible.length ? <div className="desk-empty">{data.books.length ? 'No books match these filters.' : 'Enable the Footnote Candidate Scanner on a book to collect suggestions.'}</div>
         : <div className="card divide-y divide-slate-700/60">
           {visible.map(b => {
-            const review = b.pending + b.applied
+            const review = b.to_review
             const target = filter === 'repair' || (!review && b.needs_placement) ? 'repair' : review ? 'review' : 'all'
             return (
               <Link key={b.book_id} to={`/footnotes/${b.book_id}?queue=${target}`}
@@ -64,7 +64,7 @@ export default function FootnoteCandidates() {
                       <span className={review ? 'text-indigo-300 font-semibold' : ''}>{review} to review</span>
                       {!!b.needs_placement && <span className="text-amber-300">{b.needs_placement} kept without placement</span>}
                     </div>
-                    {b.applied} auto-placed · {b.pending} pending · {b.accepted} kept · {b.rejected} rejected
+                    {b.pending + b.applied - review} auto-placed · {b.accepted} kept · {b.rejected} rejected
                   </div>
                 </div>
                 <ChevronRight className="text-slate-400" size={16} />

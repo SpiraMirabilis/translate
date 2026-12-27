@@ -11,7 +11,8 @@ const active = r => r.footnote_status === 'active'
 const linked = r => active(r) || r.footnote_status === 'orphaned'
 const repair = r => r.status === 'accepted' && !active(r)
 const queues = {
-  review: ['To review', r => ['pending', 'applied'].includes(r.status)],
+  review: ['To review', r => ['pending', 'applied'].includes(r.status) && !active(r)],
+  applied: ['Auto-placed', r => r.status === 'applied' && active(r)],
   repair: ['Needs placement', repair],
   accepted: ['Kept', r => r.status === 'accepted'],
   rejected: ['Rejected', r => r.status === 'rejected'],
@@ -148,7 +149,7 @@ function Review({ bookId }) {
     <div className="desk-page [overflow-wrap:anywhere]">
       <Link className="inline-flex gap-2 items-center text-sm text-indigo-300 mb-3" to="/footnotes"><ArrowLeft size={15} /> Footnotes</Link>
       <h1 className="desk-title">{title}</h1>
-      <p className="text-sm mt-2 text-slate-400">{rows.length} suggestions · {data?.scan?.chapters_scanned ?? 0} chapters scanned</p>
+      <p className="text-sm mt-2 text-slate-400">{rows.length} total records · {data?.scan?.chapters_scanned ?? 0} chapters scanned</p>
       <div className="flex gap-2 flex-wrap my-4">
         {counts.map(([key, label, count]) =>
           <button key={key} className="desk-pill" aria-pressed={queue === key} disabled={locked}

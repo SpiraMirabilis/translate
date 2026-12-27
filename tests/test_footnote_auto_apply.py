@@ -69,6 +69,15 @@ def test_a_candidate_whose_term_is_in_the_prose_is_placed(db):
     assert content[-1] == "[1] From the Daodejing."
 
 
+def test_review_count_excludes_active_auto_placements(db):
+    book, chapter = _chapter(db)
+    _store(db, book, chapter, [STRAW, TANG], cap=1)
+    counts = db.footnote_candidate_book_counts()[0]
+    assert counts["applied"] == counts["pending"] == counts["to_review"] == 1
+    db.delete_footnote(db.get_book_footnotes(book)[0]["id"])
+    assert db.footnote_candidate_book_counts()[0]["to_review"] == 2
+
+
 def test_a_term_missing_from_the_translation_stays_pending(db):
     book_id, chapter_id = _chapter(db)
     res = _store(db, book_id, chapter_id, [dict(STRAW, term_en="Straw Dogs")])
