@@ -17,7 +17,7 @@ Moved out of CLAUDE.md (2026-12-09); CLAUDE.md keeps a summary and the load-bear
   failure with its instructions intact, the editor adds e.g. "leave that passage in the
   original language", and re-runs it. Editable while processing (applies next attempt).
   Deliberately **not** `retranslation_reason`: a row carrying one is treated as a
-  retranslation, which turns off sequence inference and the conflict sequence slide.
+  retranslation, which turns off sequence inference and the conflict sequence and jump slides.
   Tests: `tests/test_queue_chapter_instructions.py`.
 - **Chapter number of an item queued without one** (2026-11-18) = its place in the run
   it was queued in, never max + 1 (a rescrape of an earlier stretch must continue

@@ -578,8 +578,8 @@ function RulesPanel({ settings, edit }) {
             checked={settings.chapter_conflict_gap_slide !== false}
             onChange={e => edit('chapter_conflict_gap_slide', e.target.checked)}
           />
-          Slide a mislabelled conflicting chapter into place
-          <span>After Jev triage, automatically fill a single gap or assign the next free number when a new chapter repeats an older number. Author notes and likely revisions are excluded.</span>
+          Slide a mislabelled chapter into place
+          <span>Automatically renumber a new queued chapter whose label skips ahead when the next chapter is missing and the item queued after it fits. After Jev triage, also fill a single gap or assign the next free number when a new chapter repeats an older number. Author notes and likely revisions are excluded.</span>
         </label>
         <label className="settings-toggle">
           <input

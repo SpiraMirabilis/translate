@@ -61,6 +61,16 @@ inside the app, never translation.
     Never on a run's first item, a confident Jev filler, or an incoming text sharing ≥ half
     its lines with chN (a revised repost of that chapter). The run remembers its last save
     in `WebInterface._last_saved_chapter` (set in `ui.py` after `save_chapter`).
+  - **Jump slide** (2026-12-16, same switch, runs *first*, before the collision check —
+    `_jump_slide_target`): a queue item with no `retranslation_reason` that claims some
+    N > A+1, where A is this run's last save, A+1 is neither saved nor queued, and the
+    next queued item by position is A+2 → renumbered to A+1, no prompt. This catches a
+    mislabel that skips *ahead* into a free number, where no conflict ever fires; without
+    it the item is translated as N and the real N later stops on a conflict. Book 205: the
+    run saved 1337, the source labelled ch1338 "第1343章", and it was saved as 1343. A
+    real numbering jump in the source (1361 → "1367" → 1368) stays put because the next
+    item is not A+2. Never on a run's first item, a pasted chapter, or a text that repeats
+    what is stored at N (`is_repost`). Tests: `tests/test_chapter_jump_slide.py`.
   - **Append target**: when the item is out of sequence (anchor = the run's last save,
     else the book's max chapter; not N or N-1), the conflict payload carries
     `append_target` (+ title) and `next_number`, and the panel offers **Translate as

@@ -131,7 +131,7 @@ fd 1 — never print to stdout from tool code. A read-only HTTP server
 (`t9-mcp-readonly.service`, :8766) gives translation models scoped research tools.
 
 ### Jev classification → `docs/jev.md`
-Decision-model client (`jev_client.py`) for chapter-conflict triage, gap/sequence slides,
+Decision-model client (`jev_client.py`) for chapter-conflict triage, gap/sequence/jump slides,
 comment automod and the unit-converter false-positive filter. Optional OpenAI Decisions
 backend. ⚠️ `confidence` is not the chosen option's probability.
 

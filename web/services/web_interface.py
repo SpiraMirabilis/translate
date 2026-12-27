@@ -512,6 +512,54 @@ class WebInterface(UserInterface):
         _anchor, next_number = self._conflict_targets(book_id, chapter_number)
         return next_number
 
+    def _jump_slide_target(self, book_id, chapter_number):
+        """The chapter right after the one this run just saved, or None.
+
+        The mirror of the gap slide for a mislabel that skips *ahead* into a
+        free number, where no conflict ever fires: the run saved A, the
+        incoming item claims some N > A+1, A+1 is neither saved nor queued,
+        and the next queued item (by position) is A+2 -- so the item sitting
+        between A and A+2 is A+1 (book 205, 2026-12-15: after 1337 the source
+        labelled ch1338 "第1343章"; it was saved as 1343 and the real 1343
+        then stopped on a conflict).
+
+        Never slides: a run's first item, a pasted chapter, a retranslation,
+        a wider gap, or an item whose follower is not exactly A+2 (a real
+        numbering jump in the source, 1361 -> 1367 -> 1368, stays put).
+        """
+        import settings_store
+        if not settings_store.get("chapter_conflict_gap_slide", True):
+            return None
+        cqi = getattr(self, '_current_queue_item', None)
+        if not isinstance(cqi, dict) or cqi.get('id') is None:
+            return None
+        if (cqi.get('retranslation_reason') or '').strip():
+            return None
+        anchor = getattr(self, '_last_saved_chapter', None)
+        if not isinstance(anchor, int) or anchor <= 0 or chapter_number <= anchor + 1:
+            return None
+        pos = cqi.get('position')
+        if pos is None:
+            return None
+
+        target = anchor + 1
+        try:
+            items = self.entity_manager.list_queue(book_id=book_id, include_processing=True)
+            others = [i for i in items if i.get('id') != cqi['id']]
+            if any(i.get('chapter_number') == target for i in others):
+                return None
+            following = sorted(
+                (i for i in others if i.get('position') is not None and i['position'] > pos),
+                key=lambda i: i['position'])
+            if not following or following[0].get('chapter_number') != target + 1:
+                return None
+            if self.entity_manager.get_chapter(book_id=book_id, chapter_number=target):
+                return None
+        except Exception as e:
+            self.logger.error(f"Chapter jump check failed: {e}")
+            return None
+        return target
+
     def _move_incoming(self, chapter_number):
         """Point this run (and its queue row) at ``chapter_number``."""
         cqi = getattr(self, '_current_queue_item', None)
@@ -521,17 +569,20 @@ class WebInterface(UserInterface):
             cqi['chapter_number'] = chapter_number
         self.chapter_number = self.job_manager.chapter_number = chapter_number
 
-    def _slide_incoming(self, book_id, book_title, chapter_number, target, why=None):
+    def _slide_incoming(self, book_id, book_title, chapter_number, target, why=None,
+                        collided=True):
         """Renumber the in-flight queue item to ``target`` and say so."""
         self._move_incoming(target)
         why = why or f'chapter {target} was missing and the next queued is {target + 1}'
         self.logger.info(
-            f"Chapter conflict book {book_id} ch{chapter_number}: {why} — "
-            f"sliding the incoming item to {target}")
+            f"Chapter {'conflict' if collided else 'jump'} book {book_id} ch{chapter_number}: "
+            f"{why} — sliding the incoming item to {target}")
+        lead = (f'Chapter {chapter_number} of "{book_title or book_id}" already exists'
+                if collided else
+                f'The incoming chapter of "{book_title or book_id}" claimed {chapter_number}')
         self.job_manager.log_activity(
             type='info',
-            message=(f'Chapter {chapter_number} of "{book_title or book_id}" already exists; '
-                     f'{why}, so the incoming chapter was slid into {target}.'),
+            message=f'{lead}; {why}, so the incoming chapter was slid into {target}.',
             book_id=book_id, chapter=target, book_name=book_title,
         )
         self.job_manager.send_message_sync({
@@ -563,6 +614,10 @@ class WebInterface(UserInterface):
         conflicts (renumber_new) the panel re-opens for the new number; if
         the renumber_existing target is occupied with different content the
         panel re-opens with an inline error so the user can pick again.
+
+        First, whether or not anything collides, the jump slide: a new queue
+        item claiming a number past the run's last save A, with A+1 free and
+        A+2 queued next, is renumbered to A+1 (see `_jump_slide_target`).
 
         Before the panel opens, two automatic steps can settle it: Jev triage
         (one side is only an author's note/ad), then the gap slide (chapter N+1
@@ -601,6 +656,29 @@ class WebInterface(UserInterface):
             return bool(a) and a == b
 
         error_message = None
+
+        # Jump slide: the source labelled the next chapter with a number further
+        # ahead (1337 saved, incoming "1343", next queued 1339 -> it's 1338).
+        # Runs before the collision check because the claimed number is often
+        # free, so no conflict would ever fire; a text that repeats the chapter
+        # already stored at that number is left to the conflict path.
+        slot = self._jump_slide_target(book_id, chapter_number)
+        if slot is not None:
+            stored = self.entity_manager.get_chapter(
+                book_id=book_id, chapter_number=chapter_number)
+            stored_lines = (stored or {}).get('untranslated') or []
+            if isinstance(stored_lines, str):
+                stored_lines = stored_lines.splitlines()
+            incoming_lines = chapter_text.splitlines() if isinstance(chapter_text, str) else (chapter_text or [])
+            from queue_sequence import is_repost
+            if not (stored and (_same_source(stored_lines, incoming_lines)
+                                or is_repost(incoming_lines, stored_lines))):
+                self._slide_incoming(
+                    book_id, book_title, chapter_number, slot,
+                    why=(f'this run just saved chapter {slot - 1} and the next queued '
+                         f'is {slot + 1}'),
+                    collided=bool(stored))
+                chapter_number = slot
 
         while True:
             existing = self.entity_manager.get_chapter(
