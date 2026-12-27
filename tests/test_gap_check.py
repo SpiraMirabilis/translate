@@ -149,11 +149,86 @@ def test_similarity_separates_copies_from_neighbours():
     assert g.similarity(a, with_ad) >= g.DUP_SIMILARITY     # a copy with an ad line is still a copy
 
 
-def test_probe_prefilter():
-    a = _prose(7)
-    assert g._probably_same(a, "前言" + a)
-    assert not g._probably_same(a, _prose(8))
-    assert not g._probably_same("短", a)
+def _story(n):
+    # Real prose is full of 的/了/是, which is where the samples are taken.
+    import random
+    rnd = random.Random(n)
+    chars = "清宝飞过山乔桑看着它说话天空大海风雨雷电火水木金土日月星辰云雾花草树的了是一不的了"
+    return "".join(rnd.choice(chars) for _ in range(2000))
+
+
+def _dups(texts, queued=()):
+    rec = lambda n: {"n": n, "title": f"T{n}", "heading": None, "where": "queued" if n in queued else "saved"}
+    data = {"book_id": 1, "saved": {n: rec(n) for n in texts if n not in queued},
+            "queued": {n: rec(n) for n in queued}}
+    found = g.detect_duplicates(None, data, min_chars=300, sources={n: [t] for n, t in texts.items()})
+    return {f["chapter_number"]: f["detail"] for f in found}
+
+
+def test_duplicates_are_found_anywhere_in_the_book():
+    texts = {n: _story(n) for n in range(1, 60)}
+    assert _dups(texts) == {}
+    texts[50] = texts[7][:800] + "請記住本站域名" + texts[7][800:]     # 43 chapters back, with an ad line
+    texts[31] = texts[27]                                             # book 89: four chapters off
+    d = _dups(texts, queued=(50,))
+    assert {n: x["of"] for n, x in d.items()} == {50: 7, 31: 27}
+    assert d[50]["where"] == "queued" and d[31]["where"] == "saved"
+
+
+def test_garbled_copy_is_still_a_duplicate():
+    a = _story(1)
+    garbled = "".join("囧" if i % 45 == 0 else c for i, c in enumerate(a))
+    assert 0.6 < g.similarity(a, garbled) < 0.9
+    assert _dups({1: a, 2: _story(2), 6: garbled})[6]["of"] == 1
+
+
+def test_the_nearest_neighbour_is_named_first():
+    a = _story(1)
+    d = _dups({1: a, 9: _story(9), 10: a, 11: a})
+    assert d[10]["of"] == 1 and d[11]["of"] == 10
+    assert 1 not in d                                    # three: ch1 may well be the real one
+
+
+def test_one_text_under_many_chapters_flags_the_first_too():
+    stub = _story(573)                                   # book 177: another novel's ending
+    texts = {n: _story(n) for n in range(570, 612)}
+    for n in (573, 574, 597, 610):
+        texts[n] = stub
+    d = _dups(texts)
+    assert sorted(d) == [573, 574, 597, 610]
+    assert d[573]["shared_by"] == [574, 597, 610] and d[573]["of"] == 574
+
+
+# -- the translator's own warning ----------------------------------------------------
+
+@pytest.mark.parametrize("summary", [
+    "[SOURCE MISMATCH: NEEDS REVIEW] The supplied text is not this novel. It appears to be another ending.",
+    "[Source text appears to belong to a different novel and does not continue chapter 1256; check the scrape.] Z",
+    "[Source issue: the text supplied for this chapter duplicates chapter 1592 and never reaches its title.] W",
+    "The source text of this chapter is scrambled: paragraphs are out of order.",
+    'The source text for this chapter held only a proxy error message ("代理失败"), not the chapter itself.',
+    "The source text for this side story is only a copyright notice saying the chapter can't be read on the web.",
+])
+def test_source_flag_reads_the_models_wordings(summary):
+    assert g.source_flag(summary)
+
+
+@pytest.mark.parametrize("summary", [
+    None, "",
+    "[FLAGGED FOR HUMAN REVIEW: the source sexualizes a character. Those passages were neutralized.] Ruri invites",
+    "[Flag for human review: suggestive remarks were toned down.] Lin reads another novel.",
+    "Rosen finds that the mismatch Chen Zhuo flagged has no source.",
+    "The source of the spring is blocked, so Li Fan digs a different channel.",
+    "Chikage may use the diary's last charge to copy another novel.",
+])
+def test_source_flag_ignores_other_notes_and_the_story(summary):
+    assert g.source_flag(summary) is None
+
+
+def test_mismatch_waits_while_the_chapter_is_queued_again():
+    r = {"title": "T", "heading": None, "summary": "[SOURCE MISMATCH] The supplied text is not this novel."}
+    data = {"book_id": 1, "saved": {5: r, 6: r}, "queued": {6: {}}}
+    assert [f["chapter_number"] for f in g.detect_source_mismatch(data)] == [5]
 
 
 def test_dup_norm_drops_heading_and_whitespace():

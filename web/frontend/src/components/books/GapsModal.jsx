@@ -63,7 +63,7 @@ export default function GapsModal({ bookId, title, onClose }) {
   const rangeOf = n => rangeList.find(r => n >= r.first && n <= r.last)
 
   const live = f => f.status === 'open' || f.status === 'ready'
-  const repairs = findings.filter(f => live(f) && ['tiny', 'duplicate', 'toc_cursor_missing'].includes(f.kind))
+  const repairs = findings.filter(f => live(f) && ['tiny', 'duplicate', 'source_mismatch', 'toc_cursor_missing'].includes(f.kind))
   const altGaps = findings.filter(f => live(f) && f.kind === 'alt_gap')
   const readyCount = findings.filter(f => f.status === 'ready' && f.kind !== 'alt_gap'
     && f.detail?.resolution !== 'remove').length

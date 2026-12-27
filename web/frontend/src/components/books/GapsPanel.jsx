@@ -13,6 +13,7 @@ import { relativeTime } from '../../lib/relativeTime'
 export const KIND_LABEL = {
   tiny: 'Placeholder?',
   duplicate: 'Duplicate',
+  source_mismatch: 'Wrong text?',
   number_gap: 'Missing numbers',
   toc_gap: 'Not held',
   alt_gap: 'Only on another source',
@@ -67,9 +68,12 @@ export function findingSummary(f) {
     case 'toc_cursor_missing':
       return 'the scrape cursor is no longer in the source TOC'
     case 'duplicate':
+      if (d.shared_by) return `ch ${f.chapter_number} shares one text with ch ${d.shared_by.join(', ')}: probably none of theirs`
       if (d.target) return `ch ${d.of} and ch ${f.chapter_number} hold the same text — ch ${d.of} is the copy`
       return `ch ${f.chapter_number} holds ch ${d.of}’s text (${Math.round((d.similarity ?? 1) * 100)}% alike)`
         + ` (${d.where === 'queued' ? 'queued' : 'translated'})`
+    case 'source_mismatch':
+      return `ch ${f.chapter_number}: the translator says the source text is wrong`
     case 'tiny':
       return `ch ${f.chapter_number}: ${(d.chars ?? 0).toLocaleString()} chars, ${VERDICT_LABEL[d.verdict] || d.verdict}`
         + ` (${d.where === 'queued' ? 'queued' : 'translated'})`
@@ -173,6 +177,9 @@ export function FindingRow({ f, busy, act, translating, note }) {
       </div>
       {(f.kind === 'tiny' || f.kind === 'duplicate') && d.preview && (
         <div className="text-slate-500 whitespace-pre-wrap line-clamp-2">{d.preview}</div>
+      )}
+      {f.kind === 'source_mismatch' && d.flag && (
+        <div className="text-slate-500 line-clamp-3">{d.flag}</div>
       )}
       {d.where === 'queued' && live
         && (f.kind === 'duplicate' || (f.kind === 'tiny' && ['fetch_error', 'suspect'].includes(d.verdict))) && (

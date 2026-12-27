@@ -27,6 +27,14 @@ Read-only unless --store. Detectors, each a pure function over data the loader r
               "A Few Words on Going VIP") is reported as expected, not suspect:
               the author numbered the note, every source has the same note.
 
+  duplicate   a chapter whose source is another chapter's text, anywhere in the
+              book (detect_duplicates).
+
+  source_mismatch
+              the translator's summary says the source text is wrong: another
+              novel, a repeat, scrambled. Also raised, with an alert, the
+              moment such a chapter is saved (note_translated).
+
   alt_gap     a confirmed alternate source (book_sources) lists a story chapter
               between two chapters both sources share that the primary lacks.
 
@@ -424,9 +432,11 @@ def detect_alt_gaps(db, data):
     return list(out.values())
 
 
-DUP_SIZE_SLACK = 0.10        # sizes within 10% before texts are compared
-DUP_SIMILARITY = 0.90        # this similar = the same chapter (ads or a split paragraph aside)
-DUP_LOOKBACK = 2             # compare ch n with n-1 and n-2
+DUP_SIMILARITY = 0.60        # this alike = the same chapter. Different chapters of one book share a few
+                             # percent; a garbled or part-repeated copy (books 89, 165) scores 0.6-0.9
+DUP_LOOKBACK = 2             # a copy of n-1 or n-2 is named before one further back
+DUP_STUB_GROUP = 4           # one text under this many chapters belongs to none of them (book 177: another
+                             # novel's ending under ch573-576, 597, 610 and 611): the first is flagged too
 
 
 def _dup_norm(lines):
@@ -478,54 +488,150 @@ def _all_sources(db, book_id):
     return {n: [str(l) for l in _lines(raw) if str(l).strip()] for n, (_, raw) in out.items()}
 
 
-DUP_PROBES = 5               # substrings of the earlier chapter looked for in the later one
-DUP_PROBE_LEN = 12
+# Ten characters after a very common one: samples that land on the same spots in
+# two copies of a text wherever the copies sit, and survive an inserted ad.
+_DUP_SAMPLE = re.compile(r"(?<=[的了是一不다는이ое])(?=(.{10}))", re.S)
+DUP_SAMPLE_SHARE = 0.25      # share of the smaller chapter's samples in common before texts are compared
+DUP_SAMPLE_SPREAD = 40       # a sample in more chapters than this is boilerplate
 
 
-def _probably_same(a, b):
-    """Cheap first test: most of a few fixed substrings of `a` occur in `b`."""
-    if len(a) < DUP_PROBE_LEN * 2:
-        return False
-    hits = 0
-    for k in range(DUP_PROBES):
-        i = int((len(a) - DUP_PROBE_LEN) * (k + 0.5) / DUP_PROBES)
-        hits += a[i:i + DUP_PROBE_LEN] in b
-    return hits * 2 > DUP_PROBES
+def candidate_pairs(texts):
+    """{n: {earlier m, ...}}: chapters that share enough text samples to be
+    worth comparing, over the whole book in one pass."""
+    samples = {n: set(_DUP_SAMPLE.findall(t)) for n, t in texts.items()}
+    held, out = {}, {}
+    for n in sorted(texts):
+        shared = {}
+        for s in samples[n]:
+            at = held.setdefault(s, [])
+            if len(at) <= DUP_SAMPLE_SPREAD:
+                for m in at:
+                    shared[m] = shared.get(m, 0) + 1
+                at.append(n)
+        near = {m for m, k in shared.items()
+                if k >= max(3, DUP_SAMPLE_SHARE * min(len(samples[n]), len(samples[m])))}
+        if near:
+            out[n] = near
+    return out
 
 
 def detect_duplicates(db, data, *, min_chars=None, sources=None):
-    """duplicate: chapter n whose source is (nearly) the text of n-1 or n-2 —
-    a source that served the previous chapter again under the next title
-    (book 136's ch1160 held ch1159). The later chapter is the one flagged;
-    `of` names the chapter it copies. Chapters under the tiny threshold are
-    left to detect_tiny (two identical leave notices aren't a duplicate)."""
+    """duplicate: chapter n whose source is (nearly) the text of an earlier
+    chapter, however far back — a source that served the previous chapter
+    again under the next title (book 136's ch1160 held ch1159), was four
+    chapters off for a stretch (book 89), or listed the book twice (book 145).
+    The later chapter is the one flagged; `of` names the chapter it copies:
+    n-1 or n-2 if either matches, else the closest match. When DUP_STUB_GROUP
+    chapters share one text the first of them is flagged as well, with a later
+    one as `of`. Chapters under the tiny threshold are left to detect_tiny
+    (two identical leave notices aren't a duplicate)."""
     min_chars = int(setting("gap_tiny_min_chars") if min_chars is None else min_chars)
     recs = dict(data["saved"])
     for n, q in data["queued"].items():
         recs.setdefault(n, q)
     src = sources if sources is not None else _all_sources(db, data["book_id"])
-    texts = {n: _dup_norm(lines) for n, lines in src.items()}
-    out = []
-    for n in sorted(recs):
-        a = texts.get(n) or ""
-        if len(a) < min_chars:
+    texts = {n: _dup_norm(lines) for n, lines in src.items() if n in recs}
+    texts = {n: t for n, t in texts.items() if len(t) >= min_chars}
+
+    def finding(n, of, sim, **extra):
+        r, p = recs[n], recs[of]
+        return {"kind": "duplicate", "book_id": data["book_id"], "chapter_number": n,
+                "detail": {"of": of, "similarity": round(sim, 3), "chars": len(texts[n]),
+                           "where": r["where"], "title": r.get("title"),
+                           "heading": r.get("heading"), "of_title": p.get("title"),
+                           "preview": "\n".join((src.get(n) or [])[:3])[:160], **extra}}
+
+    out, first_of, copies = [], {}, {}
+    for n, near in sorted(candidate_pairs(texts).items()):
+        alike = {m: s for m in near if (s := similarity(texts[n], texts[m])) >= DUP_SIMILARITY}
+        if not alike:
             continue
-        for back in range(1, DUP_LOOKBACK + 1):
-            b = texts.get(n - back) or ""
-            if len(b) < min_chars or abs(len(a) - len(b)) > DUP_SIZE_SLACK * max(len(a), len(b)):
-                continue
-            if not _probably_same(b, a):
-                continue
-            sim = similarity(a, b)
-            if sim >= DUP_SIMILARITY:
-                r, p = recs[n], recs.get(n - back) or {}
-                out.append({"kind": "duplicate", "book_id": data["book_id"], "chapter_number": n,
-                            "detail": {"of": n - back, "similarity": round(sim, 3), "chars": len(a),
-                                       "where": r["where"], "title": r.get("title"),
-                                       "heading": r.get("heading"), "of_title": p.get("title"),
-                                       "preview": "\n".join((src.get(n) or [])[:3])[:160]}})
-                break
-    return out
+        of = next((n - back for back in range(1, DUP_LOOKBACK + 1) if n - back in alike),
+                  None) or max(alike, key=lambda m: (alike[m], -m))
+        out.append(finding(n, of, alike[of]))
+        first_of[n] = first = first_of.get(of, of)
+        copies.setdefault(first, []).append((n, similarity(texts[first], texts[n])))
+    for first, later in copies.items():
+        if len(later) + 1 >= DUP_STUB_GROUP:
+            out.append(finding(first, *later[0], shared_by=[n for n, _ in later]))
+    return sorted(out, key=lambda f: f["chapter_number"])
+
+
+# ---------------------------------------------------------------------------
+# The translator's own warning that a source is wrong
+# ---------------------------------------------------------------------------
+
+# Models say so at the start of the chapter summary, in their own words:
+#   [SOURCE MISMATCH: NEEDS REVIEW] The supplied text is not this novel. …
+#   [Source text appears to belong to a different novel …; check the scrape.]
+#   [Source issue: the text supplied for this chapter duplicates chapter 1592 …]
+#   The source text of this chapter is scrambled: …
+# and use the same brackets for unrelated notes ([Flag for human review: the
+# source sexualizes …]), so the source and what is wrong with it must both be named.
+_SOURCE_NOUN = r"(?:source|supplied|provided|input|raw|scraped?)\b"
+_SOURCE_FAULT = (r"(?:mismatch|(?:source|text) (?:issue|problem|error)|(?:different|another|wrong|unrelated|other) "
+                 r"(?:novel|book|work|story|chapter)|not (?:this|the) (?:novel|book|chapter)|"
+                 r"(?:does not|doesn't|not) (?:belong|match|continue)|duplicat|repeats|same text|scrambl|garbled|"
+                 r"corrupt|truncat|placeholder|error (?:message|page)|copyright notice|re-?fetch|"
+                 r"re-?scrap|check the (?:scrape|source))")
+_SOURCE_FLAG_BRACKET = re.compile(
+    rf"^\s*[\[(【](?=[^\])】]*\b{_SOURCE_NOUN})(?=[^\])】]*{_SOURCE_FAULT})", re.I)
+_SOURCE_FLAG_SENTENCE = re.compile(
+    rf"^\s*(?:warning|note)?:?\s*the {_SOURCE_NOUN}(?: \w+)? (?:of|for|under|given for|supplied for|provided for)?"
+    rf"[^.!?]*{_SOURCE_FAULT}", re.I)
+
+
+def source_flag(summary):
+    """The translator's warning that the source text is wrong, or None."""
+    s = str(summary or "").strip()
+    if _SOURCE_FLAG_BRACKET.search(s) or _SOURCE_FLAG_SENTENCE.search(s):
+        return s[:300]
+    return None
+
+
+def _mismatch(book_id, n, title, heading, flag):
+    return {"kind": "source_mismatch", "book_id": book_id, "chapter_number": n,
+            "detail": {"flag": flag, "where": "saved", "title": title, "heading": heading}}
+
+
+def detect_source_mismatch(data):
+    """source_mismatch: a saved chapter whose summary carries the translator's
+    warning. One already queued again is being fixed."""
+    return [_mismatch(data["book_id"], n, r.get("title"), r.get("heading"), flag)
+            for n, r in sorted(data["saved"].items())
+            if n not in data["queued"] and (flag := source_flag(r.get("summary")))]
+
+
+def note_translated(db, book_id, chapter_number, title, summary, logger=None):
+    """Called when a translation is saved, whatever gap_check_enabled says:
+    record the translator's warning about the source and alert the editor
+    once, or close the finding when a retranslation comes back clean.
+    Never raises. Returns the finding id when it alerted."""
+    try:
+        flag = source_flag(summary)
+        old = next((f for f in db.list_gap_findings(book_id, kinds=("source_mismatch",))
+                    if f["chapter_number"] == chapter_number), None)
+        if not flag:
+            if old and old["status"] in ("open", "ready"):
+                db.update_gap_finding(old["id"], status="resolved")
+            return None
+        fid = db.upsert_gap_finding(book_id, chapter_number, "source_mismatch",
+                                    _mismatch(book_id, chapter_number, title, None, flag)["detail"])
+        if old and old["status"] in ("open", "ready", "dismissed"):
+            return None                     # already reported, or the editor said it's fine
+        book = (db.get_book(book_id) or {}).get("title") or f"Book {book_id}"
+        db.add_activity_log("error", f"ch{chapter_number}: the translator says the source text is wrong — "
+                                     f"see Gaps. {flag}", book_id=book_id, chapter=chapter_number, book_name=book)
+        import nu_alerts
+        text = (f"{book} (book {book_id}), chapter {chapter_number}: the translator flagged the source text.\n\n"
+                f"{flag}\n\nThe chapter was saved as translated. Fix or dismiss it under Scraping → Gaps.")
+        nu_alerts.send_email(db, f"[T9] Wrong source text? {book} ch{chapter_number}", text)
+        nu_alerts.send_ntfy(f"Wrong source text? {book} ch{chapter_number}", flag)
+        return fid
+    except Exception as e:
+        if logger:
+            logger.warning(f"source-mismatch check of book {book_id} ch{chapter_number} failed: {e}")
+        return None
 
 
 def audit_book(db, book_id, *, classify=True, known=None):
@@ -533,6 +639,10 @@ def audit_book(db, book_id, *, classify=True, known=None):
     findings = (detect_number_gaps(data) + detect_toc_gaps(data)
                 + detect_tiny(db, data, classify=classify, known=known)
                 + detect_duplicates(db, data))
+    # A copy or an error page already says what is wrong with the chapter.
+    explained = {f["chapter_number"] for f in findings
+                 if f["kind"] == "duplicate" or (f["kind"] == "tiny" and is_actionable(f))}
+    findings += [f for f in detect_source_mismatch(data) if f["chapter_number"] not in explained]
     try:
         findings += detect_alt_gaps(db, data)
     except Exception:          # no book_sources table on an old copy, or a bad TOC
@@ -540,7 +650,8 @@ def audit_book(db, book_id, *, classify=True, known=None):
     return data, sorted(findings, key=lambda f: (f["chapter_number"] or 0, f["kind"]))
 
 
-ACTIONABLE_KINDS = {"number_gap", "toc_gap", "toc_cursor_missing", "alt_gap", "duplicate"}
+ACTIONABLE_KINDS = {"number_gap", "toc_gap", "toc_cursor_missing", "alt_gap", "duplicate",
+                    "source_mismatch"}
 ACTIONABLE_TINY = {"fetch_error", "suspect", "unknown"}
 
 
@@ -600,6 +711,8 @@ def _fmt(f):
     if f["kind"] == "duplicate":
         return (f"  duplicate   ch{n} ({d['where']}) is ch{d['of']}'s text ({d['similarity']:.0%} alike, "
                 f"{d['chars']} chars)  {(d.get('title') or '')[:40]}")
+    if f["kind"] == "source_mismatch":
+        return f"  mismatch    ch{n}: {d['flag'][:150]}"
     if f["kind"] == "toc_cursor_missing":
         return f"  cursor      ch{n}: cursor URL not in the stored TOC ({d['cursor_url']})"
     if f["kind"] == "tiny":
@@ -621,7 +734,8 @@ def main(argv=None):
     g.add_argument("--linked", action="store_true", help="every scrape-linked book")
     g.add_argument("--all", action="store_true", help="every book with chapters")
     ap.add_argument("--no-classify", action="store_true", help="skip Jev's story/filler call on tiny chapters")
-    ap.add_argument("--kinds", default="", help="comma list to show: number_gap,toc_gap,tiny,duplicate,alt_gap")
+    ap.add_argument("--kinds", default="", help="comma list to show: number_gap,toc_gap,tiny,duplicate,"
+                                                 "source_mismatch,alt_gap")
     ap.add_argument("--suspect-only", action="store_true",
                     help="tiny: only fetch_error/suspect/unknown")
     ap.add_argument("--show-short", action="store_true",

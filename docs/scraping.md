@@ -201,12 +201,26 @@ the admin clicks Replace.
   filler / notice summary) > `short` (Jev story) > `unknown`) and `alt_gap` (a story
   chapter a confirmed alternate lists between two shared chapters that the primary
   lacks; `free` says whether its number is unused — otherwise it needs renumbering,
-  QueueNumberingRepair.md, never automatic), and `duplicate` (ch n's source is ≥ 90%
-  the same as ch n−1's or n−2's, by shared 8-character runs over the larger set;
-  different chapters of one book share ≤ 3%. Sizes within 10% and a 5-substring
-  probe first, all sources loaded in one query: ~1 s for a 1,700-chapter book. The
-  later chapter is flagged, `detail.of` names the one it copies; texts under
-  `gap_tiny_min_chars` are left to `tiny`). The 2026-12-14 sweep found 29 in 16 books.
+  QueueNumberingRepair.md, never automatic), `duplicate` (ch n's source is ≥ 60%
+  the same as **any earlier chapter's** in the book, by shared 8-character runs over the
+  larger set; different chapters of one book share a few percent, garbled or part-repeated
+  copies 60–90%). `candidate_pairs` indexes ten-character samples over the whole book, so
+  only likely pairs are compared: 4–8 s for the largest books. The later chapter is
+  flagged, `detail.of` names the one it copies (n−1 or n−2 if either matches, else the
+  closest match). When 4+ chapters share one text (`DUP_STUB_GROUP`; book 177 had another
+  novel's ending under seven titles) the first is flagged too, with `detail.shared_by`; a
+  first chapter is never offered for removal. Texts under `gap_tiny_min_chars` are left to
+  `tiny`. Until 2026-12-26 only n−1 and n−2 were compared, at 90%, which missed books 89
+  (four chapters off), 145 and 149 (the book listed twice). A repeated stat sheet can be a
+  false alarm (book 39 ch130): Dismiss it), and `source_mismatch` (the translator's summary
+  opens with a warning that the source is wrong — another novel, a repeat, scrambled;
+  `source_flag` reads the models' own wordings and skips other bracketed review notes; left
+  out when a `duplicate` or a placeholder already explains the chapter).
+- **The translator's warning alerts at once**: `gap_check.note_translated` runs when `ui.py`
+  saves a translation, **even with `gap_check_enabled` off**: a new `source_mismatch` finding,
+  a red activity line, an email and an ntfy push (the NovelUpdates alert address and URL),
+  once per finding. A clean retranslation resolves it. The chapter is still saved and
+  published. The 2026-12-14 sweep found 29 in 16 books.
 - **Findings** are stored in `gap_findings` (UNIQUE book, chapter, kind): `open` →
   `ready` (real text found, in `detail.alt`) → `fixed`; `dismissed` sticks across
   audits; a finding no longer detected → `resolved`. Non-suspect tiny chapters are

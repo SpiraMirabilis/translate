@@ -24,7 +24,7 @@ _LIGHT_COLS = ("id, book_id, position, url, url_key, site, status, found_via, ma
 
 # A finding needs a look when its real text is ready to Replace, or when a
 # placeholder or duplicate chapter is still waiting for one.
-_ATTENTION = "(status = 'ready' OR (status = 'open' AND kind IN ('tiny', 'duplicate')))"
+_ATTENTION = "(status = 'ready' OR (status = 'open' AND kind IN ('tiny', 'duplicate', 'source_mismatch')))"
 
 
 def _now():

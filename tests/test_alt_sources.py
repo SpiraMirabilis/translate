@@ -5,6 +5,7 @@ notice under 第12章's real title, another site (twkan) has the chapter. The
 fake scraper serves both sites and a title search; the lane must still run
 one job at a time."""
 
+import random
 import datetime
 
 import pytest
@@ -20,8 +21,13 @@ NOTICE = "请假一天\n今晚有事，大家晚上早点睡～"
 
 
 def body(n, site="p"):
-    # ~1,000 characters of distinct prose per chapter.
-    return "\n".join(f"第{n}章的第{k}段正文，清宝飞过了第{k}座山，乔桑看着它。" * 3 for k in range(12))
+    # ~1,000 characters of distinct prose per chapter: like real chapters, two
+    # of these share next to nothing (a template with only the numbers changed
+    # would be a 67% copy).
+    rnd = random.Random(n)
+    chars = "山水火木金土日月星辰云雾花草树海风雨雷电天空大地看着说话走来过去的了是一不"
+    return "\n".join(f"第{n}章的第{k}段正文，清宝" + "".join(rnd.choice(chars) for _ in range(75)) + "。"
+                     for k in range(12))
 
 
 def entries(site, numbers, *, placeholder=None, extra=None, decorate=False):
@@ -461,6 +467,52 @@ def test_a_duplicate_two_back_rejects_that_text_again(db):
     ok, _ = alt_sources.check_replacement(db, book, 3, alt_sources.text_lines(body(3)), 1000,
                                           min_chars=300, min_ratio=0.0, tiny_threshold=0)
     assert ok
+
+
+FLAGGED = "[SOURCE MISMATCH: NEEDS REVIEW] The supplied text is not this novel."
+
+
+def test_translator_warning_alerts_once_and_clears(db, monkeypatch):
+    import nu_alerts
+    sent = []
+    monkeypatch.setattr(nu_alerts, "send_email", lambda _db, subject, text: sent.append(subject))
+    monkeypatch.setattr(nu_alerts, "send_ntfy", lambda *a, **k: None)
+    book = db.create_book("Mixed Up")
+    note = lambda n, s: gap_check.note_translated(db, book, n, f"T{n}", s)
+    finding = lambda: db.list_gap_findings(book, kinds=("source_mismatch",))[0]
+
+    assert note(4, "An ordinary summary.") is None and not db.list_gap_findings(book)
+    assert note(5, FLAGGED)
+    assert finding()["status"] == "open" and len(sent) == 1 and "ch5" in sent[0]
+    assert db.count_gap_attention() == 1
+    assert note(5, FLAGGED) is None and len(sent) == 1          # already reported
+    note(5, "The real chapter.")
+    assert finding()["status"] == "resolved"
+    assert note(5, FLAGGED) and len(sent) == 2                  # wrong again: worth another alert
+    db.update_gap_finding(finding()["id"], status="dismissed")
+    assert note(5, FLAGGED) is None and finding()["status"] == "dismissed" and len(sent) == 2
+
+
+def test_audit_finds_the_warning_and_closes_it_when_retranslated(db):
+    book = db.create_book("Mixed Up")
+    for n in (1, 2, 3):
+        db.save_chapter(book, n, f"T{n}", body(n).split("\n"), [f"E{n}"], summary=FLAGGED if n == 2 else "Fine.")
+    gap_check.store_audit(db, book, classify=False)
+    f, = db.list_gap_findings(book, kinds=("source_mismatch",))
+    assert f["chapter_number"] == 2 and f["status"] == "open"
+    assert "flagged it" in alt_sources._replace_reason(f, "twkan.com")
+    db.save_chapter(book, 2, "T2", body(2).split("\n"), ["E2"], summary="Fine now.")
+    gap_check.store_audit(db, book, classify=False)
+    assert db.get_gap_finding(f["id"])["status"] == "resolved"
+
+
+def test_the_first_of_many_copies_is_never_offered_for_removal(db):
+    f = {"chapter_number": 1, "detail": {"of": 2}}
+    toc = [{"title": t} for t in ("第1章 懸念編織", "第2章 懸念編織", "第3章 開始行動")]
+    book = db.create_book("Repeat")
+    for n, e in enumerate(toc, 1):
+        db.add_to_queue(book_id=book, content=body(n).split("\n"), title=e["title"], chapter_number=n)
+    assert alt_sources.triage_duplicate(db, book, f, (toc, None, None)).get("action") != "remove"
 
 
 def test_replace_reason_names_the_copied_chapter():

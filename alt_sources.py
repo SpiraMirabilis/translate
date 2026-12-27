@@ -40,7 +40,7 @@ RECENT_DAYS = 7              # a placeholder this new is first re-read from the 
 PRIMARY_RECHECK_DAYS = 30    # an unresolved finding's primary is re-read daily this long: sites
                              # (twkan) fix a duplicate or placeholder themselves, after a while
 ACTIONABLE_TINY = ("fetch_error", "suspect", "unknown")
-FETCHABLE_KINDS = ("tiny", "duplicate")   # findings whose fix is the chapter's text from elsewhere
+FETCHABLE_KINDS = ("tiny", "duplicate", "source_mismatch")   # findings whose fix is the chapter's text from elsewhere
 
 
 def _now(clock=None):
@@ -389,7 +389,7 @@ def plan_fetches(db, book_id, *, clock=None):
                 db.update_gap_finding(f["id"], detail=detail)
                 f = {**f, "detail": detail}
             t = detail["triage"]
-            if t.get("owner") == "n" and not detail.get("target"):
+            if t.get("owner") == "n" and not detail.get("target") and detail["of"] < n:
                 # The text is ch n's by its title: ch `of` is the copy.
                 detail["target"] = detail["of"]
                 db.update_gap_finding(f["id"], detail=detail)
@@ -418,7 +418,7 @@ def plan_fetches(db, book_id, *, clock=None):
         except ValueError:
             age = None
         recheck_after = datetime.timedelta(hours=int(gap_setting("gap_recheck_hours") or 24))
-        if ((f.get("detail") or {}).get("verdict") == "fetch_error" or f["kind"] == "duplicate") \
+        if ((f.get("detail") or {}).get("verdict") == "fetch_error" or f["kind"] in ("duplicate", "source_mismatch")) \
                 and primary and primary["id"] not in tried:
             # A site error page (rate limit, proxy failure) is transient, and a
             # duplicate may have been a one-off mix-up: read the primary again
@@ -584,8 +584,8 @@ def triage_duplicate(db, book_id, finding, ctx=None):
                      "entry": {"url": e.get("url"), "title": e.get("title")}}
     if found:
         return {**out, "by": "titles_same", "action": "fetch", **found}
-    if alt_checked:
-        # The primary alone can't vouch for this: it made the repeat.
+    if alt_checked and of < n:
+        # Only the later one is ever the repeat to remove. The primary alone can't vouch for this: it made the repeat.
         return {**out, "by": "titles_same", "action": "remove", "checked": checked}
     return {**out, "by": "titles_same", "checked": checked}
 
@@ -858,7 +858,8 @@ def on_alt_chapters(engine, task, result):
         min_chars=int(gap_setting("gap_tiny_min_chars")),
         # A duplicate is full length already: the real chapter needn't be
         # longer, only not the copied text again.
-        min_ratio=0.0 if dup else float(gap_setting("gap_alt_min_ratio")),
+        # (Nor for a source the translator called wrong: any length can be right.)
+        min_ratio=0.0 if finding["kind"] in ("duplicate", "source_mismatch") else float(gap_setting("gap_alt_min_ratio")),
         tiny_threshold=thr * 0.8)
     attempt = {"source_id": source["id"], "site": source["site"], "url": entry_url(ch),
                "title": ch.get("title"), "chars": chars_of(lines), "fetched_at": engine._now()}
@@ -887,6 +888,7 @@ def on_alt_chapters(engine, task, result):
                 and triage.get("owner") is None and not detail.get("copy_on_both") \
                 and not source["primary"] \
                 and why and why.startswith("matches a neighbouring") and detail.get("of") \
+                and detail["of"] < finding["chapter_number"] \
                 and _is_text_of(db, book_id, lines, finding["chapter_number"]):
             # Fetched under ch n's own title, the shared text came back: ch n
             # is right, and ch `of` is the copy. Look for ch `of`'s text now.
@@ -924,6 +926,8 @@ def _replace_reason(finding, site):
     elif finding["kind"] == "duplicate":
         was = (f"a copy of chapter {d['of']} (the source site repeated it)"
                if d.get("of") else "a copy of another chapter")
+    elif finding["kind"] == "source_mismatch":
+        was = "not this chapter (the last translation flagged it as the wrong text)"
     else:
         was = "not the chapter (an author's notice or a site error page)"
     return (f"The previously stored source for this chapter was {was}. This is the real chapter "

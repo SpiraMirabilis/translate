@@ -779,6 +779,10 @@ class UserInterface(ABC):
                         self._store_footnote_candidates(
                             chapter_number, end_object.get('title'), chapter_text,
                             chapter_id=chapter_id)
+                        import gap_check
+                        gap_check.note_translated(self.entity_manager, self.book_id, chapter_number,
+                                                  end_object.get('title'), end_object.get('summary'),
+                                                  self.logger)
                     else:
                         # The save failed, so there is no chapter to hang them
                         # on. Drop them rather than let them ride to whatever

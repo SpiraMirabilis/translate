@@ -13,6 +13,21 @@ describe('findingSummary', () => {
   })
 })
 
+describe('source problems', () => {
+  it('labels a chapter the translator flagged', async () => {
+    const { findingSummary, KIND_LABEL } = await import('./GapsPanel')
+    const f = { kind: 'source_mismatch', chapter_number: 1257, detail: { flag: '[Source text …]' } }
+    expect(KIND_LABEL[f.kind]).toBe('Wrong text?')
+    expect(findingSummary(f)).toBe('ch 1257: the translator says the source text is wrong')
+  })
+
+  it('names every chapter sharing one text', async () => {
+    const { findingSummary } = await import('./GapsPanel')
+    const f = { kind: 'duplicate', chapter_number: 573, detail: { of: 574, shared_by: [574, 597, 610] } }
+    expect(findingSummary(f)).toMatch(/ch 573 shares one text with ch 574, 597, 610/)
+  })
+})
+
 describe('duplicateTriage', () => {
   it('explains a chapter posted twice', async () => {
     const { duplicateTriage } = await import('./GapsPanel')
