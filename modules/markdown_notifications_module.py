@@ -127,6 +127,22 @@ the other matchers. Reversal puts a panel back the way it came, except that an
 unbracketed sub-heading returns bracketed — the table stores the two forms
 identically.
 
+The per-book setting **"Box unbracketed item cards and reward screens"** covers
+novels whose system text carries no brackets at all::
+
+    "Congratulations! You received a cactus!"        Item: Zippo Lighter
+    "Quality: Common"                                Quality: Common
+    "Description: Just an ordinary cactus."          Description: A metal lighter…
+    "Note: It has a lot of spines."                  Note: It looks pretty slick…
+
+A card is a run of two or more lines opening with a known field label
+(:data:`_CARD_LABELS`), optionally led by a ``Congratulations…`` line. A second
+paragraph of a description is kept with its card when another field follows it.
+A ``Rewards:`` line puts the block in reward-screen mode, which also takes the
+numbered rewards, any 【…】 lines among them, and the closing comments. Quotation
+marks wrapping the system's voice are dropped, since the box replaces them. See
+:func:`_card_block` for where a block ends.
+
 Forward conversion is idempotent: it consumes the bracket markers it matches, so
 a second pass finds nothing to do. Disabling the module reverses the operation —
 single-column tables (as produced here) are turned back into double-spaced
@@ -211,6 +227,34 @@ _MAX_PANEL_SPAN = 200
 # of being skipped.
 _TRAILING_FN_RE = re.compile(r"((?:\[\d+\])+)$")
 _LEADING_FN_RE = re.compile(r"((?:\[\d+\])+)")
+
+
+# Field labels of an unbracketed item card / status panel (`card_blocks`). A
+# fixed vocabulary, matched case-insensitively: `short words + colon` alone is
+# also the shape of `He said:`.
+_CARD_LABELS = (
+    "name", "item", "item name", "date of storage", "quality", "grade", "rarity",
+    "type", "description", "effect", "effects", "note", "notes", "remarks", "hint",
+    "talent", "talent effect", "sanity", "condition", "severity",
+    "scenario", "current scenario", "scenario type", "difficulty",
+    "scenario difficulty", "current difficulty", "objective", "players",
+    "players alive", "current players alive", "clear rating", "clear comments",
+)
+_CARD_FIELD_RE = re.compile(
+    r"^(" + "|".join(sorted(map(re.escape, _CARD_LABELS), key=len, reverse=True))
+    + r")\s*[:：]\s*\S", re.IGNORECASE)
+_CARD_CONGRATS_RE = re.compile(r"^Congratulations\b", re.IGNORECASE)
+_CARD_REWARDS_RE = re.compile(r"^Rewards?(?: (?:obtained|received))?\s*[:：]$", re.IGNORECASE)
+_CARD_NUM_RE = re.compile(r"^\d{1,2}[.、]\s*\S")
+_FOOTNOTE_DEF_RE = re.compile(r"^\[\d+\]\s")
+# Fields whose text may run on into further paragraphs.
+_CARD_LONG_LABELS = {"description", "effect", "effects", "talent effect", "condition"}
+# How many non-blank paragraphs may sit between two card lines.
+_MAX_CARD_GAP = 3
+# How many trailing paragraphs of closing comments a reward screen may have.
+_MAX_CARD_TAIL = 10
+# Longest card, in non-blank paragraphs.
+_MAX_CARD_SPAN = 60
 
 
 def _notif(line):
@@ -536,7 +580,110 @@ def _panel_section(lines, i):
     return (cells, last) if stats else None
 
 
-def _notif_at(lines, i, stat_panel=False):
+def _card_text(line, in_quote=False):
+    """``(text, still_open)`` — a card line without the quotation marks that
+    wrap the system's voice. ``still_open`` is True when the quote opened here
+    (or earlier, ``in_quote``) runs on into the next paragraph."""
+    s = line.strip()
+    opened = in_quote
+    if s[:1] in ('"', "“"):
+        s = s[1:].lstrip()
+        opened = True
+    # Only the closer of the wrapping quote is dropped: `the scent of "life."`
+    # ends in a quote mark that belongs to the text.
+    if opened and (s.endswith("”") and s.count("”") > s.count("“")
+                   or s.endswith('"') and s.count('"') % 2 == 1):
+        return s[:-1].rstrip(), False
+    return s, opened
+
+
+def _card_block(lines, i):
+    """Match an unbracketed item card, status panel or reward screen starting at
+    ``i``. Returns ``(cells, last_index)`` or None.
+
+    The block starts at a field line or at a ``Congratulations…`` line leading
+    straight into one (or into ``Rewards:``), and needs two field lines to count.
+    Other paragraphs are taken only when something shows they belong:
+
+    - they sit inside a quotation the card opened and has not closed;
+    - another field follows within ``_MAX_CARD_GAP`` paragraphs and the text
+      before them was a long field (in a reward screen, anything);
+    - they follow ``Clear Comments:`` of a reward screen and run to an elision,
+      the footnotes or the end of the chapter within ``_MAX_CARD_TAIL``
+      paragraphs. Otherwise the end is not knowable and they are left as prose.
+
+    An elision, a footnote definition or a table row always ends the block.
+    Outside a reward screen a repeated label does too: it is the next card.
+    """
+    if not isinstance(lines[i], str) or not lines[i].strip():
+        return None
+    first, _ = _card_text(lines[i])
+    congrats = bool(_CARD_CONGRATS_RE.match(first))
+    if not (congrats or _CARD_FIELD_RE.match(first) or _CARD_REWARDS_RE.match(first)):
+        return None
+
+    # The candidate paragraphs: (index, text, quote still open after it).
+    paras = []
+    in_quote = False
+    for j in range(i, len(lines)):
+        if not isinstance(lines[j], str) or len(paras) >= _MAX_CARD_SPAN:
+            break
+        raw = lines[j].strip()
+        if not raw:
+            continue
+        bare, still = _card_text(raw, in_quote)
+        if (_ELLIPSIS_RE.match(bare) or _FOOTNOTE_DEF_RE.match(raw) or _ROW_RE.match(raw)):
+            break
+        paras.append((j, bare, still))
+        in_quote = still
+    # Only the end of the text, an elision or the footnotes bound a tail.
+    bounded = len(paras) < _MAX_CARD_SPAN
+
+    rewards = False
+    seen = set()
+    fields = 0
+    end = 0            # paragraphs accepted so far
+    label = None       # label of the last accepted field
+    for k, (j, text, still) in enumerate(paras):
+        m = _CARD_FIELD_RE.match(text)
+        if m:
+            key = m.group(1).lower()
+            if key in seen and not rewards:
+                break
+        structural = bool(m) or (rewards and (
+            _CARD_NUM_RE.match(text) or _notif(lines[j]) is not None))
+        if k == 0 or structural or _CARD_REWARDS_RE.match(text):
+            gap = k - end
+            if gap and not (gap <= _MAX_CARD_GAP
+                            and (rewards or label in _CARD_LONG_LABELS)):
+                break
+            rewards = rewards or bool(_CARD_REWARDS_RE.match(text))
+            if m:
+                seen.add(key)
+                fields += 1
+                label = key
+            end = k + 1
+        elif end == k and k and paras[k - 1][2]:
+            end = k + 1    # inside the quotation the card opened
+        elif k - end >= _MAX_CARD_GAP:
+            break
+    if fields < 2:
+        return None
+    if rewards and label == "clear comments" and bounded:
+        # Quoted screens closed themselves above; an unquoted one has only the
+        # boundary to go by.
+        quoted = any(lines[j].strip()[:1] in ('"', "“") for j, _, _ in paras[:end])
+        if not quoted and len(paras) - end <= _MAX_CARD_TAIL and not any(
+                lines[j].strip()[:1] in ('"', "“") for j, _, _ in paras[end:]):
+            end = len(paras)
+    cells = []
+    for j, text, _ in paras[:end]:
+        inner = _notif(lines[j])
+        cells.append(inner if inner is not None else text)
+    return cells, paras[end - 1][0]
+
+
+def _notif_at(lines, i, stat_panel=False, card_blocks=False):
     """Return ``(cells, last_index)`` for a notification starting at ``i`` —
     several on one line, one line/one cell, a multi-line block, or (with
     ``stat_panel``) a ``【Heading】:`` panel section — else None.
@@ -554,6 +701,10 @@ def _notif_at(lines, i, stat_panel=False):
         panel = _panel_section(lines, i)
         if panel is not None:
             return panel
+    if card_blocks:
+        card = _card_block(lines, i)
+        if card is not None:
+            return card
     return _multiline_notif(lines, i)
 
 
@@ -569,7 +720,7 @@ def _make_table(cells):
     return rows
 
 
-def _to_tables(lines, stat_panel=False):
+def _to_tables(lines, stat_panel=False, card_blocks=False):
     """Collapse runs of 【…】 / [...] notification lines into single-column tables.
 
     Both bracket styles count as notifications, whether single-line or a
@@ -578,7 +729,8 @@ def _to_tables(lines, stat_panel=False):
     lines are merged into one table. With ``stat_panel``, a ``【Heading】:`` and
     the unbracketed stat entries under it count as one such notification
     (:func:`_panel_section`), so a system panel boxes up whole rather than
-    breaking at its first heading. Idempotent: the bracket markers are
+    breaking at its first heading. With ``card_blocks``, so does an unbracketed
+    item card or reward screen (:func:`_card_block`). Idempotent: the bracket markers are
     consumed, so re-running is a no-op.
     """
     if not isinstance(lines, list):
@@ -588,7 +740,7 @@ def _to_tables(lines, stat_panel=False):
     i = 0
     changed = False
     while i < n:
-        hit = _notif_at(lines, i, stat_panel)
+        hit = _notif_at(lines, i, stat_panel, card_blocks)
         if hit is None:
             out.append(lines[i])
             i += 1
@@ -598,7 +750,7 @@ def _to_tables(lines, stat_panel=False):
         cells, last = hit
         j = last + 1
         while j < n:
-            nt = _notif_at(lines, j, stat_panel)
+            nt = _notif_at(lines, j, stat_panel, card_blocks)
             if nt is not None:
                 more, last = nt
                 cells.extend(more)
@@ -607,7 +759,7 @@ def _to_tables(lines, stat_panel=False):
                 k = j
                 while k < n and isinstance(lines[k], str) and lines[k].strip() == "":
                     k += 1
-                if k < n and _notif_at(lines, k, stat_panel) is not None:
+                if k < n and _notif_at(lines, k, stat_panel, card_blocks) is not None:
                     j = k  # blanks bridge two notifications — keep the group going
                 else:
                     break  # blanks lead to content/EOF — group ends at `last`
@@ -829,7 +981,8 @@ def _from_tables(lines, stat_panel=False):
     return out if changed else lines
 
 
-def _convert(lines, names, any_label, fold_trailing=False, stat_panel=False):
+def _convert(lines, names, any_label, fold_trailing=False, stat_panel=False,
+             card_blocks=False):
     """The full forward pass: fold labels in, then build the tables.
 
     Folding runs first on both sides — a folded line is a whole-line
@@ -838,7 +991,7 @@ def _convert(lines, names, any_label, fold_trailing=False, stat_panel=False):
     lines = _fold_speaker_lines(lines, names, any_label)
     if fold_trailing:
         lines = _fold_trailing_lines(lines)
-    return _to_tables(lines, stat_panel)
+    return _to_tables(lines, stat_panel, card_blocks)
 
 
 class MarkdownNotificationsModule(TranslationModule):
@@ -875,6 +1028,14 @@ class MarkdownNotificationsModule(TranslationModule):
                   "entries below it as rows, so a system status panel boxes up "
                   "whole instead of breaking at its first heading. Off "
                   "(default): only the bracketed lines are boxed.")},
+        {"key": "card_blocks", "type": "bool", "default": False,
+         "label": "Box unbracketed item cards and reward screens",
+         "help": ("On: a run of `Item: …` / `Quality: …` / `Description: …` / "
+                  "`Note: …` lines, a status panel, or a `Congratulations… "
+                  "Rewards:` screen is boxed as one table even though the "
+                  "novel prints it without brackets. Needs at least two "
+                  "recognized field labels in a row. Off (default): only "
+                  "bracketed lines are boxed.")},
     ]
 
     def _settings(self, ctx):
@@ -889,10 +1050,11 @@ class MarkdownNotificationsModule(TranslationModule):
         return names, any_label
 
     def _convert_args(self, ctx):
-        """``(names, any_label, fold_trailing, stat_panel)`` for this ctx."""
+        """``(names, any_label, fold_trailing, stat_panel, card_blocks)``."""
         s = self._settings(ctx)
         return self._fold_args(ctx) + (bool(s.get("fold_trailing_text")),
-                                       bool(s.get("stat_panel")))
+                                       bool(s.get("stat_panel")),
+                                       bool(s.get("card_blocks")))
 
     def transform_source_lines(self, content, ctx):
         """Normalize notification paragraphs before translation.

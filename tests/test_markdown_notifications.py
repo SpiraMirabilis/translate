@@ -566,3 +566,84 @@ class TestTrailingFootnoteMarkers:
             "| --- |",
             "| Upon settlement, the richer the rewards.[1] |",
         ]
+
+
+# --- card_blocks: unbracketed item cards and reward screens (book 218) -------
+
+def _spaced(*paras):
+    out = []
+    for p in paras:
+        out += [p, ""]
+    return out[:-1]
+
+
+def _cards(lines):
+    from modules.markdown_notifications_module import _to_tables
+    return _to_tables(lines, card_blocks=True)
+
+
+def test_card_block_is_off_by_default():
+    from modules.markdown_notifications_module import _to_tables
+    src = _spaced("Item: Vodka", "Quality: Common", "Note: Drink it.")
+    assert _to_tables(src) == src
+
+
+def test_card_block_quoted_card_keeps_ding_and_prose_outside():
+    out = _cards(_spaced(
+        '"Ding!"', '"Congratulations! You received a cactus!"', '"Quality: Common"',
+        '"Description: Made by humans.', 'Second paragraph."', '"Note: It is sharp."',
+        "Jiang Ming put the cactus away."))
+    assert out == [
+        '"Ding!"', "",
+        "| Congratulations! You received a cactus! |", "| --- |", "| Quality: Common |",
+        "| Description: Made by humans. |", "| Second paragraph. |",
+        "| Note: It is sharp. |", "", "Jiang Ming put the cactus away."]
+
+
+def test_card_block_description_continuation_needs_a_following_field():
+    out = _cards(_spaced("Item: Lighter", "Description: Windproof.", "Burns clean.",
+                         "Note: Slick.", "He put it away."))
+    assert "| Burns clean. |" in out
+    assert out[-1] == "He put it away."
+    out = _cards(_spaced("Item: Lighter", "Description: Windproof.", "He put it away."))
+    assert out[-1] == "He put it away."
+
+
+def test_card_block_repeated_label_after_prose_is_a_new_card():
+    out = _cards(_spaced("Name: Chu Men", "Condition: Delusional", "Severity: High",
+                         "He read on.", "Name: Jiang", "Condition: Healthy"))
+    assert out.count("| --- |") == 2 and "He read on." in out
+
+
+def test_card_block_reward_screen_boxes_to_the_footnotes():
+    from modules.markdown_notifications_module import _from_tables
+    out = _cards(_spaced(
+        "Ding!", "Congratulations on clearing 【Home Alone】!", "Rewards:",
+        "1. Sanity Coins: 30【Convertible】", "2. Magic Conch", "Type: Luck",
+        "Note: Ask it.", "3. Talent upgraded", "【Two free draws per day】",
+        "Note: Reduced, not eliminated!", "The risk is still there!",
+        "4. Clear Rating: S", "Clear Comments: Excellent.", "Keep it up.",
+        "[1] A footnote."))
+    assert out[:2] == ["Ding!", ""] and out[-2:] == ["", "[1] A footnote."]
+    assert all(l.startswith("| ") for l in out[2:-2])
+    assert "| Two free draws per day |" in out and "| Keep it up. |" in out
+    assert _cards(out) == out
+    assert _cards(_from_tables(out)) == out
+
+
+def test_card_block_reward_tail_not_guessed_when_story_continues():
+    out = _cards(_spaced("Rewards:", "1. Coins", "Type: None", "Clear Rating: S",
+                         "Clear Comments: Good.", "He woke up.", '"Mom?"'))
+    assert "He woke up." in out
+
+
+def test_card_block_ignores_single_fields_and_speech_tags():
+    for src in (_spaced("Sanity: 76", "He slept."),
+                _spaced("He said:", '"Note: be careful."', "She nodded."),
+                _spaced('"Ding!"', '"Congratulations! You received a box..."', "Enough!")):
+        assert _cards(src) == src
+
+
+def test_card_block_keeps_a_quotation_mark_that_belongs_to_the_text():
+    out = _cards(_spaced("Name: A dog", 'Note: He has the scent of "life."'))
+    assert '| Note: He has the scent of "life." |' in out
