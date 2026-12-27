@@ -73,6 +73,17 @@ _DEFAULT_LINE_PATTERNS = "\n".join([
     "# lookalike letters the skeleton can't fold (էաҟąղ.çօʍ — book 182 ch7)",
     "台灣小說網",
     "台湾小说网",
+    "# TWKAN banners surviving domain removal (book 242)",
+    "【默唸三遍網址*最好幫我分享到Facebook哦】",
+    "【默念三遍网址*最好帮我分享到Facebook哦】",
+    "【章節開始的時候讓你默唸三遍*分享臉書可能有驚喜哦】",
+    "【章节开始的时候让你默念三遍*分享脸书可能有惊喜哦】",
+    "【如果您喜歡本小說*分享到臉書Facebook，作者感激不盡。】",
+    "【如果您喜欢本小说*分享到脸书Facebook，作者感激不尽。】",
+    "請記住本書首發域名：。_",
+    "请记住本书首发域名：。_",
+    "中文域名一鍵直達",
+    "中文域名一键直达",
     "# novels.com.tw watermark line",
     "繁體小說網首發",
     "繁体小说网首发",
@@ -319,16 +330,28 @@ def _process_line(line, line_matchers, substr_regexes, trailing=False):
     return line
 
 
-def _process_list(lines, line_matchers, substr_regexes, trailing=False):
+# Some TWKAN exports have already lost the domain at the first full stop.
+# Match the literal Cyrillic М before skeleton folding can conflate it with
+# Latin M or "rn". Bare 閱讀 before ordinary prose is ambiguous, so keep it.
+_OPENING_READING = re.compile(r"(?:閱讀|阅读)(?:М|(?=\s*$|[」』】”]))")
+
+
+def _process_list(lines, line_matchers, substr_regexes, trailing=False, opening=False):
     out = []
     for l in lines:
         r = _process_line(l, line_matchers, substr_regexes, trailing)
         if r is not None:
+            if opening and isinstance(r, str) and "。" in r:
+                opening = False
+                start = r.index("。") + 1
+                marker = _OPENING_READING.match(r, start)
+                if marker:
+                    r = r[:start] + r[marker.end():]
             out.append(r)
     return out
 
 
-def strip_ad_lines(content, line_matchers, substr_regexes, trailing=False):
+def strip_ad_lines(content, line_matchers, substr_regexes, trailing=False, opening=False):
     """Apply both strategies to a content blob, preserving its shape.
 
     Accepts a list of lines, a JSON-serialized list string, or a newline-joined
@@ -336,7 +359,7 @@ def strip_ad_lines(content, line_matchers, substr_regexes, trailing=False):
     when nothing was rewritten (so callers can cheaply detect no-ops).
     """
     if isinstance(content, list):
-        new = _process_list(content, line_matchers, substr_regexes, trailing)
+        new = _process_list(content, line_matchers, substr_regexes, trailing, opening)
         return new if new != content else content
 
     if isinstance(content, str):
@@ -345,10 +368,10 @@ def strip_ad_lines(content, line_matchers, substr_regexes, trailing=False):
         except (json.JSONDecodeError, TypeError):
             data = None
         if isinstance(data, list):
-            new = _process_list(data, line_matchers, substr_regexes, trailing)
+            new = _process_list(data, line_matchers, substr_regexes, trailing, opening)
             return json.dumps(new, ensure_ascii=False) if new != data else content
         parts = content.split("\n")
-        new = _process_list(parts, line_matchers, substr_regexes, trailing)
+        new = _process_list(parts, line_matchers, substr_regexes, trailing, opening)
         return "\n".join(new) if new != parts else content
 
     return content
@@ -384,6 +407,11 @@ class TwkanModule(TranslationModule):
                   "Clear to disable. Defaults: 69shux.com (with twkan's "
                   "trailing 閱讀), uukanshu's .\\nCOM remnant, ixdzs's "
                   "新笔趣阁.")},
+        {"key": "strip_opening_reading", "type": "bool", "default": False,
+         "label": "Strip TWKAN reading marker after the first 。",
+         "help": ("For chapters with a stray 閱讀 or 阅读 after the first 。, "
+                  "optionally followed by Cyrillic М. Bare markers are removed "
+                  "only at line end or before a closing quote or bracket.")},
         {"key": "strip_trailing_junk", "type": "bool", "default": False,
          "label": "Strip decorated markers after a line's last Chinese text",
          "help": ("For books whose raws end lines with an emoji-wrapped site "
@@ -395,7 +423,7 @@ class TwkanModule(TranslationModule):
     ]
 
     def _matchers(self, ctx):
-        """(line_matchers, substr_regexes, trailing) resolved from this book's settings."""
+        """Resolve patterns and optional filters for this book."""
         settings = self.resolve_settings((ctx.get("module_settings") or {}).get(self.id))
         line_matchers = [_line_matcher(p)
                          for p in _parse_patterns(settings.get("line_delete_patterns"))]
@@ -403,10 +431,11 @@ class TwkanModule(TranslationModule):
                           (_substr_regex(p)
                            for p in _parse_patterns(settings.get("substring_patterns")))
                           if rx is not None]
-        return line_matchers, substr_regexes, bool(settings.get("strip_trailing_junk"))
+        return (line_matchers, substr_regexes, bool(settings.get("strip_trailing_junk")),
+                bool(settings.get("strip_opening_reading")))
 
     def transform_source_lines(self, content, ctx):
-        line_matchers, substr_regexes, trailing = self._matchers(ctx)
-        if not line_matchers and not substr_regexes and not trailing:
+        line_matchers, substr_regexes, trailing, opening = self._matchers(ctx)
+        if not line_matchers and not substr_regexes and not trailing and not opening:
             return content
-        return strip_ad_lines(content, line_matchers, substr_regexes, trailing)
+        return strip_ad_lines(content, line_matchers, substr_regexes, trailing, opening)

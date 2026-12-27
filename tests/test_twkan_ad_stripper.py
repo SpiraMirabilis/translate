@@ -145,3 +145,36 @@ def test_filter_lines_pure_behavior():
     assert removed == ["twkan.com spam here"]
     assert "twkan" not in new_content
     assert "keep this line" in new_content and "keep this too" in new_content
+
+
+@pytest.mark.parametrize("script", SCRIPTS)
+@pytest.mark.parametrize("before, after", [
+    ("地上。閱讀М", "地上。"),
+    ("「晚上好。閱讀М歡迎收聽」", "「晚上好。歡迎收聽」"),
+    ("「是。閱讀」她說。", "「是。」她說。"),
+    ("【遵守的。閱讀】", "【遵守的。】"),
+    ("喊聲。閱讀  ", "喊聲。  "),
+    ("讀完了。閱讀使人快樂。", "讀完了。閱讀使人快樂。"),
+    ("請繼續閱讀。閱讀M碼說明。", "請繼續閱讀。閱讀M碼說明。"),
+])
+def test_opening_reading_marker(script, before, after):
+    module = TwkanModule()
+    ctx = {"module_settings": {"twkan": {"strip_opening_reading": True}}}
+    lines = ["「誰？」", "", script(before), script("第二句。閱讀")]
+    assert strip(lines) == lines
+    expected = [lines[0], "", script(after), lines[-1]]
+    assert module.transform_source_lines(lines, ctx) == expected
+    assert module.transform_source_lines(expected, ctx) == expected
+
+
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_twkan_domainless_banners(script):
+    ads = [
+        "【默唸三遍網址 請問記住了嗎？沒記住的話下章我再問一遍。69🅂🄷🅄🅇.🄲🄾🄼最好幫我分享到Facebook哦】",
+        "【章節開始的時候讓你默唸三遍還記得嗎？分享臉書可能有驚喜哦】",
+        "【如果您喜歡本小說，希望您動動小手分享到臉書Facebook，作者感激不盡。】",
+        "請記住本書首發域名：。_",
+        "中文域名一鍵直達",
+    ]
+    story = script("他在Facebook上分享了網址。")
+    assert strip([story, *map(script, ads)]) == [story]
