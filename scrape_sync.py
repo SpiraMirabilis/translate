@@ -70,7 +70,7 @@ DEFAULTS = {
     "scrape_sweep_hours": "5,13,21",
     "scrape_chunk_size": 50,
     "scrape_default_gap": 10,
-    "scrape_toc_spacing_seconds": 20,
+    "scrape_toc_spacing_seconds": 150,
     "scraper_url": DEFAULT_SCRAPER_URL,
     "scrape_engine": "",
     "scrape_notify_url": "",
@@ -1043,22 +1043,31 @@ class ScrapeEngine:
     # -- TOC sweep -----------------------------------------------------------
 
     def schedule_sweep(self):
-        """Queue a TOC check per book once per sweep slot (scrape_sweep_hours).
-        The slot is the latest of today's hours already passed; before the
-        first one nothing fires, and a slot missed while the worker was down
-        is covered by the next one. Completed books are skipped."""
+        """Queue a TOC check per book once per sweep slot (scrape_sweep_hours),
+        one book every scrape_toc_spacing_seconds (0 = all at once).
+
+        The slot is the latest sweep hour already passed, yesterday's last one
+        before today's first, so a sweep that runs past midnight carries on.
+        The longest-unswept book goes first: a sweep that outlasts its slot
+        rolls into the next one without starving anyone. The time of the last
+        queued check lives in the database (last_sweep_at), so a restart keeps
+        the pace. Completed books are skipped."""
         now = self.clock()
-        passed = [h for h in sweep_hours() if h <= now.hour]
-        if not passed:
-            return 0
-        sweep_at = now.replace(hour=passed[-1], minute=0, second=0, microsecond=0)
+        hours = sweep_hours()
+        passed = [h for h in hours if h <= now.hour]
+        day = now if passed else now - datetime.timedelta(days=1)
+        sweep_at = day.replace(hour=(passed or hours)[-1], minute=0, second=0, microsecond=0)
         sweep_iso = sweep_at.isoformat(timespec="seconds")
         spacing = int(setting("scrape_toc_spacing_seconds"))
+        books = self.db.list_book_scrapes()
+        if spacing > 0:
+            cutoff = (now - datetime.timedelta(seconds=spacing)).isoformat(timespec="seconds")
+            if any((b.get("last_sweep_at") or "") > cutoff for b in books):
+                return 0
         known = load_supported_sites()
         sites = known["sites"] if known else None
-        per_site = {}
         queued = 0
-        for b in self.db.list_book_scrapes():
+        for b in sorted(books, key=lambda b: b.get("last_sweep_at") or ""):
             if b["mode"] not in ("queue", "auto") or not b.get("source_url"):
                 continue
             # A completed series gets no new chapters; the mode stays set, so
@@ -1075,14 +1084,11 @@ class ScrapeEngine:
                 continue
             if self.db.has_open_scrape_task(b["book_id"], kinds=("toc",)):
                 continue
-            site = site_of(b["source_url"])
-            i = per_site.get(site, 0)
-            per_site[site] = i + 1
-            not_before = (now + datetime.timedelta(seconds=i * spacing)).isoformat(timespec="seconds")
-            self.db.create_scrape_task(b["book_id"], "toc", reason="sweep",
-                                       priority=PRIORITY_TOC, not_before=not_before)
+            self.db.create_scrape_task(b["book_id"], "toc", reason="sweep", priority=PRIORITY_TOC)
             self.db.update_book_scrape(b["book_id"], last_sweep_at=self._now())
             queued += 1
+            if spacing > 0:
+                break
         if queued:
             self._log("info", f"sweep ({sweep_at:%H:%M}): queued {queued} TOC check(s)")
         return queued

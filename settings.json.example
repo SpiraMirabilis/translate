@@ -228,7 +228,7 @@
   // env: SCRAPE_TRANSLATION_MODEL
   "scrape_translation_model": "claudecode:claude-opus-5-5",
   // env: SCRAPE_TOC_SPACING_SECONDS
-  "scrape_toc_spacing_seconds": 20,
+  "scrape_toc_spacing_seconds": 150,
 
   // Browser engine per job: "" (the scraper's default), "patchright" or
   // "extension" — which one draws fewer Cloudflare challenges is still open.

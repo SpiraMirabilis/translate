@@ -252,7 +252,9 @@ def test_sweep_fires_once_per_slot(db, book):
         return len([t for t in db.list_scrape_tasks(book_id=book) if t["reason"] == "sweep"])
 
     clock.now = clock.now.replace(hour=4)
-    assert engine.schedule_sweep() == 0  # before 05:00
+    db.update_book_scrape(book, last_sweep_at=(
+        clock.now - datetime.timedelta(hours=6)).isoformat(timespec="seconds"))
+    assert engine.schedule_sweep() == 0  # before 05:00, swept in yesterday's 21:00 slot
     for hour, expected in ((5, 1), (12, 1), (13, 2), (20, 2), (21, 3), (23, 3)):
         clock.now = clock.now.replace(hour=hour)
         engine.schedule_sweep()
@@ -261,6 +263,37 @@ def test_sweep_fires_once_per_slot(db, book):
     clock.advance(hours=6)  # next day, 05:00
     engine.schedule_sweep()
     assert sweeps() == 4
+
+
+def test_sweep_queues_one_book_per_interval(db, book, monkeypatch):
+    monkeypatch.setitem(SETTINGS, "scrape_toc_spacing_seconds", 150)
+    clock = Clock()
+    clock.now = clock.now.replace(hour=23, minute=56, second=0, microsecond=0)
+    # Different sites: the interval is between books, not per site.
+    books = [book, _book_on(db, "https://69shuba.com/book/5.htm"),
+             _book_on(db, "https://ixdzs8.com/read/7/")]
+    for i, b in enumerate(books):   # the last one has waited longest
+        db.update_book_scrape(b, mode="queue", last_sweep_at=(
+            clock.now - datetime.timedelta(hours=10 + i)).isoformat(timespec="seconds"))
+
+    def swept():
+        return [t["book_id"] for t in db.list_scrape_tasks(order="t.id") if t["reason"] == "sweep"]
+
+    order = books[::-1]
+    assert make_engine(db, FakeScraper([]), clock=clock).schedule_sweep() == 1
+    assert swept() == order[:1]
+    clock.advance(seconds=140)
+    # A restarted worker keeps the pace.
+    engine = make_engine(db, FakeScraper([]), clock=clock)
+    assert engine.schedule_sweep() == 0
+    clock.advance(seconds=10)
+    assert engine.schedule_sweep() == 1
+    clock.advance(seconds=150)      # past midnight: the 21:00 sweep carries on
+    assert clock.now.hour == 0
+    assert engine.schedule_sweep() == 1
+    assert swept() == order
+    clock.advance(seconds=150)
+    assert engine.schedule_sweep() == 0     # all done for this slot
 
 
 def test_parse_sweep_hours():
@@ -383,10 +416,10 @@ def test_vanished_cursor_stops_the_book(db, book):
 def test_failed_job_retries_with_backoff_and_resumes(db, book):
     scraper = FakeScraper([entry(n) for n in range(1, 4)])
     clock = Clock()
-    clock.now = clock.now.replace(hour=3)  # before the daily sweep
+    clock.now = clock.now.replace(hour=3)
     engine = make_engine(db, scraper, clock=clock)
     check_and_link(db, engine, book)  # empty book: linked before ch1
-    db.update_book_scrape(book, mode="queue")
+    db.update_book_scrape(book, mode="queue", last_sweep_at=engine._now())  # no sweep due
     scraper.fail_next = 1
     scrape_sync.queue_chapter_chunk(db, book, "catchup",
                                     db.get_book_scrape(book, include_toc=True)["last_toc"]["chapters"],
@@ -430,10 +463,10 @@ def test_restart_resumes_polling_instead_of_resubmitting(db, book):
 def test_pause_suspends_the_job_and_resume_retries_it(db, book):
     scraper = FakeScraper([entry(n) for n in range(1, 4)])
     clock = Clock()
-    clock.now = clock.now.replace(hour=3)  # before the daily sweep
+    clock.now = clock.now.replace(hour=3)
     engine = make_engine(db, scraper, clock=clock)
     check_and_link(db, engine, book)
-    db.update_book_scrape(book, mode="queue")
+    db.update_book_scrape(book, mode="queue", last_sweep_at=engine._now())  # no sweep due
     scrape_sync.queue_chapter_chunk(db, book, "catchup",
                                     db.get_book_scrape(book, include_toc=True)["last_toc"]["chapters"],
                                     base_number=None)
@@ -621,7 +654,7 @@ def test_existing_numbers_are_not_requeued(db, book):
 def test_forced_check_behaves_like_the_daily_one(db, book):
     scraper = FakeScraper([entry(n) for n in range(1, 4)])
     clock = Clock()
-    clock.now = clock.now.replace(hour=3)  # before the daily sweep
+    clock.now = clock.now.replace(hour=3)
     engine = make_engine(db, scraper, clock=clock)
     seed_queue(db, book, [1])
     check_and_link(db, engine, book)

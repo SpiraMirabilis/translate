@@ -160,7 +160,7 @@ SCHEMA = {
     # book_scrape.run_options.translation_model). Deliberately not the model
     # of the book's latest chapter, which goes stale over a break.
     "scrape_translation_model": ("SCRAPE_TRANSLATION_MODEL", "claudecode:claude-opus-5-5", str),
-    "scrape_toc_spacing_seconds": ("SCRAPE_TOC_SPACING_SECONDS", 20,                 int),
+    "scrape_toc_spacing_seconds": ("SCRAPE_TOC_SPACING_SECONDS", 150,                int),
     # Browser engine per job: "" (the scraper's default), "patchright" or
     # "extension" — which one draws fewer Cloudflare challenges is still open.
     "scrape_engine":           ("SCRAPE_ENGINE",           "",                        str),
