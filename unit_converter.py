@@ -560,6 +560,59 @@ def _is_interval(match: re.Match) -> bool:
                 or _NOT_INTERVAL_AFTER_RE.match(s, match.end()))
 
 
+# "The shichen" as a span already under way: "with a ke left before the shichen
+# was up" is a quarter hour short of two hours (book 177 ch838), where the bare
+# pattern said "before the hour was up". On its own "the shichen was up" is as
+# often the appointed time (时辰已到), so it counts as a span only after "before",
+# after "<time> left until", or when the line has already given a count of one
+# shichen ("you have one shichen. When the shichen is up, ...").
+_SPAN_ADVERB = r"(?:(?:even|fully|quite|nearly|almost|completely|entirely)\s+)?"
+_SPAN_VERBS = {
+    "was": "were", "is": "are", "has": "have", "passes": "pass", "elapses": "elapse",
+    "expires": "expire", "ends": "end", "runs": "run",
+}
+_SPAN_DETERMINERS = {"the": "the", "this": "these", "that": "those"}
+
+
+def _build_span_pattern(unit_names: str) -> re.Pattern:
+    return re.compile(
+        r"(?<!['’\w\-])"
+        r"(?:(?P<part>within|(?:end|rest|remainder)\s+of)\s+)?"
+        r"(?P<det>the|this|that)\s+"
+        r"(?P<unit>" + unit_names + r")(?!['’\w\-])(?!\s*\()(?!\s+of\b)"
+        r"(?:(?P<gap>\s+)(?P<verb>"
+        r"(?:was|is)(?=\s+" + _SPAN_ADVERB + r"(?:up|over|out)\b(?!\s+of\b))"
+        r"|(?:has|had)(?=\s+" + _SPAN_ADVERB + r"(?:passed|elapsed|expired|ended|run\s+out)\b)"
+        r"|(?:ran|runs)(?=\s+out\b)"
+        r"|(?:passed|elapsed|expired|ended|passes|elapses|expires|ends)\b"
+        r"))?",
+        re.IGNORECASE
+    )
+
+
+_SPAN_LEAD_RE = re.compile(
+    r"\b(?:before|(?:left|remaining|remained|to\s+go)\s+(?:until|till))\s+$", re.IGNORECASE)
+
+
+def _build_one_unit_pattern(unit_names: str) -> re.Pattern:
+    """A count of exactly one: "a shichen", "one full shichen", not "half a shichen"."""
+    return re.compile(
+        r"(?<!['’\w\-])(?<!\bhalf\s)(?<!\bof\s)(?:an?|one|1)\s+"
+        r"(?:(?:full|whole|entire|single)\s+)?(?:" + unit_names + r")"
+        r"(?!['’\w\-])(?!\s+and\s+a\s+(?:half|quarter)\b)",
+        re.IGNORECASE
+    )
+
+
+def _is_span(match: re.Match, uset: "_UnitSet") -> bool:
+    if match.group("part"):
+        return True
+    if not match.group("verb"):
+        return False
+    before = match.string[:match.start()]
+    return bool(_SPAN_LEAD_RE.search(before) or uset.one_unit_pattern.search(before))
+
+
 def _parse_ordinal(text: str) -> int:
     text = text.lower()
     if text[0].isdigit():
@@ -593,6 +646,10 @@ class _UnitSet:
             _build_ordinal_pattern(_unit_alternation(scaled)) if scaled else None)
         self.interval_pattern = (
             _build_interval_pattern(_unit_alternation(scaled)) if scaled else None)
+        self.span_pattern = (
+            _build_span_pattern(_unit_alternation(scaled)) if scaled else None)
+        self.one_unit_pattern = (
+            _build_one_unit_pattern(_unit_alternation(scaled)) if scaled else None)
         # The earthly-branch clock ("third ke of the wu hour") and qualified
         # ke ("every ke") are the Chinese time system; they run only for a
         # table that carries it.
@@ -1396,6 +1453,25 @@ def _convert_interval_match(match: re.Match, uset: _UnitSet) -> str:
     return _match_case(full, f"every {_number_to_words(unit_info.value)} {unit_info.unit}s")
 
 
+def _convert_span_match(match: re.Match, uset: _UnitSet) -> str:
+    """"(before) the shichen was" -> "the two hours were"; "within the shichen"
+    -> "within two hours"; "the rest of the shichen" -> "... the two hours"."""
+    full = match.group(0)
+    unit_info = uset.lookup(match.group("unit"))
+    if unit_info is None:
+        return full
+    part = match.group("part")
+    det = _SPAN_DETERMINERS[match.group("det").lower()] + " "
+    if part and part.lower() == "within" and det == "the ":
+        det = ""  # may be the first mention, and reads right when it isn't
+    out = (f"{part + ' ' if part else ''}{det}"
+           f"{_number_to_words(unit_info.value)} {unit_info.unit}s")
+    verb = match.group("verb")
+    if verb:
+        out += match.group("gap") + _SPAN_VERBS.get(verb.lower(), verb)
+    return _match_case(full, out)
+
+
 def _convert_bare_match(match: re.Match, uset: _UnitSet) -> str:
     """Replace callback for bare unit matches (from the unit set's bare_pattern).
 
@@ -1754,12 +1830,13 @@ def convert_units(lines: List[str], cleaning_model: Optional[str] = None,
     #   1. point-in-time expressions (_POINT_RE) — "third ke of the wu hour"
     #   2. ordinals (uset.ordinal_pattern)        — "the third shichen"
     #   3. intervals (uset.interval_pattern)      — "every shichen"
-    #   4. quantity-bearing spans (uset.pattern)  — "two shichen"
-    #   5. bare units (uset.bare_pattern)         — "the appointed shichen"
+    #   4. spans under way (uset.span_pattern)    — "before the shichen was up"
+    #   5. quantity-bearing spans (uset.pattern)  — "two shichen"
+    #   6. bare units (uset.bare_pattern)         — "the appointed shichen"
     # Lower-precedence matches are dropped where they overlap a higher one, so a
     # phrase is handled exactly once.
     all_matches = []  # List of (line_idx, match_obj, match_id)
-    match_kind: dict = {}  # match_id -> "point" | "ordinal" | "interval" | "main" | "bare" | "keq"
+    match_kind: dict = {}  # match_id -> "point" | "ordinal" | "interval" | "span" | "main" | "bare" | "keq"
     for line_idx, line in enumerate(lines):
         point_spans = []
         for match in (_POINT_RE.finditer(line) if uset.chinese_time else ()):
@@ -1786,6 +1863,14 @@ def convert_units(lines: List[str], cleaning_model: Optional[str] = None,
                 continue
             point_spans.append((match.start(), match.end()))
             match_kind[len(all_matches)] = "interval"
+            all_matches.append((line_idx, match, len(all_matches)))
+        for match in (uset.span_pattern.finditer(line) if uset.span_pattern else ()):
+            if any(s < match.end() and match.start() < e for s, e in point_spans):
+                continue
+            if _name_rejects(match) or not _is_span(match, uset):
+                continue
+            point_spans.append((match.start(), match.end()))
+            match_kind[len(all_matches)] = "span"
             all_matches.append((line_idx, match, len(all_matches)))
 
         main_spans = []
@@ -1837,7 +1922,7 @@ def convert_units(lines: List[str], cleaning_model: Optional[str] = None,
         # leaving ~30 durations as pinyin across book 106 even after
         # unit_cleaning_prompt.txt was told 'ke' is genuine.
         def _needs_classifier(m):
-            if match_kind.get(m[2]) in ("point", "ordinal", "interval", "keq"):
+            if match_kind.get(m[2]) in ("point", "ordinal", "interval", "span", "keq"):
                 return False
             unit_text = m[1].groupdict().get("unit") or ""
             info = uset.lookup(unit_text)
@@ -1874,6 +1959,8 @@ def convert_units(lines: List[str], cleaning_model: Optional[str] = None,
                 prefix = _agree_indefinite_before(prefix, replacement)
             elif kind == "interval":
                 replacement = _convert_interval_match(match, uset)
+            elif kind == "span":
+                replacement = _convert_span_match(match, uset)
             elif kind == "bare":
                 replacement = _convert_bare_match(match, uset)
             elif kind == "keq":

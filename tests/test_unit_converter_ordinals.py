@@ -92,3 +92,42 @@ def test_intervals_scale(src, expected):
 ])
 def test_figurative_every_hour_is_not_an_interval(src, expected):
     assert _one(src) == expected
+
+
+@pytest.mark.parametrize("src,expected", [
+    # Book 177 ch838: 在一个时辰还差一刻钟的时候.
+    ("With one ke left before the shichen was up, Ye Linglong completed her formation.",
+     "With fifteen minutes left before the two hours were up, Ye Linglong completed her formation."),
+    ("before the shichen is even over", "before the two hours are even over"),
+    ("before the shichen had passed", "before the two hours had passed"),
+    ("before the shichen has fully elapsed", "before the two hours have fully elapsed"),
+    ("before that shichen runs out", "before those two hours run out"),
+    ("before the double-hour ended", "before the two hours ended"),
+    ("with a ke left until the shichen was up", "with fifteen minutes left until the two hours were up"),
+    ("could make it within the shichen.", "could make it within two hours."),
+    ("Within this shichen, no one spoke.", "Within these two hours, no one spoke."),
+    ("for the rest of the shichen", "for the rest of the two hours"),
+    ("You may stay for one shichen. When the shichen is up, leave.",
+     "You may stay for two hours. When the two hours are up, leave."),
+])
+def test_the_shichen_as_a_span_scales(src, expected):
+    assert _one(src) == expected
+    assert _one(expected) == expected
+
+
+@pytest.mark.parametrize("src,expected", [
+    # The appointed time (时辰已到), not a span.
+    ("The shichen was up, and court was dismissed.", "The hour was up, and court was dismissed."),
+    ("until the shichen was up and court was dismissed",
+     "until the hour was up and court was dismissed"),
+    ("The shichen has come.", "The hour has come."),
+    ("before the shichen was right", "before the hour was right"),
+    ("before the shichen of departure", "before the hour of departure"),
+    ("He slept for a shichen. The shichen was late.", "He slept for two hours. The hour was late."),
+    # The count on the line is not one shichen.
+    ("He waited half a shichen. When the shichen was up, he left.",
+     "He waited an hour. When the hour was up, he left."),
+    ("before the zhongtou was up", "before the hour was up"),
+])
+def test_the_appointed_shichen_is_not_a_span(src, expected):
+    assert _one(src) == expected

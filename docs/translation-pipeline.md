@@ -245,6 +245,10 @@ the other languages' patterns.
   to the bare-unit path ("third hour") and the half was dropped ("two hours and a half").
 - **Intervals scale** too: "every/each/per shichen" → "every two hours". Figurative uses
   ("every day, every shichen", "in every shichen") stay "every hour" (`_is_interval`).
+- **"The shichen" as a span under way** scales: "before the shichen was up" → "before the two
+  hours were up", "within the shichen" → "within two hours", "the rest of the shichen". A plain
+  "the shichen was up / has come" stays "the hour" because it is often the appointed time
+  (时辰已到), unless the same line already gave a count of one shichen (`_is_span`).
 - Covered by `tests/test_unit_converter_languages.py` and `tests/test_unit_converter_ordinals.py`.
 
 ## 529 "Overloaded" retry
