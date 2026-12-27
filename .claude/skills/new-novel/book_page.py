@@ -8,14 +8,17 @@ chapter, description) and the page title. The job is sent at priority 1000
 job already running; on a timeout, fall back to web search snippets.
 """
 import argparse, html, re, sys
-sys.path.insert(0, '/home/mdm/t9')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import scrape_sync
+from novel_links import check_mirror
 
 ap = argparse.ArgumentParser()
 ap.add_argument('url')
 ap.add_argument('--timeout', type=float, default=600)
 ap.add_argument('--priority', type=float, default=1000)
 a = ap.parse_args()
+a.url = check_mirror(a.url)
 raw = scrape_sync.make_client(timeout=60).page(a.url, timeout=a.timeout, priority=a.priority).decode('utf-8', 'replace')
 t = re.search(r'<title>(.*?)</title>', raw, re.S)
 print('page title:', html.unescape(t.group(1).strip()) if t else '-')

@@ -23,6 +23,12 @@ Helpers live next to this file (run from `/home/mdm/t9`):
 | `wait_for_chapters.py BID --until-idle --hours 10` | Same, but waits for the **whole** download: exits once the book has no open scrape task (step 9) |
 | `check_tags.py "a, b, …"` | Validates tags against NU + `tag_vocab.json`, folds aliases, prints the list to store |
 
+Use the [shared helper guide](README.md) for the remaining steps. Start with
+`book_state.py BID --init` after matching the book. Reuse `queue_audit.py`, `skim.py`,
+`save_marketing.py`, `apply_notes.py` and `verify_book.py` instead of writing scripts in
+each book directory. Only use `cover_upload.py` for an explicitly requested upload.
+Preview queue changes with `queue_repair.py` and wait for approval of moves and drops.
+
 ## Entry points
 
 - **A novel is named** (Chinese title, often Traditional, and/or a source link): start at step 1.
@@ -42,10 +48,18 @@ explain web-novel basics. Each step's deliverable is approved before moving on,
 except where this file says to proceed (creating the book after the title is chosen,
 starting the scrape).
 
+## Original publication and scraper sources
+
+For full workups and existing-book metadata checks, identify the publisher's canonical novel page (e.g. `https://www.qidian.com/book/<id>/` or `https://fanqienovel.com/page/<id>`). Use the user's link, indexed search results or catalog references. Verify the original title, author and protagonist, remove tracking parameters and check `books.original_url` for an existing match with `scrape_sync.url_key`. If uncertain, leave it unset and report the gap. Preserve an existing verified link.
+
+- `books.original_url` is the reader-facing Book Detail link. Supply it once with `--original-url`. For an existing book use `d.update_book(BID, original_url=url)` alone. Never scrape the publisher, pass its URL to `book_page.py`, or include it in `source_url`, `source_urls`, `book_sources`, TOC or gap checks.
+- Use `--source-url` only for verified mirrors, primary first. If given only a publisher page, look for a matching mirror. For manual import without a mirror, omit `--source-url` and use `--mode off`. Skip scraper waits in that case.
+- Verify the original and all mirrors separately in the dry run and with `get_book` after saving. Report the publisher link and scraper sources separately.
+
 ## 1. Research
 
 - `WebSearch` with `mode: "extended"`; retry with Simplified characters if given Traditional.
-- If there's a source link on a supported site (`logs/scraper_sites.json`), run
+- If there's a mirror link on a supported site (`logs/scraper_sites.json`), run
   `book_page.py URL` in the background. It goes in at priority 1000, ahead of every
   queued job, so it waits only for the job already running (one chunk at most), and
   it returns author, status and blurb straight from the page.
@@ -84,7 +98,7 @@ Proceed without asking once the title and pen name are chosen.
 
 1. **Traditional or Simplified?** twkan, jpxs123, ixdzs.tw and novel543 serve Traditional.
    ixdzs8.com served Simplified. Anything else: look at the page text from step 1.
-2. Run `create_book.py --title … --author … --source-title … --source-url … --trad yes|no`
+2. Run `create_book.py --title … --author … --source-title … --original-url … --source-url … --trad yes|no`
    (repeat `--source-url` for other sites carrying the book: the first is the primary,
    the rest are alternates the gap checker takes missing or placeholder chapters from),
    read the dry run (it flags title/URL/original-title collisions and unsupported
@@ -242,6 +256,28 @@ What goes in:
   (or book Actions → Modules in the admin UI). Do it now, before anything is
   translated. A book with only the odd bracketed aside doesn't need it. Say in the
   summary whether you turned it on.
+- **Historical novels: no footnote cap.** If the book is set in a real historical
+  period, with real dynasties, courts, offices and people (palace/court dramas,
+  alt-history, transmigration into a real reign; e.g. #93 *Wanli*, #201 *My Father Is
+  Yongzheng*), lift the per-chapter auto-apply cap on the `footnote_scan` module.
+  The default places at most 4 per chapter and leaves the rest pending, and these
+  books want far more: B201's first chapter needed nearly every candidate placed.
+  0 means "place none", so "uncapped" is a large number. Do it now, before anything is
+  translated, and carry the module's other settings over (a write replaces the whole
+  set):
+  ```python
+  from config import TranslationConfig; from db import DatabaseManager; from logger import Logger
+  from modules import apply_module_settings_change
+  import footnote_scan_core as f
+  c = TranslationConfig(); lg = Logger(c); d = DatabaseManager(c, lg)
+  s = dict(d.get_module_settings(BID, f.SCAN_MODULE_ID) or {})
+  s[f.AUTO_APPLY_MAX_SETTING] = 1000
+  apply_module_settings_change(d, d.get_book(book_id=BID), f.SCAN_MODULE_ID, s, c, lg)
+  print(f.auto_apply_settings(d, BID))   # (True, 1000)
+  ```
+  (or book Actions → Modules → Footnote scan → "Auto-apply: max footnotes per
+  chapter"). When curating these books later, don't hold them to the 0–4 per chapter
+  density guideline either. Say in the summary that you lifted the cap.
 - **Glossaries:** `Chinese → **English**` with brief glosses. Fanfic: official English canon
   names are mandatory (map back from the Chinese localization; mark uncertain ones
   "verify"). Parody names stay in-world; never swap in real companies. Real people,
@@ -276,7 +312,7 @@ What goes in:
 
 ## 8. Finish
 
-1. Re-read the book (`get_book`): title, author, original title, trad flag, description,
+1. Re-read the book (`get_book`): title, author, original title, original_url, source_urls, trad flag, description,
    tags. Tell the user about anything that reverted (a Books-form save from a stale page
    reverts fields; it happened to 177 and 188).
 2. Cover: check `cover_image` is set. If not, remind the user to upload it.
@@ -338,5 +374,6 @@ processing without asking.
 - [ ] Blurb + short version; description and tags stored
 - [ ] Notes applied (header → sections → ENTITY CATEGORIES → Lastly); categories set
 - [ ] System or heavy bracket notifications → `markdown_notifications` module enabled
+- [ ] Historical novel (real period, court, offices, people) → `footnote_scan` auto-apply cap lifted (`auto_apply_max` 1000)
 - [ ] Metadata re-read; cover uploaded; public on the user's word; status row added
 - [ ] Whole download watched (`--until-idle`); queue compared to the TOC by URL; renumber plan approved and applied; status row updated

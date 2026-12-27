@@ -1,0 +1,4 @@
+interface:
+  display_name: "New Novel"
+  short_description: "Prepare a T9 web novel and generate its cover"
+  default_prompt: "Use $new-novel to research this novel for T9 and suggest English titles and pen names."

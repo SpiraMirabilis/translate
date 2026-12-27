@@ -10,7 +10,8 @@ book has no open scrape task on two polls in a row (row count ignored, since a
 book with repeated heading numbers may never reach the TOC count).
 """
 import argparse, sys, time
-sys.path.insert(0, '/home/mdm/t9')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from config import TranslationConfig
 from db import DatabaseManager
 from logger import Logger
