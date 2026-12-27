@@ -476,3 +476,26 @@ def test_a_hold_expires_by_itself(admin_client, stub_runs, monkeypatch):
         json.dump({"until": past, "reason": "a crashed restart"}, f)
     assert start_queue.held() is None
     assert _start(admin_client, 1).status_code == 200
+
+
+def test_abort_at_a_chapter_conflict_stops_only_that_book(admin_client, stub_runs, monkeypatch):
+    monkeypatch.setattr(stub_runs, "_max_concurrent", 2)
+    _start(admin_client, 14)
+    _start(admin_client, 79)
+    _start(admin_client, 14, chapter=2)  # waits behind the running book 14
+    job = stub_runs.get(14)
+    job.await_prompt("chapter_conflict", {"book_id": 14, "chapter_number": 5})
+
+    resp = admin_client.post("/api/translate/resolve-chapter-conflict",
+                             json={"book_id": 14, "decision": "abort"})
+    assert resp.status_code == 200
+    assert resp.json()["dropped_waiting"] == 1
+
+    # The worker is unblocked into a cancel: its _check_cancelled() raises
+    # TranslationCancelled, which releases the queue item rather than dropping it.
+    assert job.is_cancelled()
+    assert not job.auto_process
+    assert job._chapter_conflict_event.is_set()
+    assert job.pending_chapter_conflict is None
+    assert not stub_runs.get(79).is_cancelled()
+    assert _pending(admin_client) == []

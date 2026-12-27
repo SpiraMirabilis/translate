@@ -5,11 +5,12 @@
  * collides with an already-translated chapter, and whose source text differs.
  * Shows the existing chapter and the incoming queue item side-by-side and
  * asks the user how to resolve: skip, merge, overwrite, renumber the
- * existing chapter, or renumber the incoming chapter.
+ * existing chapter, or renumber the incoming chapter — or abort, which stops
+ * the run here and leaves the queue item queued.
  */
 import { useState, useCallback, useEffect } from 'react'
 import { api } from '../services/api'
-import { AlertTriangle, Check, X, Merge, ArrowRightLeft } from 'lucide-react'
+import { AlertTriangle, Check, X, Merge, ArrowRightLeft, Square } from 'lucide-react'
 
 export default function ChapterConflictPanel({
   bookId,
@@ -230,9 +231,18 @@ export default function ChapterConflictPanel({
               translated, and both source and translation are joined end to end.
               &quot;Renumber&quot; moves either chapter to a new number. &quot;Insert &amp; shift queue&quot; translates
               this item as the next chapter and bumps every later queue item up by one.
-              &quot;Overwrite&quot; replaces the existing chapter.
+              &quot;Overwrite&quot; replaces the existing chapter. &quot;Abort&quot; stops translating
+              this book here and leaves the queue item queued, so you can sort it out first.
             </div>
             <div className="flex items-center gap-2 flex-wrap justify-end">
+            <button
+              className="btn-secondary flex items-center gap-1.5 mr-auto"
+              onClick={() => submit('abort')}
+              disabled={submitting}
+              title="Stop translating this book now. Nothing is changed and the queue item stays in the queue."
+            >
+              <Square size={13} /> Abort
+            </button>
             <button
               className="btn-success flex items-center gap-1.5"
               onClick={() => submit('cancel')}

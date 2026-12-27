@@ -174,7 +174,7 @@ class JsonFixRequest(BaseModel):
 
 
 class ChapterConflictRequest(BaseModel):
-    decision: str  # "proceed" | "cancel" | "merge" | "renumber_existing" | "renumber_new"
+    decision: str  # "proceed" | "cancel" | "merge" | "renumber_existing" | "renumber_new" | "insert_shift" | "abort"
     new_chapter_number: Optional[int] = None  # Required for renumber_*; optional merge target
     book_id: Optional[int] = None  # which job this answers
 
@@ -415,7 +415,7 @@ async def resolve_chapter_conflict(req: ChapterConflictRequest):
     job = _resolve_job(req.book_id, awaiting="awaiting_chapter_conflict")
     if job is None or job.status != "awaiting_chapter_conflict":
         raise HTTPException(status_code=409, detail="Not waiting for chapter conflict resolution.")
-    valid_decisions = ("proceed", "cancel", "merge", "renumber_existing", "renumber_new", "insert_shift")
+    valid_decisions = ("proceed", "cancel", "merge", "renumber_existing", "renumber_new", "insert_shift", "abort")
     if req.decision not in valid_decisions:
         raise HTTPException(status_code=400, detail=f"decision must be one of {valid_decisions}.")
     if req.decision in ("renumber_existing", "renumber_new"):
@@ -425,6 +425,23 @@ async def resolve_chapter_conflict(req: ChapterConflictRequest):
     pending = job.pending_chapter_conflict or {}
     ch = pending.get("chapter_number")
     book_name = pending.get("book_title")
+
+    if req.decision == "abort":
+        # Stop the run here, exactly like the book's Stop button: the queue item
+        # is released (it stays queued, conflict and all), the auto-process loop
+        # ends, and a start waiting behind this book is dropped so it does not
+        # walk straight back into the same conflict.
+        dropped = []
+        if _start_queue is not None and job.book_id is not None:
+            dropped = await asyncio.to_thread(
+                _start_queue.drop_for_book, job.book_id, "translation aborted at a chapter conflict")
+        await job.log_activity_async(
+            type='info',
+            message=f'Chapter {ch}: translation aborted — the queue item stays queued.',
+            book_id=pending.get("book_id"), chapter=ch, book_name=book_name,
+        )
+        _cancel_job(job)
+        return {"status": "ok", "dropped_waiting": len(dropped)}
     label_map = {
         "proceed":            "Overwriting existing chapter…",
         "merge":              (f"Appending new part to chapter {req.new_chapter_number} and translating it…"
