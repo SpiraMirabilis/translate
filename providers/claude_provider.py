@@ -54,6 +54,8 @@ class _ClaudeStream(StreamingResponse):
 
 
 class ClaudeProvider(ModelProvider):
+
+    supports_web_search = True
     """
     Provider for Anthropic Claude models.
     
@@ -219,6 +221,16 @@ class ClaudeProvider(ModelProvider):
             request_params["output_config"] = {"effort": thinking_effort}
             request_params.pop("temperature", None)
 
+        # Opt-in web research (backfill_original_urls.py): the server-side
+        # web search tool, at most `web_search` searches. Translation never
+        # passes it.
+        web_search = kwargs.pop("web_search", None)
+        if web_search:
+            if stream:
+                raise ValueError("Claude: web_search is only supported with stream=False")
+            request_params["tools"] = [{"type": "web_search_20260318", "name": "web_search",
+                                        "max_uses": int(web_search)}]
+
         # Add any additional parameters
         request_params.update(kwargs)
 
@@ -258,6 +270,9 @@ class ClaudeProvider(ModelProvider):
                     raise OverloadedError(str(e)[:300])
                 raise
         
+        if web_search:
+            return self._web_search_result(request_params, response, model, json_mode)
+
         if stream:
             return _ClaudeStream(response)
         else:
@@ -285,6 +300,49 @@ class ClaudeProvider(ModelProvider):
                 "model": response.model if hasattr(response, 'model') else model
             }
     
+    def _web_search_result(self, request_params, response, model, json_mode, max_resumes=5):
+        """Finish a web-search turn: resume `pause_turn` (the server's search
+        loop hit its iteration limit) by sending the paused content back
+        unchanged, then return the usual OpenAI-shaped dict, with usage summed
+        over every request plus `web_searches`, and the queries in `searches`."""
+        responses = [response]
+        convo = list(request_params["messages"])
+        container = getattr(response, "container", None)
+        for _ in range(max_resumes):
+            if response.stop_reason != "pause_turn":
+                break
+            convo.append({"role": "assistant", "content": response.content})
+            params = dict(request_params, messages=convo)
+            if container is not None:
+                params["container"] = container.id
+            response = self.client.messages.create(**params)
+            responses.append(response)
+            container = getattr(response, "container", None) or container
+        if response.stop_reason == "pause_turn":
+            raise RuntimeError(f"Claude web search still paused after {max_resumes} resumes")
+        text = "".join(b.text for r in responses for b in (r.content or [])
+                       if getattr(b, "type", None) == "text")
+        if json_mode:
+            text = self._strip_markdown_fences(text)
+        usage: Dict[str, int] = {}
+        searches = 0
+        for r in responses:
+            for k, v in self._usage_dict(r.usage).items():
+                usage[k] = usage.get(k, 0) + v
+            stu = getattr(r.usage, "server_tool_use", None)
+            searches += (getattr(stu, "web_search_requests", 0) or 0) if stu else 0
+        usage["web_searches"] = searches
+        queries = [(getattr(b, "input", None) or {}).get("query")
+                   for r in responses for b in (r.content or [])
+                   if getattr(b, "type", None) == "server_tool_use" and getattr(b, "name", "") == "web_search"]
+        return {
+            "choices": [{"message": {"content": text, "role": "assistant"},
+                         "finish_reason": "stop" if response.stop_reason == "end_turn" else response.stop_reason}],
+            "usage": usage,
+            "searches": [q for q in queries if q],
+            "model": getattr(response, "model", model),
+        }
+
     @staticmethod
     def _usage_dict(usage: Any) -> Dict[str, int]:
         """OpenAI-shaped usage. With caching on, Anthropic's `input_tokens`

@@ -337,6 +337,11 @@ class ModelProvider(ABC):
     This defines the interface that all LLM providers must implement
     to work with the translation engine.
     """
+
+    # True when chat_completion accepts `web_search=N` (at most N web searches,
+    # stream=False only): an opt-in for research scripts such as
+    # backfill_original_urls.py. Translation never passes it.
+    supports_web_search = False
     
     def __init__(self, api_key: str, base_url: Optional[str] = None, **kwargs):
         """

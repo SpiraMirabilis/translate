@@ -9,7 +9,9 @@ The translation system prompt is delivered via `--system-prompt-file`, which
 both passes it to the model as a true system message AND suppresses Claude
 Code's default system prompt (CLAUDE.md auto-discovery, working-directory
 info, env info, tool definitions, etc.). Tools are disabled with `--tools ""`
-since translation never calls them. Sessions are not persisted
+since translation never calls them (a caller that passes `web_search=N`,
+like backfill_original_urls.py, gets WebSearch/WebFetch and nothing else).
+Sessions are not persisted
 (`--no-session-persistence`) so they don't show up in `claude --resume`.
 
 Streaming uses `--output-format stream-json --verbose
@@ -135,6 +137,8 @@ def _call_cwd() -> Optional[str]:
 class ClaudeCodeProvider(ModelProvider):
     """Provider that invokes the local `claude` CLI in print mode."""
 
+    supports_web_search = True
+
     # The engine passes `mcp_tools` only to providers that say they take it.
     supports_mcp_tools = True
 
@@ -174,6 +178,11 @@ class ClaudeCodeProvider(ModelProvider):
     ) -> Union[Dict[str, Any], StreamingResponse]:
         json_mode = bool(response_format and response_format.get("type") == "json_object")
         mcp_tools = kwargs.pop("mcp_tools", None)
+        # Opt-in web research (backfill_original_urls.py): the CLI's own
+        # WebSearch/WebFetch, nothing else. Translation never passes it.
+        web_search = kwargs.pop("web_search", None)
+        if web_search and stream:
+            raise ValueError("claude CLI: web_search is only supported with stream=False")
         if mcp_tools and (not valid_research_config(mcp_tools)
                           or not _mcp_reachable(mcp_tools.get("url", ""))):
             logger.warning("claude CLI: MCP server %s unreachable — translating without tools",
@@ -203,7 +212,7 @@ class ClaudeCodeProvider(ModelProvider):
             self.bin_path, "-p",
             "--model", model,
             "--no-session-persistence",
-            "--tools", "",
+            "--tools", "WebSearch,WebFetch" if web_search else "",
             "--effort", effort,
             # Disable MCP entirely. `--tools ""` blocks built-in tools but
             # not MCP servers — without this the CLI loads every MCP server
@@ -213,12 +222,20 @@ class ClaudeCodeProvider(ModelProvider):
             "--strict-mcp-config",
             "--mcp-config", self._mcp_config(mcp_tools),
         ]
+        allowed, max_turns = [], 0
         if mcp_tools:
             # --tools "" keeps the built-ins off; the t9 server's tools are
             # allowed wholesale (it is read-only), and the turn cap bounds how
             # many lookups one chunk can make.
-            cmd += ["--allowedTools", f"mcp__{MCP_SERVER_NAME}",
-                    "--max-turns", str(int(mcp_tools.get("max_turns") or 8))]
+            allowed.append(f"mcp__{MCP_SERVER_NAME}")
+            max_turns += int(mcp_tools.get("max_turns") or 8)
+        if web_search:
+            # A search and a fetch of what it found per allowed search, plus
+            # the answer turn.
+            allowed += ["WebSearch", "WebFetch"]
+            max_turns += 2 * int(web_search) + 2
+        if allowed:
+            cmd += ["--allowedTools", ",".join(allowed), "--max-turns", str(max_turns)]
         if os.environ.get("CLAUDE_CODE_DEBUG"):
             # --debug writes to its own log destination, not stderr; use
             # --debug-file so we actually capture the output.
@@ -236,9 +253,9 @@ class ClaudeCodeProvider(ModelProvider):
             cmd += ["--system-prompt-file", sys_path]
 
         logger.info(
-            "claude CLI call: model=%s stream=%s json_mode=%s sys_chars=%d user_chars=%d timeout=%ss mcp=%s",
+            "claude CLI call: model=%s stream=%s json_mode=%s sys_chars=%d user_chars=%d timeout=%ss mcp=%s web=%s",
             model, stream, json_mode, len(system_prompt), len(user_prompt), self.timeout,
-            "on" if mcp_tools else "off",
+            "on" if mcp_tools else "off", web_search or "off",
         )
 
         self._sweep_orphan_session_files()
@@ -343,8 +360,17 @@ class ClaudeCodeProvider(ModelProvider):
                 # A 529 may exit non-zero with the notice on stderr (or stdout).
                 if looks_overloaded(result.stderr, strict=False) or looks_overloaded(result.stdout, strict=False):
                     raise OverloadedError(stderr_tail or result.stdout.strip()[:200] or "529 Overloaded")
+                # An empty stderr says nothing: name the result's subtype
+                # (error_max_turns, …) or show the end of stdout instead.
+                detail = stderr_tail
+                if not detail:
+                    try:
+                        parsed = json.loads(result.stdout)
+                        detail = f"{parsed.get('subtype')}: {str(parsed.get('result') or '')[:300]}"
+                    except (ValueError, AttributeError):
+                        detail = result.stdout.strip()[-500:]
                 raise RuntimeError(
-                    f"claude CLI failed (exit {result.returncode}): {stderr_tail}"
+                    f"claude CLI failed (exit {result.returncode}): {detail}"
                 )
             # When the API is saturated the CLI prints "API Error: 529
             # Overloaded" to stdout and exits 0; surface it as a retryable

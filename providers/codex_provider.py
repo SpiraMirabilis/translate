@@ -14,6 +14,8 @@ Each call is one non-interactive, ephemeral `codex exec --json` turn:
   and `--ignore-rules`, so nothing from the host leaks into the prompt.
 - The agent tooling translation never uses (shell, web search, apps, plugins,
   sub-agents, image tools, ...) is switched off with `-c features.X=false`.
+  A caller that passes `web_search=N` (backfill_original_urls.py, never
+  translation) gets `web_search="live"`, capped at 2N searches per call.
   That cuts Codex's per-call overhead from ~13.6k to ~4k input tokens, which
   matters because every chunk is billed against the user's usage limit. The
   `-c` form is deliberate: an unknown key there is only a warning, whereas
@@ -135,6 +137,8 @@ class _CodexStream(StreamingResponse):
 class CodexProvider(ModelProvider):
     """Provider that invokes the local `codex` CLI (`codex exec`)."""
 
+    supports_web_search = True
+
     supports_mcp_tools = True
 
     def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None, **kwargs):
@@ -161,7 +165,8 @@ class CodexProvider(ModelProvider):
                 user_parts.append(content)
         return "\n\n".join(sys_parts), "\n\n".join(user_parts)
 
-    def _build_cmd(self, model: str, sys_path: Optional[str], mcp_tools=None) -> List[str]:
+    def _build_cmd(self, model: str, sys_path: Optional[str], mcp_tools=None,
+                   web_search=None) -> List[str]:
         # Translation gains nothing from deep reasoning, and the response only
         # arrives at the end of the turn, so long thinking looks like a hang.
         # CODEX_EFFORT overrides (low|medium|high|xhigh|max).
@@ -179,6 +184,8 @@ class CodexProvider(ModelProvider):
             "-c", f"model_reasoning_effort={_toml_str(effort)}",
         ]
         for override in _CONFIG_OVERRIDES:
+            if web_search and override.startswith("web_search="):
+                override = 'web_search="live"'   # opt-in web research only
             cmd += ["-c", override]
         for feature in _DISABLED_FEATURES:
             cmd += ["-c", f"features.{feature}=false"]
@@ -216,6 +223,10 @@ class CodexProvider(ModelProvider):
     ) -> Union[Dict[str, Any], StreamingResponse]:
         json_mode = bool(response_format and response_format.get("type") == "json_object")
         mcp_tools = kwargs.pop("mcp_tools", None)
+        # Opt-in web research (backfill_original_urls.py): Codex's live web
+        # search, capped at twice the searches asked for. Translation never
+        # passes it, so its calls keep web_search="disabled".
+        web_search = kwargs.pop("web_search", None)
         if mcp_tools and (not valid_research_config(mcp_tools)
                           or not _mcp_reachable(mcp_tools.get("url", ""))):
             logger.warning("codex CLI: research server unavailable or scope invalid — translating without tools")
@@ -258,7 +269,7 @@ class CodexProvider(ModelProvider):
 
         call_workdir = tempfile.mkdtemp(prefix="t9-codex-")
         self.workdir = call_workdir
-        cmd = self._build_cmd(model, sys_path, mcp_tools)
+        cmd = self._build_cmd(model, sys_path, mcp_tools, web_search=web_search)
         logger.info(
             "codex CLI call: model=%s stream=%s json_mode=%s sys_chars=%d user_chars=%d timeout=%ss mcp=%s",
             model, stream, json_mode, len(system_prompt), len(user_prompt), self.timeout, bool(mcp_tools),
@@ -324,7 +335,8 @@ class CodexProvider(ModelProvider):
                 raise RuntimeError(f"codex CLI stdin closed unexpectedly: {e}")
 
             events = self._events(proc, stderr_buf, cleanup, lookup_budget=lookup_budget,
-                                  timed_out=timed_out)
+                                  timed_out=timed_out,
+                                  search_budget=2 * int(web_search) if web_search else None)
             handed_off = True
             if stream:
                 usage_out: Dict[str, int] = {}
@@ -347,12 +359,14 @@ class CodexProvider(ModelProvider):
                     shutil.rmtree(call_workdir, ignore_errors=True)
 
     def _events(self, proc: subprocess.Popen, stderr_buf: deque, cleanup,
-                lookup_budget=None, timed_out=None):
+                lookup_budget=None, timed_out=None, search_budget=None):
         """Yield ("answer", text, usage) once the turn completes. Raises on a
         failed turn, mapping usage limits and OpenAI saturation onto the
-        engine's pause/retry exceptions."""
+        engine's pause/retry exceptions. With web search on, the usage also
+        carries `web_searches` and `web_search_queries`."""
         last_message = ""
         lookups = set()
+        searches = {}
         answer = None
         try:
             for line in proc.stdout:
@@ -375,6 +389,11 @@ class CodexProvider(ModelProvider):
                             lookups.add(item.get("id") or f"call-{len(lookups)}")
                         if len(lookups) > lookup_budget:
                             raise RuntimeError("codex CLI research lookup budget exceeded")
+                elif (item.get("type") == "web_search" and etype == "item.completed"
+                      and search_budget is not None):
+                    searches[item.get("id") or f"search-{len(searches)}"] = item.get("query") or ""
+                    if len(searches) > search_budget:
+                        raise RuntimeError("codex CLI web search budget exceeded")
                 elif etype == "item.completed" and item.get("type") == "agent_message":
                     # The last agent message of the turn is the answer.
                     if item.get("phase") != "commentary":
@@ -386,7 +405,11 @@ class CodexProvider(ModelProvider):
                 elif etype == "turn.completed":
                     if lookup_budget is not None and not last_message:
                         raise RuntimeError("codex CLI research turn completed without a final answer")
-                    answer = (last_message, event.get("usage") or {})
+                    usage = dict(event.get("usage") or {})
+                    if search_budget is not None:
+                        usage["web_searches"] = len(searches)
+                        usage["web_search_queries"] = [q for q in searches.values() if q]
+                    answer = (last_message, usage)
                     # Let the CLI finish its normal shutdown, including any
                     # refreshed subscription credentials, before group cleanup.
                     try:
@@ -498,7 +521,11 @@ class CodexProvider(ModelProvider):
                          ("reasoning_output_tokens", "thinking_tokens")):
             if usage.get(src) is not None:
                 out_usage[dst] = int(usage.get(src) or 0)
+        if usage.get("web_searches") is not None:
+            out_usage["web_searches"] = int(usage["web_searches"])
+        extra = {"searches": usage["web_search_queries"]} if usage.get("web_search_queries") else {}
         return {
+            **extra,
             "choices": [
                 {
                     "message": {"content": content, "role": "assistant"},

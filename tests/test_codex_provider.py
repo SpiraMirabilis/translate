@@ -47,6 +47,15 @@ if mode in ("research", "mcp_failure", "budget"):
     ev(type="item.completed", item={"id": "r0", "type": "reasoning", "text": "private reasoning"})
     ev(type="item.completed", item={"id": "final", "type": "agent_message", "text": '{"content":["Translation"]}'})
     ev(type="turn.completed", usage={"input_tokens": 10, "output_tokens": 5})
+elif mode in ("websearch", "websearch_many"):
+    for n in range(3 if mode == "websearch_many" else 2):
+        item = {"id": "ws" + str(n), "type": "web_search", "query": "", "action": {"type": "other"}}
+        ev(type="item.started", item=item)
+        ev(type="item.completed", item=dict(item, query="没钱修什么仙 起点 " + str(n),
+           action={"type": "search", "query": "q"}))
+    ev(type="item.completed", item={"id": "final", "type": "agent_message", "phase": "final_answer",
+       "text": '{"url": "https://www.qidian.com/book/1/"}'})
+    ev(type="turn.completed", usage={"input_tokens": 900, "cached_input_tokens": 100, "output_tokens": 40})
 elif mode == "init_failure":
     ev(type="item.completed", item={"id": "mcp-warning", "type": "error", "message": "MCP initialization failed"})
     ev(type="item.completed", item={"id": "final", "type": "agent_message", "text": '{"content":["Translation"]}'})
@@ -370,3 +379,30 @@ def test_success_shutdown_timeout_still_reaps_process(fake, caplog, monkeypatch)
     assert "did not exit within" in caplog.text and "after success; terminating" in caplog.text
     with pytest.raises(ProcessLookupError):
         os.kill(fake.log()["pid"], 0)
+
+
+def _override(argv, key):
+    return [argv[i + 1] for i, a in enumerate(argv) if a == "-c" and argv[i + 1].startswith(key + "=")]
+
+
+def test_web_search_stays_disabled_for_translation(fake):
+    fake("ok")
+    assert _override(fake.log()["argv"], "web_search") == ['web_search="disabled"']
+
+
+def test_web_search_opt_in_goes_live_and_counts_searches(fake):
+    text, resp = fake("websearch", json_mode=False, web_search=1)
+    assert _override(fake.log()["argv"], "web_search") == ['web_search="live"']
+    assert json.loads(text)["url"] == "https://www.qidian.com/book/1/"
+    assert resp["usage"]["web_searches"] == 2
+    assert resp["searches"] == ["没钱修什么仙 起点 0", "没钱修什么仙 起点 1"]
+
+
+def test_web_search_budget_is_twice_the_searches_asked_for(fake):
+    with pytest.raises(RuntimeError, match="web search budget"):
+        fake("websearch_many", json_mode=False, web_search=1)     # 3 > 2
+
+
+def test_search_events_are_ignored_without_web_search(fake):
+    text, resp = fake("websearch", json_mode=False)
+    assert "web_searches" not in resp["usage"] and "searches" not in resp
