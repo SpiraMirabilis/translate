@@ -77,3 +77,37 @@ def test_word_ending_ignores_footnote_marker_and_mixed_chain():
 def test_heading_line_zero_is_not_a_split():
     lines = ["Chapter 12 The Gate", "the wind rose."]
     assert find_split_runs(lines, ("word",)) == []
+
+
+SPEECH = ['"At this stage,"', "", '"a martial artist recovers faster."']
+
+
+def test_speech_split_is_opt_in():
+    assert find_split_runs(SPEECH) == []
+    assert find_split_runs(SPEECH, ("quote", "word", "comma")) == []
+    assert find_split_runs(SPEECH, ("speech",)) == [[0, 2]]
+
+
+def test_speech_split_variants():
+    curly = ["“At this stage[2],” ", "“a martial artist recovers.”"]
+    assert find_split_runs(curly, ("speech",)) == [[0, 1]]
+    # After a comma the case doesn't matter; after a bare word it does.
+    assert find_split_runs(['"In that battle,"', '"Lin Yuan won."'], ("speech",)) == [[0, 1]]
+    assert find_split_runs(['"Let me show you"', '"what it means."'], ("speech",)) == [[0, 1]]
+    # A full stop, a suspense break or chat lines are separate.
+    for a, b in [('"Stop."', '"no."'), ('"Can I ask..."', '"what is it?"'),
+                 ('"Why is it—"', '"that he left?"'), ('"Nice! +1"', '"Nice! +1"')]:
+        assert find_split_runs([a, b], ("speech",)) == []
+
+
+def test_speech_chain_with_tag():
+    lines = ['"Tomorrow,"', '"all citizens,"', '"may log in,"', "he said."]
+    assert find_split_runs(lines, ("speech", "quote")) == [[0, 1, 2, 3]]
+    assert validate_merge(lines, '"Tomorrow, all citizens, may log in," he said.') is None
+
+
+def test_validate_speech_drops_exactly_the_junction_pair():
+    parts = [SPEECH[0], SPEECH[2]]
+    assert validate_merge(parts, '"At this stage, a martial artist recovers faster."') is None
+    assert validate_merge(parts, " ".join(parts)) == "quote marks changed"
+    assert validate_merge(parts, "At this stage, a martial artist recovers faster.") == "quote marks changed"

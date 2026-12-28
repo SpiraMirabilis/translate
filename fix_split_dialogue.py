@@ -24,9 +24,21 @@ kinds, ignoring trailing footnote markers like [2]:
   quote  a closing quote (" ” ' ’ 」 』). The default, and the 2026-12-03 sweep.
   word   a letter or digit: no punctuation at all.
   comma  a comma (, ，).
-Its next non-blank line must start with a lowercase ASCII letter. Endings on
-— or … are deliberately not kinds: those are mostly suspense breaks carried
-over from the source ("Then—" / "who has decreed…"). A chapter's line 0 that
+Its next non-blank line must start with a lowercase ASCII letter.
+
+One more kind looks at both lines, for one speech cut into two quotations:
+
+    "At this stage,"
+
+    "a martial artist's ability to recover improves dramatically."
+
+  speech a comma inside a closing quote, then a line that opens a new
+         quotation (any case: `"In that battle," / "Lin Yuan faced…"`); or a
+         letter or digit inside it, then a quotation opening in lowercase
+         (capitals there are chat spam and stat blocks).
+
+Endings on — or … are deliberately not kinds: those are mostly suspense breaks
+carried over from the source ("Then—" / "who has decreed…"). A chapter's line 0 that
 reads as a heading is never a candidate. Markdown structure (table
 rows, headings, list items, blockquotes, ⟦…⟧ sentinel lines, images, code
 fences) is never a candidate on either side. A chain such as A / B / C, where B
@@ -42,8 +54,8 @@ REPAIR (model). Each candidate gets one of three actions:
          no subject: words were lost). Left for a human.
 A merge is accepted only if it is LOSSLESS. It needs the same words as the
 parts in any order (case and punctuation ignored), the same footnote markers,
-the same ⟦…⟧ sentinels and the same number of double-quote marks, all on one
-line. A merge that fails this is recorded as `rejected`, never applied.
+the same ⟦…⟧ sentinels and the same number of double-quote marks (less the
+closing and opening mark at each `speech` junction), all on one line. A merge that fails this is recorded as `rejected`, never applied.
 
 APPLY. The model only sees the lines it was given; nothing else in the chapter
 changes. Every write is also logged (old and new content) to
@@ -59,6 +71,7 @@ Usage:
     python3 fix_split_dialogue.py scan --all --out /tmp/cands.jsonl
     python3 fix_split_dialogue.py scan --book 29 --book 115 --out cands.jsonl
     python3 fix_split_dialogue.py scan --all --ends quote,word,comma --out cands.jsonl
+    python3 fix_split_dialogue.py scan --book 249 --ends quote,word,comma,speech --out cands.jsonl
     python3 fix_split_dialogue.py propose --in cands.jsonl --out props.jsonl \\
         [--model claudecode:claude-opus-5-5] [--workers 4] [--limit N]
     python3 fix_split_dialogue.py report --in props.jsonl [--show flag,rejected]
@@ -88,7 +101,15 @@ DEFAULT_MODEL = "claudecode:claude-opus-5-5"
 CLOSE_QUOTES = "\"”'’」』"
 QUOTE_END_RE = re.compile(r"[" + re.escape(CLOSE_QUOTES) + r"](?:\[\d+\])*\s*$")
 TRAILING_MARKERS_RE = re.compile(r"(?:\[\d+\])*\s*$")
-END_KINDS = ("quote", "word", "comma")
+OPEN_QUOTES = "\"“「『'‘"
+# `…stage,"` then `"a martial…`: one quotation closed and reopened mid-sentence.
+_CLOSE = r"([" + re.escape(CLOSE_QUOTES) + r"])(?:\[\d+\])*\s*$"
+_OPEN = r"^\s*([" + re.escape(OPEN_QUOTES) + r"])\s*"
+SPEECH_COMMA_END_RE = re.compile(r"[,，](?:\[\d+\])*" + _CLOSE)
+SPEECH_WORD_END_RE = re.compile(r"[^\W_](?:\[\d+\])*" + _CLOSE)
+SPEECH_START_RE = re.compile(_OPEN + r"[^\W_]")
+SPEECH_LOWER_START_RE = re.compile(_OPEN + r"[a-z]")
+END_KINDS = ("quote", "word", "comma", "speech")
 
 
 def ending_kind(line):
@@ -105,7 +126,29 @@ def ending_kind(line):
     if last in ",，":
         return "comma"
     return None
+
+
 STARTS_LOWER_RE = re.compile(r"^\s*[a-z]")
+
+
+def speech_junction(la, lb):
+    """(closing mark, opening mark) if `la` closes a quotation mid-sentence and
+    `lb` reopens it, else None."""
+    for end_re, start_re in ((SPEECH_COMMA_END_RE, SPEECH_START_RE),
+                             (SPEECH_WORD_END_RE, SPEECH_LOWER_START_RE)):
+        end, start = end_re.search(la), start_re.match(lb)
+        if end and start:
+            return end.group(1), start.group(1)
+    return None
+
+
+def split_kind(la, lb):
+    """Which END_KINDS kind of split sits between two prose lines, or None."""
+    if STARTS_LOWER_RE.match(lb):
+        return ending_kind(la)
+    return "speech" if speech_junction(la, lb) else None
+
+
 # Lines that are Markdown structure, not prose paragraphs.
 STRUCTURAL_RE = re.compile(r"^\s*(?:\||#{1,6}\s|>|[-*+]\s|\d+[.)]\s|⟦|!\[|```|~~~)")
 
@@ -125,8 +168,7 @@ def find_split_runs(lines, ends=("quote",)):
     """Return runs of line indices, e.g. [[12, 14], [30, 32, 34]].
 
     Each run is a sequence of non-blank lines where every line but the last
-    ends on one of the `ends` kinds (see ending_kind) and every line but the
-    first starts lowercase. Only blank lines may sit between members of a run.
+    is split from the next by one of the `ends` kinds (see split_kind). Only blank lines may sit between members of a run.
     """
     ends = set(ends)
     nonblank = [i for i, l in enumerate(lines) if isinstance(l, str) and l.strip()]
@@ -136,8 +178,7 @@ def find_split_runs(lines, ends=("quote",)):
         a, b = nonblank[k], nonblank[k + 1]
         la, lb = lines[a], lines[b]
         is_split = (_is_prose(la) and _is_prose(lb)
-                    and STARTS_LOWER_RE.match(lb)
-                    and ending_kind(la) in ends
+                    and split_kind(la, lb) in ends
                     and not _is_heading(a, la))
         if is_split:
             if current and current[-1] == a:
@@ -221,7 +262,7 @@ def candidates_for_chapter(row, ends=("quote",)):
             "content_sha": sha,
             "lines": run,
             "parts": [lines[i] for i in run],
-            "ends": [ending_kind(lines[i]) for i in run[:-1]],
+            "ends": [split_kind(lines[a], lines[b]) for a, b in zip(run, run[1:])],
             "before": _nonblank_neighbours(lines, run[0], -1, 2),
             "after": _nonblank_neighbours(lines, run[-1], +1, 2),
             "source": hint,
@@ -255,7 +296,11 @@ def validate_merge(parts, text):
         return "footnote markers changed"
     if collections.Counter(SENTINEL_RE.findall(joined)) != collections.Counter(SENTINEL_RE.findall(text)):
         return "sentinels changed"
-    if sum(joined.count(c) for c in DQUOTE_CHARS) != sum(text.count(c) for c in DQUOTE_CHARS):
+    # Rejoining one speech removes the closing and opening mark at the junction.
+    dropped = sum(mark in DQUOTE_CHARS for a, b in zip(parts, parts[1:])
+                  for mark in speech_junction(a, b) or ())
+    if (sum(joined.count(c) for c in DQUOTE_CHARS) - dropped
+            != sum(text.count(c) for c in DQUOTE_CHARS)):
         return "quote marks changed"
     before, after = _word_bag(joined), _word_bag(text)
     if before != after:
@@ -277,11 +322,11 @@ def splice(lines, merges):
 # Model step
 # ---------------------------------------------------------------------------
 
-SYSTEM_PROMPT = """You repair one formatting defect in English translations of web novels: a sentence was broken across two paragraphs. One paragraph stops mid-sentence (on a closing quote, on a comma, or with no punctuation at all) and the next paragraph continues the same sentence, starting with a lowercase letter.
+SYSTEM_PROMPT = """You repair one formatting defect in English translations of web novels: a sentence was broken across two paragraphs. One paragraph stops mid-sentence (on a closing quote, on a comma, or with no punctuation at all) and the next paragraph continues the same sentence, usually starting with a lowercase letter. Sometimes both paragraphs are quotations: one speech was closed mid-sentence and reopened, and the second may then start with a capital ("I", a name).
 
 For each numbered item, choose an action:
 - "merge": the parts belong to one paragraph. Return the rebuilt paragraph in "text".
-- "keep": the lowercase part is genuinely separate and must stay its own paragraph (an author's note or "ps:", an emoticon, a watermark, a username, a list or quiz entry such as "b) rational", verse or lyrics laid out line by line, a chat log or forum post...).
+- "keep": the second part is genuinely separate and must stay its own paragraph (an author's note or "ps:", an emoticon, a watermark, a username, a list or quiz entry such as "b) rational", verse or lyrics laid out line by line, a chat log or forum post...). Two quotations by different speakers, one cutting in on or finishing the other's sentence, are also "keep", as are separate quoted terms or list entries.
 - "flag": it is a continuation, but joining cannot fix it, e.g. words seem to be missing (a verb with no subject), or the parts don't fit together. Say why in "reason".
 
 Rules for "text":
@@ -292,10 +337,12 @@ Rules for "text":
     With a "thump," + "the shell closed." -> With a "thump," the shell closed.
     Just as he thought he was about to leave, + the voice sounded again. -> Just as he thought he was about to leave, the voice sounded again.
     The sight of it + left everyone frozen. -> The sight of it left everyone frozen.
+- When both parts are quotations and one speaker is carrying on the same sentence, make them a single quotation: remove the closing mark of the first and the opening mark of the second.
+    "At this stage," + "a martial artist's ability to recover improves dramatically." -> "At this stage, a martial artist's ability to recover improves dramatically."
 - You may instead put the speaker first when it reads better, for example when it introduces a long or multi-sentence quote:
     "This is worlds apart from what you were before. You need to appreciate it." + "the two said."
     -> The two said, "This is worlds apart from what you were before. You need to appreciate it."
-- Keep footnote markers such as [2] attached to the same word, keep any ⟦...⟧ markers verbatim, and keep every quotation mark.
+- Keep footnote markers such as [2] attached to the same word, keep any ⟦...⟧ markers verbatim, and keep every quotation mark other than a pair removed by the rule above.
 - Fix nothing else in the text.
 
 The surrounding paragraphs and the source text are context only. The source is the Chinese/Korean/Japanese/Russian original; when marked approximate, it is only the region near the passage. Never edit the context.
