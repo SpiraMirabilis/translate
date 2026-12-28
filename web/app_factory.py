@@ -21,6 +21,8 @@ import os
 import re
 from contextlib import asynccontextmanager
 from html import escape
+from typing import get_args
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -852,6 +854,37 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
         def _canonical_tag(url: str | None) -> str | None:
             return f'<link rel="canonical" href="{escape(url, quote=True)}" />' if url else None
 
+        def _index_for_discussions(path, request):
+            params = request.query_params
+            query = {}
+            path = "/" + path.rstrip("/")
+            if path == "/library/discussions":
+                if re.fullmatch(r"[1-9][0-9]*", params.get("book_id", "")):
+                    query["book_id"] = params["book_id"]
+                elif params.get("category") in get_args(comments_public.Category):
+                    query["category"] = params["category"]
+            elif re.fullmatch(r"[1-9][0-9]{0,17}", params.get("post", "")):
+                post = int(params["post"])
+                # Resolve anonymously. For nonpublic posts leave the lookup to
+                # the reader, which can supply the author's identity.
+                result = comments_public.resolve_discussion_post(post)
+                if result:
+                    topic, _, page, _ = result
+                    path = f"/library/discussions/{topic['id']}"
+                    if page > 1:
+                        path += f"?page={page}"
+                return RedirectResponse(f"{path}#post-{post}", status_code=301)
+
+            page = params.get("page", "")
+            if re.fullmatch(r"[1-9][0-9]*", page) and page != "1":
+                query["page"] = page
+            if query:
+                path += "?" + urlencode(query)
+            base = sitemap_builder.resolve_base_url(ctx["config"])
+            html = _with_head_tags(_index_html_text, [_canonical_tag(base + path if base else None)])
+            site_tag = _inline_json("site-data", public.public_site_info())
+            return HTMLResponse(_public_page(html.replace("</body>", site_tag + "</body>", 1)))
+
         def _not_found():
             if public_only and os.path.isfile(notfound_html):
                 with open(notfound_html, "r", encoding="utf-8") as fh:
@@ -1106,8 +1139,7 @@ def create_app(config=None, logger=None, public_only: bool = False) -> FastAPI:
             if re.fullmatch(r"library/discussions(?:/[1-9][0-9]*)?/?", full_path):
                 if not _public_catalog_allowed():
                     return _not_found()
-                site_tag = _inline_json("site-data", public.public_site_info())
-                return HTMLResponse(_public_page(_index_html_text.replace("</body>", site_tag + "</body>", 1)))
+                return _index_for_discussions(full_path, request)
             if _about_path_re.match(full_path):
                 return _index_for_about(request)
             m = _book_path_re.match(full_path)

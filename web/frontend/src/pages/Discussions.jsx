@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Lock, Pin, Plus, Sun, Sunset, Moon, MessagesSquare } from 'lucide-react'
 import { useReaderPrefs } from '../hooks/useReaderPrefs'
 import { useSite } from '../App'
 import { getPublicTheme } from '../components/library/theme'
 import { libraryHome } from '../lib/libraryHome'
-import { bookForumLink, categories, commentRequest, commentTheme, loadIdentity } from '../lib/comments'
+import { bookForumLink, categories, commentRequest, commentTheme, loadIdentity, postLink } from '../lib/comments'
 import { relativeTime } from '../lib/relativeTime'
 import PublicFooter from '../components/library/PublicFooter'
 import ModeratorSession from '../components/ModeratorSession'
@@ -51,7 +51,7 @@ function TopicList({ topics, t, book }) {
           </div>
         </div>
         <span className={`sm:text-center text-sm tabular-nums ${t.subtleText}`}>{topic.replies}<span className="sm:hidden"> {topic.replies === 1 ? 'reply' : 'replies'}</span></span>
-        <Link to={`${home}/${topic.id}?post=${topic.last_id}`} className={`text-right text-sm hover:underline ${t.link}`} title="Go to latest post">{relativeTime(topic.activity)}</Link>
+        <Link to={postLink(topic.id, topic.last_id)} className={`text-right text-sm hover:underline ${t.link}`} title="Go to latest post">{relativeTime(topic.activity)}</Link>
       </article>
     ))}
   </div>
@@ -62,7 +62,8 @@ export default function Discussions() {
   const [params] = useSearchParams()
   const bookId = topicId ? null : params.get('book_id')
   const category = topicId || bookId ? null : params.get('category')
-  const post = topicId && params.get('post')
+  const { pathname, search, hash } = useLocation()
+  const post = topicId && (/^#post-([1-9][0-9]*)$/.exec(hash)?.[1] || params.get('post'))
   const page = params.get('page') || '1'
   const navigate = useNavigate()
   const client = useQueryClient()
@@ -73,7 +74,7 @@ export default function Discussions() {
   const [reply, setReply] = useState(null)
   const composer = useRef(null)
   const uuid = loadIdentity()?.uuid
-  const query = new URLSearchParams({ page })
+  const query = new URLSearchParams({ page: post ? '1' : page })
   if (bookId) query.set('book_id', bookId)
   if (category) query.set('category', category)
   if (post) query.set('post', post)
@@ -87,8 +88,18 @@ export default function Discussions() {
   const book = data?.book
   const title = topic?.title || book?.title || (bookId ? 'Book forum' : 'Discussion Board')
   const base = topic ? `${home}/${topic.id}` : bookId ? bookForumLink(bookId) : categoryLink(category)
-  const pageLink = n => `${base}${category || bookId ? '&' : '?'}page=${n}`
+  const pageLink = n => n === 1 ? base : `${base}${category || bookId ? '&' : '?'}page=${n}`
 
+  // Keep the server's public origin when client navigation changes the page.
+  const canonicalPath = data && pageLink(data.page)
+  useEffect(() => {
+    if (!canonicalPath) return
+    const canonical = document.querySelector('link[rel="canonical"]')
+    if (!canonical) return
+    const original = canonical.href
+    canonical.href = new URL(canonicalPath, original).href
+    return () => { canonical.href = original }
+  }, [canonicalPath])
   useEffect(() => {
     document.title = `${title} — ${public_site_name}`
   }, [title, public_site_name])
@@ -98,8 +109,15 @@ export default function Discussions() {
     window.scrollTo(0, 0)
   }, [path])
   useEffect(() => {
-    if (data && post) document.getElementById(`post-${post}`)?.scrollIntoView({ block: 'center' })
-  }, [data, post])
+    if (!data || !post) return
+    // Replies can change pages or move to another topic after a link is shared.
+    const resolved = postLink(data.topic.id, post, data.page)
+    if (pathname + search + hash !== resolved) {
+      navigate(resolved, { replace: true })
+      return
+    }
+    document.getElementById(`post-${post}`)?.scrollIntoView({ block: 'center' })
+  }, [data, post, pathname, search, hash, navigate])
   useEffect(() => {
     if (reply) composer.current?.querySelector('textarea')?.focus()
   }, [reply])
@@ -108,7 +126,7 @@ export default function Discussions() {
     setCreating(false)
     setReply(null)
     client.invalidateQueries({ queryKey: ['discussions'] })
-    navigate(`${home}/${comment.topic_id}?post=${comment.id}`)
+    navigate(postLink(comment.topic_id, comment.id))
   }
   const edit = async (id, body, title) => {
     await commentRequest('PUT', `/api/public/comments/${id}`, { body, title }, uuid)
@@ -136,7 +154,7 @@ export default function Discussions() {
     try {
       const result = await commentRequest('POST', `/api/public/community/topics/${topic.id}/relocate/${comment.id}`,
         split ? { title: value } : { destination: Number(value) })
-      navigate(`${home}/${result.topic_id}?post=${comment.id}`)
+      navigate(postLink(result.topic_id, comment.id))
     } catch (e) { alert(e.message) }
   }
   const form = { account, theme: { ...commentTheme(t), canModerate, relocate: canModerate && relocate }, themeMode: prefs.theme, captchaRequired: data?.viewer.captcha_required, onSubmitted: submitted }

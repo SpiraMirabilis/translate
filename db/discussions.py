@@ -231,7 +231,10 @@ class DiscussionsRepo:
             marks = ','.join('?' for _ in selected)
             cur.execute(f'SELECT * FROM comments WHERE id IN ({marks}) ORDER BY id', tuple(selected))
             posts = [self._row_to_dict(cur, row) for row in cur.fetchall()]
+            # Ancestors can appear again on later pages. Link to their original page.
+            post_pages = {pid: i // 50 + 1 for i, pid in enumerate(ordered) if pid in selected}
             for row in posts:
+                row["page"] = post_pages.get(row["id"], 1)
                 if row['parent_id'] not in parents:
                     row['parent_id'] = None
             return topic, posts, page, pages

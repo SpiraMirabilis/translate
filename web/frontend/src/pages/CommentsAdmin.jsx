@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { MessageSquare, Trash2, Check, X, Ban, Sparkles, Loader2, ChevronDown, ChevronUp, Shield } from 'lucide-react'
 import ModeratorAccounts from '../components/ModeratorAccounts'
-import { bookForumLink, categories } from '../lib/comments'
+import { bookForumLink, categories, postLink } from '../lib/comments'
 import { api } from '../services/api'
 import { useSite } from '../App'
 
@@ -258,7 +258,7 @@ export default function CommentsAdmin() {
                     <span className="text-xs text-slate-500 font-mono">#{(c.commenter_uuid || '').slice(-8)}</span>
                     <span className="text-xs text-slate-500">·</span>
                     {c.topic_id ? <a className="text-xs text-indigo-300 hover:underline break-all"
-                      href={`/library/discussions/${c.topic_id}?post=${c.id}`}>Topic #{c.topic_id} · {c.topic_title} · Post #{c.id}</a>
+                      href={postLink(c.topic_id, c.id)}>Topic #{c.topic_id} · {c.topic_title} · Post #{c.id}</a>
                       : <span className="text-xs text-slate-500">book {c.book_id} ch {c.chapter_number}</span>}
                     {c.parent_id && <span className="text-xs text-slate-500">· reply to #{c.parent_id}</span>}
                     <span className="text-xs text-slate-500">· {relTime(c.created_at)}</span>

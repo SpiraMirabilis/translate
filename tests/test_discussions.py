@@ -1,3 +1,4 @@
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -24,6 +25,29 @@ def reader(public_web_app, monkeypatch):
 
 def fields():
     return dict(commenter_uuid=str(uuid4()), display_name='Reader', email='r@example.com', body='Hello')
+
+
+needs_dist = pytest.mark.skipif(
+    not (Path(__file__).resolve().parents[1] / "web/frontend/dist").is_dir(),
+    reason="frontend dist not built",
+)
+
+
+@needs_dist
+@pytest.mark.parametrize(("suffix", "canonical"), [
+    ("/11/?page=1&utm_source=test", "/11"),
+    ("/11?page=2", "/11?page=2"),
+    ("?category=requests&page=2", "?category=requests&amp;page=2"),
+    ("?book_id=3&page=1", "?book_id=3"),
+    ("?page=1", ""),
+])
+def test_discussion_canonical(reader, monkeypatch, suffix, canonical):
+    monkeypatch.setenv("SITE_BASE_URL", "https://reader.example/")
+    response = reader.get("/library/discussions" + suffix)
+    assert response.status_code == 200
+    head = response.text.split("</head>")[0]
+    assert head.count('rel="canonical"') == 1
+    assert f'rel="canonical" href="https://reader.example/library/discussions{canonical}"' in head
 
 
 def test_guest_flow(reader, db):
@@ -95,6 +119,23 @@ def test_categories_lock_move_split(admin_client, db):
     assert len(admin_client.get('/api/comments?discussions=true').json()['items']) == 4
 
 
+@needs_dist
+def test_legacy_discussion_redirect(reader, db):
+    data = dict(**fields(), ip='127.0.0.1')
+    opening = db.create_comment(dict(**data, title='Long'))
+    db.set_comment_status(opening, 'approved')
+    topic = db.get_comment(opening)['topic_id']
+    for _ in range(51):
+        child = db.create_comment(dict(**data, topic_id=topic))
+    path = f'/library/discussions/{topic}'
+    redirect = reader.get(f'{path}?post={child}')
+    assert redirect.status_code == 301
+    assert redirect.headers['location'] == f'{path}?page=2#post-{child}'
+    assert reader.get(f'{path}?page=2&post={opening}').headers['location'] == f'{path}#post-{opening}'
+    moved = reader.get(f'/library/discussions/999?post={child}')
+    assert moved.headers['location'] == redirect.headers['location']
+
+
 def test_tree_pagination_and_shadow_activity(reader, db):
     data = dict(**fields(), ip='127.0.0.1')
     opening = db.create_comment(dict(**data, title='Long'))
@@ -106,6 +147,7 @@ def test_tree_pagination_and_shadow_activity(reader, db):
     detail = reader.get(f'{BOARD}/{topic}?post={child}').json()
     assert detail['page'] == 2
     assert [r['id'] for r in detail['comments']] == [opening, parent, child]
+    assert [r['page'] for r in detail['comments']] == [1, 1, 2]
     other = db.create_comment(dict(**data, title='Other'))
     db.add_ban('uuid', data['commenter_uuid'])
     hidden = db.create_comment(dict(**data, topic_id=topic))
@@ -183,7 +225,7 @@ def test_board_notification_and_automod(db, monkeypatch):
     automod.run_automod_for_comment(db, post)
     assert contexts[0]['topic'] == 'Reading lists'
     assert len(sent) == 1
-    assert f'/library/discussions/{topic}?post={post}' in sent[0][4]
+    assert f'/library/discussions/{topic}#post-{post}' in sent[0][4]
     assert not notifications.notify_reply(db, post)
 
 

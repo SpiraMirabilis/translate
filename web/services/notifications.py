@@ -61,7 +61,7 @@ def _render(parent: dict, reply: dict, book: dict, recipient: str) -> tuple[str,
     site_name = _site_name()
     if reply.get("topic_id"):
         chap_label = "Discussion Board"
-        chapter_url = f"{_site_base_url()}/library/discussions/{reply['topic_id']}?post={reply['id']}"
+        chapter_url = f"{_site_base_url()}/library/discussions/{reply['topic_id']}#post-{reply['id']}"
     else:
         chap = reply["chapter_number"]
         chap_label = f"chapter {chap}"

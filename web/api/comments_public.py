@@ -573,18 +573,22 @@ def topics(request: Request, response: Response, category: Optional[Category] = 
     return {"book": book, "topics": items, "page": page, "has_next": len(rows) > 25, "viewer": _viewer_meta(viewer, account)}
 
 
+def resolve_discussion_post(post, viewer=None):
+    """Follow a post even if a moderator moved it to another topic."""
+    target = _db.get_comment(post)
+    if not target or not target.get("topic_id"):
+        return None
+    return _db.read_topic(target["topic_id"], viewer, 1, post)
+
+
 @board.get("/{topic_id}")
 def topic_detail(topic_id: int, request: Request, response: Response,
                  page: int = Query(1, ge=1), post: Optional[int] = Query(None, gt=0)):
     viewer, account = _board_viewer(request, response)
-    # Permanent links follow a reply even after a moderator moves it.
-    if post:
-        target = _db.get_comment(post)
-        if target and target.get("topic_id"):
-            topic_id = target["topic_id"]
-    result = _db.read_topic(topic_id, viewer, page, post)
+    result = resolve_discussion_post(post, viewer) if post else _db.read_topic(topic_id, viewer, page, None)
     if not result:
         raise HTTPException(404, "Discussion unavailable.")
     topic, rows, page, pages = result
-    return {"topic": _topic_fields(topic), "comments": [_shape_public(r, viewer) for r in rows],
+    comments = [{**_shape_public(r, viewer), "page": r["page"]} for r in rows]
+    return {"topic": _topic_fields(topic), "comments": comments,
             "page": page, "pages": pages, "has_next": page < pages, "viewer": _viewer_meta(viewer, account)}

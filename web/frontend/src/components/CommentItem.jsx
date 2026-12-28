@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { CornerDownRight, Edit2, Trash2, Loader2, Check, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { postLink } from '../lib/comments'
 import MarkdownView from './MarkdownView'
 import { relativeTime } from '../lib/relativeTime'
 
@@ -72,7 +73,7 @@ export default function CommentItem({
         </span>
         <span className={`text-xs ${timeCls}`}>{relativeTime(comment.created_at)}</span>
         {comment.topic_id && (
-          <Link className={`text-xs hover:underline ${timeCls}`} to={`/library/discussions/${comment.topic_id}?post=${comment.id}`}>
+          <Link className={`text-xs hover:underline ${timeCls}`} to={postLink(comment.topic_id, comment.id, comment.page)}>
             #{comment.id}
           </Link>
         )}
