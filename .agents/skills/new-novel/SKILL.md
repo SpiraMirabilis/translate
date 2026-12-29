@@ -60,7 +60,8 @@ Use the imagegen skill and built-in image generation to make one actual cover di
 - Use original characters and designs. For fan works evoke the atmosphere and explicitly exclude recognizable franchise costumes, symbols and landmarks. Avoid real likenesses. Depict minors fully clothed in wholesome, nonromantic scenes.
 - Show the generated image inline. Inspect composition and every glyph, including punctuation and the byline. If lettering is wrong, try a focused correction preserving the artwork. Flag any remaining uncertainty before approval.
 - Save the image in its actual format and the final prompt under `logs/b<N>/` with matching versioned names such as `cover-v1.png` and `cover-v1.txt`. Preserve previous versions. If the tool returns only image data, save the decoded bytes without printing them. Verify the file and report paths and generation method. If only a preview is available, say so.
-- Pause for approval of the artwork and opening findings before the blurb. Leave upload to the user unless explicitly requested. For an authorized upload use the admin cover endpoint in `web/api/books.py`, verify the target and any replacement, then re-read `cover_image`. The endpoint also creates derivatives and can upload to remote storage.
+- Pause for approval of the artwork and opening findings before the blurb. Approval of the actual artwork authorizes automatic upload of that version unless the user opts out. Approval of a prompt alone does not. Follow the upload steps below without asking again.
+- Preview `python3 .claude/skills/new-novel/cover_upload.py BID cover-vN.png` using the approved file's actual name, then repeat with `--apply`. Use `--replace` only for an approved replacement of the existing cover. Verify the book identity, `cover_image`, original bytes and all WebP sizes. Report any unresolved failure.
 
 ## Blurb, genres and tags
 

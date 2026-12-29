@@ -5,8 +5,7 @@ description: "Use when Michael names a Chinese/Korean web novel to add to the bo
 
 # New novel: from a title to a book ready to translate
 
-The whole workup runs here. The only outside step is the cover image: Michael
-generates it from the prompt and uploads it on the admin Books form.
+The whole workup runs here. Upload the selected cover automatically after artwork approval.
 
 `NewBookWorkup.md` (repo root) is the reference for the database side: the helper
 snippets, trad→simp and the 乾/著 traps, queue checks, house form for the notes,
@@ -26,7 +25,7 @@ Helpers live next to this file (run from `/home/mdm/t9`):
 Use the [shared helper guide](README.md) for the remaining steps. Start with
 `book_state.py BID --init` after matching the book. Reuse `queue_audit.py`, `skim.py`,
 `save_marketing.py`, `apply_notes.py` and `verify_book.py` instead of writing scripts in
-each book directory. Only use `cover_upload.py` for an explicitly requested upload.
+each book directory. Use `cover_upload.py` for approved artwork (step 5).
 Preview queue changes with `queue_repair.py` and wait for approval of moves and drops.
 
 ## Entry points
@@ -166,8 +165,13 @@ Rules:
 - ChatGPT image gen is better at creative interpretation; Grok at literal prompt-following
   and sometimes text. Mention only if relevant.
 
-Michael generates the image and uploads it on the admin Books form. Wait for his
-approval of the prompt (and the step 4 findings) before the blurb.
+For a full workup, show the generated or supplied image and wait for approval of
+the artwork and step 4 findings before the blurb. Save the selected image under
+`logs/b<N>/` with a versioned filename. Approval of the actual artwork authorizes
+automatic upload of that version unless the user opts out. Prompt approval alone
+does not. Preview `python3 .claude/skills/new-novel/cover_upload.py BID cover-vN.png`
+with the actual filename, then repeat with `--apply` without asking again. Use
+`--replace` only for an approved replacement of the existing cover.
 
 ## 6. Blurb, genres and tags
 
@@ -315,7 +319,7 @@ What goes in:
 1. Re-read the book (`get_book`): title, author, original title, original_url, source_urls, trad flag, description,
    tags. Tell the user about anything that reverted (a Books-form save from a stale page
    reverts fields; it happened to 177 and 188).
-2. Cover: check `cover_image` is set. If not, remind the user to upload it.
+2. Verify the approved cover's book identity, `cover_image`, original bytes and all WebP sizes. Report any unresolved failure.
 3. **Public only on the user's word**: `d.update_book(BID, is_public=True)`. A private
    book never shows in the Library, and the NU lane holds it (`not_public`).
 4. Add the book's row to the status table in NewBookWorkup.md.

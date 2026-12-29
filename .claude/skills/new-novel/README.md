@@ -14,7 +14,7 @@ python3 "$tools/apply_notes.py" "$bid" --notifications on
 python3 "$tools/verify_book.py" "$bid" --cover cover-v1.png
 ```
 
-These examples inspect the book and write local reports. To make an approved database or API change, repeat the relevant preview with `--apply`. An upload, replacement, translation action, or destructive repair needs its own authorization. Keep the book private and translation off during an ordinary workup.
+These examples inspect the book and write local reports. To make an approved database or API change, repeat the relevant preview with `--apply`. Approval of the actual cover artwork authorizes automatic upload of that version unless the user opts out. Prompt approval alone does not. Replacing an existing cover, starting translation, or making a destructive repair requires authorization for that action. Keep the book private and translation off during an ordinary workup.
 
 ## Book files and identity
 
