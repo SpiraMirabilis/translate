@@ -54,6 +54,36 @@ def test_ad_lines_are_deleted(script, ad):
 
 
 @pytest.mark.parametrize("script", SCRIPTS)
+@pytest.mark.parametrize("ad", [
+    # TWKAN sometimes joins the next indented banner to the story (260 ch2/87, 259 ch12).
+    "【寫到這裡我希望讀者記一下我們域名 追台灣小說神器台灣小說網，ⓣⓦⓚⓐⓝ.ⓒⓞⓜ超靠譜 】",
+    " 台灣小說網解書荒，t̸̸w̸̸k̸̸a̸̸n̸̸.c̸̸o̸̸m̸̸超方便",
+    "GOOGLE搜索TWKAN",
+    "（請記住 台灣小說網體驗佳，𝔱𝔴𝔨𝔞𝔫.𝔠𝔬𝔪輕鬆讀 網站，觀看最快的章節更新）",
+    " 海量台灣小說在台灣小說網，𝖙𝖜𝖐𝖆𝖓.𝖈𝖔𝖒等你尋",
+])
+def test_joined_twkan_banner(script, ad):
+    indent = "\u2003\u2003"
+    story = indent + "「因為你喜歡我。」"
+    lines = [indent + ad, story + indent + ad, story + indent + ad + indent + "後文。"]
+    once = strip(list(map(script, lines)))
+    assert once == list(map(script, [story, story + indent + "後文。"]))
+    assert strip(once) == once
+
+
+def test_joined_twkan_banner_obeys_book_rules():
+    line = "正文。\u2003\u2003GOOGLE搜索TWKAN"
+    def run(patterns):
+        ctx = {"module_settings": {"twkan": {"line_delete_patterns": patterns}}}
+        return TwkanModule().transform_source_lines([line], ctx)
+
+    assert run("") == [line]
+    assert run("twkan") == ["正文。"]
+    assert run("twkan\n正文") == []
+    assert run("GOOGLE") == []
+
+
+@pytest.mark.parametrize("script", SCRIPTS)
 @pytest.mark.parametrize("line", [
     "他繼續閱讀這本書，直到深夜。",
     "“我懂了，他在cos盲僧！”",
@@ -178,3 +208,27 @@ def test_twkan_domainless_banners(script):
     ]
     story = script("他在Facebook上分享了網址。")
     assert strip([story, *map(script, ads)]) == [story]
+
+
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_suduguu_banners(script):
+    ads = [
+        "【寫到這裡我希望讀者記一下我們域名 書海量，?????.???任你挑 】",
+        "（ 超給力，??????????.??????書庫廣 網站，）",
+        "（ 解書荒，?????????????????n????.c????o????m????超實用 網站，）",
+        "本書首發 解書荒，?????????????????n????.c????o????m????超實用 ,提供給你無錯章節，無亂序章節的閱讀體驗",
+        "本書首發 超實用，??????????.??????輕鬆看 ,提供給你無錯章節，無亂序章節的閱讀體驗",
+    ]
+    story = script("他走了。")
+    assert strip([story, *map(script, ads)]) == [story]
+    # The arrow marker is cut out, so prose sharing its line survives.
+    assert strip([story + "→??????????.??????"]) == [story]
+
+
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_suduguu_patterns_keep_real_text(script):
+    lines = [script(l) for l in (
+        "有這種素質幹嘛要當四分衛？？？？？」", "“？？？？？”", "「啊?????」", "HP 50→30",
+        "讀者寫的，大家書荒的話可以去支持一下。", "這本書首發當天就賣光了。",
+        "（他打開了那個網站，）", "（這是什麼????）他問。")]
+    assert strip(lines) == lines

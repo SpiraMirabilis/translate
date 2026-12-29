@@ -7,10 +7,12 @@ spaces). This module removes that spam, confusable-aware, via two strategies:
 
   * **Whole-line delete** — for ads that occupy a *dedicated* line (a banner the
     site injects between paragraphs), the entire line is dropped. This is the
-    original twkan behavior:
+    original twkan behavior. For the TWKAN site markers, a fresh double-width
+    paragraph indent can also separate a banner from prose on the same line:
 
         本书由𝕥𝕨𝕜𝕒𝕟.𝕔𝕠𝕞全网首发            → (line removed)
         （请记住 台湾小说网…twkan.com…）     → (line removed)
+        「走吧。」  GOOGLE搜索TWKAN       → 「走吧。」
 
   * **Inline substring excise** — for ads that are *spliced into a real story
     line* (appended to a sentence, or injected mid-sentence before the next
@@ -29,7 +31,7 @@ same canonical form before matching. Patterns are confusable-aware globs
 
 Both defaults ship as *editable per-book settings*: the whole-line list defaults
 to ``twkan`` plus twkan's page-break notice, its 台灣小說網 banner and
-novels.com.tw's watermark line,
+novels.com.tw's watermark line and suduguu's banners,
 and the substring list to ``69shux.com`` (also with twkan's trailing ``閱讀``),
 uukanshu's ``.\\nＣＯＭ`` remnant and ixdzs's ``新笔趣阁``; CJK patterns come in
 both scripts.
@@ -87,6 +89,15 @@ _DEFAULT_LINE_PATTERNS = "\n".join([
     "# novels.com.tw watermark line",
     "繁體小說網首發",
     "繁体小说网首发",
+    "# suduguu / sudugu520 / deqixs banners, their domain already lost to literal",
+    "# question marks (book 153). `[?]` is a real ?; never match a bare run of",
+    "# them, dialogue has those (「……？？？？？」)",
+    "本書首發*提供給你無錯章節，無亂序章節的閱讀體驗",
+    "本书首发*提供给你无错章节，无乱序章节的阅读体验",
+    "寫到這裡我希望讀者記一下我們域名*[?][?][?]",
+    "写到这里我希望读者记一下我们域名*[?][?][?]",
+    "（*[?][?][?][?]*網站，）",
+    "（*[?][?][?][?]*网站，）",
 ])
 _DEFAULT_SUBSTRING_PATTERNS = "\n".join([
     "69shux.com",
@@ -107,6 +118,8 @@ _DEFAULT_SUBSTRING_PATTERNS = "\n".join([
     "loadAdv(?,?);",
     "loadAdv(??,?)",
     "loadAdv(?,?)",
+    "# suduguu: an arrow and a domain lost to literal question marks (book 153)",
+    "→[?][?][?][?][?][?][?][?][?][?].[?][?][?][?][?][?]",
 ])
 
 
@@ -318,12 +331,34 @@ def strip_trailing_junk(line):
     return line[:head_end] + "".join(ch for ch in closers if not ch.isspace())
 
 
+# TWKAN sometimes omits a newline before the next indented paragraph. Keep
+# the indent with its paragraph so removing a banner leaves prose untouched.
+_JOINED_PARAGRAPH = re.compile(r"(?<=\S)(?=[\u2003\u3000]{2})")
+_TWKAN_SITE_PATTERNS = ("twkan", "台灣小說網", "台湾小说网")
+
+
+def _remove_joined_banner(line, line_matchers):
+    """Only the configured TWKAN site rules can treat an indent as a newline."""
+    parts = _JOINED_PARAGRAPH.split(line)
+    if len(parts) == 1:
+        return None
+    # _line_matcher caches one predicate per pattern. Custom whole-line
+    # rules still apply to the entire original line, even across indents.
+    site = [_line_matcher(p) for p in _TWKAN_SITE_PATTERNS if _line_matcher(p) in line_matchers]
+    if not site or any(m(line) for m in line_matchers if m not in site):
+        return None
+    kept = "".join(part for part in parts if not any(m(part) for m in site))
+    return kept if kept.strip() else None
+
+
 def _process_line(line, line_matchers, substr_regexes, trailing=False):
     """Return the cleaned line, or ``None`` to drop it (whole-line ad)."""
     if not isinstance(line, str):
         return line
     if any(m(line) for m in line_matchers):
-        return None
+        line = _remove_joined_banner(line, line_matchers)
+        if line is None:
+            return None
     line = _excise_markers(line, substr_regexes)
     if trailing:
         line = strip_trailing_junk(line)
@@ -394,10 +429,11 @@ class TwkanModule(TranslationModule):
          "default": _DEFAULT_LINE_PATTERNS,
          "label": "Whole-line ad patterns (one per line)",
          "help": ("Confusable-aware glob patterns. Any source line whose text "
-                  "matches one is deleted entirely — use for ads on their own "
-                  "dedicated line. Lines starting with # are comments. Clear to "
+                  "matches one is deleted entirely. For twkan, 台灣小說網 and "
+                  "台湾小说网, a new double em-space or ideographic indent also "
+                  "starts a separate line. Lines starting with # are comments. Clear to "
                   "disable. Defaults: twkan, twkan's page-break notice and "
-                  "台灣小說網 banner, novels.com.tw's watermark.")},
+                  "台灣小說網 banner, novels.com.tw's watermark, suduguu's banners.")},
         {"key": "substring_patterns", "type": "textarea",
          "default": _DEFAULT_SUBSTRING_PATTERNS,
          "label": "Inline ad markers to excise (one per line)",
