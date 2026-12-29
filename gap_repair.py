@@ -23,10 +23,11 @@ A single free number with only notes (请假条) between its neighbours is a
 """
 import json
 
-from alt_sources import (_from_chapter_marker, _primary_context, is_story_entry, match_key,
+from alt_sources import (_entry_number, _from_chapter_marker, _primary_context, is_story_entry, match_key,
                          primary_entry_for, text_lines, tidy_lines, title_mismatch)
 from gap_check import FETCH_ERROR, _lines, number_gaps
-from scrape_sync import PRIORITY_GAP, entry_url, parse_title_number, url_key
+from scrape_sync import (HELD_TEXT_WINDOW, PRIORITY_GAP, _text_lines, chapter_text_held, entry_url,
+                         parse_title_number, url_key)
 
 SHIFT_LOOKBACK = 60        # how far below a range a hole is looked for
 SHIFT_MAX_RUN = 100        # the longest run a shift suggestion renumbers
@@ -105,13 +106,40 @@ def _sources(db, book_id):
     return out
 
 
-def _locate(db, book_id, n, toc, rev, primary, cache):
+def _undrifted(toc, i, n, offset):
+    """The number map's entry i for our chapter n, or the entry the site itself
+    numbers n when the map is a few off. The map counts back from the cursor,
+    so a repeated number and a later skip we closed up (book 212: 第890章
+    twice, no 第951章) leave everything below one off. Ingest numbers by
+    第N章, so that number wins when just one entry has it. Only nearby: a
+    wrong pick that close is still caught by `_already_held`. A book with an
+    offset is left to the map: the offset often holds for only part of it
+    (books 135 and 184), so the site's number proves nothing."""
+    if i is None or offset or _entry_number(toc[i]) == n:
+        return i
+    hits = [k for k, e in enumerate(toc) if _entry_number(e) == n]
+    return hits[0] if len(hits) == 1 and abs(hits[0] - i) <= HELD_TEXT_WINDOW else i
+
+
+def _already_held(db, book_id, n, title, text, offset):
+    """Whether a page fetched for chapter n is a chapter we already have: its
+    text is compared with our chapters around n, and around the number its own
+    title gives. The number alone proves nothing (a volume restarts at 第1章)."""
+    if not _text_lines(text):
+        return False                      # nothing long enough to compare
+    own = parse_title_number(_from_chapter_marker(title or ""))
+    near = {n} if own is None else {n, own, own + offset}      # an offset may hold for part of the book
+    return any(chapter_text_held(db, book_id, text, k) for k in near)
+
+
+def _locate(db, book_id, n, toc, rev, primary, cache, offset=0):
     """Our chapter n's index in `toc`, or None. Alternates only by heading."""
     if n not in cache:
         cache[n] = our_heading(db, book_id, n)
     heading = cache[n]
     if primary:
-        return primary_entry_for(toc, rev, n, {"heading": heading} if heading else {})
+        i = primary_entry_for(toc, rev, n, {"heading": heading} if heading else {})
+        return i if heading else _undrifted(toc, i, n, offset)
     if not heading:
         return None
     key = match_key(_from_chapter_marker(heading))
@@ -198,8 +226,8 @@ def analyze_ranges(db, book_id):
         rng = {"first": a, "last": b, "free": free, "options": [], "kind": "missing", "shift": None}
         for s, toc, rev in sources:
             opt = {"source_id": s["id"], "site": s["site"], "primary": bool(s["primary"])}
-            L = _locate(db, book_id, a - 1, toc, rev, s["primary"], cache) if a > 1 else -1
-            R = _locate(db, book_id, b + 1, toc, rev, s["primary"], cache)
+            L = _locate(db, book_id, a - 1, toc, rev, s["primary"], cache, offset) if a > 1 else -1
+            R = _locate(db, book_id, b + 1, toc, rev, s["primary"], cache, offset)
             if L is None or R is None or R <= L:
                 opt["problem"] = (f"can't find our ch{a - 1 if L is None else b + 1} in its table of contents"
                                   if L is None or R is None else "its table of contents runs the other way here")
@@ -331,6 +359,7 @@ def on_fill(engine, task, result):
     db, book_id = engine.db, task["book_id"]
     opts = task.get("options") or {}
     held = held_numbers(db, book_id)
+    offset = (db.get_book_scrape(book_id) or {}).get("number_offset") or 0
     by_url = {}
     for ch in result.get("chapters") or []:
         by_url.setdefault(url_key(entry_url(ch)), ch)
@@ -353,6 +382,8 @@ def on_fill(engine, task, result):
             why = f"only {chars} characters"
         if not why and chars < 400 and FETCH_ERROR.search(text):
             why = "an error page"
+        if not why and _already_held(db, book_id, n, title, text, offset):
+            why = "it's the text of a chapter we already have"
         if why:
             refused.append({"n": n, "reason": why})
             continue

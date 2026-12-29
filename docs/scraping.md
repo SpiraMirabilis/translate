@@ -335,7 +335,11 @@ the admin clicks Replace.
   the run (`_numbering_skew`; B28's wfxs/biquge matched on count only because each
   dropped 第482章 and listed a 请假 — a fill would have put everything after it one off).
   The border isn't judged: sites jump or mistype numbers there (B174 第246→267章,
-  B134 第1100章 for 1110) and position is still right. Every source with nothing
+  B134 第1100章 for 1110) and position is still right. A neighbour with no stored
+  heading whose number-map entry is a few off goes by the site's own number instead
+  (`_undrifted`; B212 repeats 第890章 and skips 951, so the map ran one off below that
+  and Fill offered 第255章 for the missing 254); never in a book with a number offset,
+  which may hold for only part of it. Every source with nothing
   between our neighbours → `kind: "hole"` (a skipped number; Dismiss accepts it).
   One entry too many everywhere, with a free number h just below and ch h+1..a-1
   reading one behind their numbers (B28: a 请假条 took ch244, ch245–250 hold
@@ -346,8 +350,9 @@ the admin clicks Replace.
   with `options.fill` (one fill per book at a time; chunks of `scrape_chunk_size` TOC
   positions, `max_chapters` = the span). `on_fill` queues each fetched page at **its
   mapped number** (never numbered from titles), refusing a number taken meanwhile, a
-  page whose title disagrees with its TOC entry (`title_mismatch`), <50 chars or an
-  error page; then queues the next chunk, and after the last re-audits and, in auto
+  page whose title disagrees with its TOC entry (`title_mismatch`), <50 chars, an
+  error page, or the text of a chapter we already have (`_already_held`: compared with
+  ours around the mapped number and around the page's own 第N章); then queues the next chunk, and after the last re-audits and, in auto
   mode, asks for an autostart.
 - Settings (Settings → Scraping → Gap checker): `gap_check_enabled` (off by default), `gap_tiny_min_chars` 300,
   `gap_tiny_ratio` 0.3, `gap_alt_min_ratio` 3, `gap_recheck_hours` 24,

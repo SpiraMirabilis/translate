@@ -185,3 +185,74 @@ def test_the_window_endpoints(admin_client, db, book28):
     assert [(f["first"], f["last"], f["site"]) for f in fills] == [(15, 24, "69shuba.com")]
     gaps = admin_client.get(f"/api/books/{book}/gaps").json()
     assert gaps["title"] == "Iron Rice Bowl"
+
+
+def headless(db, book, n, src_n):
+    """Saved the way the scraper saves: no 第N章 line in the source."""
+    db.save_chapter(book, n, f"T{n}", body(src_n).split("\n"), [f"E{n}"])
+
+
+@pytest.fixture
+def book212(db):
+    """第20章 is posted twice and there's no 第26章; ours run on through both.
+    The source also has no 第5章, and we never got 第10章."""
+    numbers = [n for n in range(1, 21) if n != 5] + [20] + [n for n in range(21, 31) if n != 26]
+    toc = toc_entries("p", numbers)
+    toc[19].update(title="第20章 又一个", url="p/20b.html", text=body(200))
+    book = db.create_book("Starter Village")
+    db.update_book(book, source_urls=[PRIMARY])
+    db.update_book_scrape(book, mode="off", linked=1, cursor_url="p/30.html", cursor_number=30,
+                          last_toc={"chapters": [{"title": e["title"], "url": e["url"]} for e in toc]})
+    for n in range(1, 31):
+        if n not in (5, 10):
+            headless(db, book, n, n if n <= 20 or n > 26 else 200 if n == 21 else n - 1)
+    return book, MultiScraper({PRIMARY: toc})
+
+
+def test_a_repeated_number_does_not_offer_the_next_chapter(db, book212):
+    book, scraper = book212
+    # The number map alone is one off below the repeat.
+    toc, _, rev = alt_sources._primary_context(db, book)
+    assert toc[rev[9]]["title"].startswith("第10章")
+    rs = ranges(db, book)
+    assert rs[(5, 5)]["kind"] == "hole"                         # the source has no 第5章
+    opt, = rs[(10, 10)]["options"]
+    assert opt["fits"] and opt["first_title"].startswith("第10章")
+    gap_repair.fill_range(db, book, 10, 10)
+    drain(scrape_sync.ScrapeEngine(db, client_factory=lambda: scraper, admin=FakeAdmin(), clock=Clock()))
+    assert any("第10章的第0段" in l for l in db.queue_row_for_chapter(book, 10)[2])
+
+
+def test_a_fill_refuses_a_chapter_we_already_have(db, book212, monkeypatch):
+    book, scraper = book212
+    # Without the correction the fill picks 第11章, whose text is our ch11.
+    monkeypatch.setattr(gap_repair, "_undrifted", lambda toc, i, n, offset: i)
+    assert ranges(db, book)[(10, 10)]["options"][0]["first_title"].startswith("第11章")
+    tid = gap_repair.fill_range(db, book, 10, 10)
+    drain(scrape_sync.ScrapeEngine(db, client_factory=lambda: scraper, admin=FakeAdmin(), clock=Clock()))
+    summary = db.get_scrape_task(tid)["result_summary"]
+    assert summary["added"] == [] and "already have" in summary["refused"][0]["reason"]
+    assert db.queue_row_for_chapter(book, 10) is None
+
+
+def test_already_held_follows_the_pages_own_number(db):
+    book = db.create_book("Far")
+    headless(db, book, 90, 90)
+    headless(db, book, 5, 5)
+    held = gap_repair._already_held
+    assert held(db, book, 40, "第90章 x", body(90), 0)             # far from 40, found by its number
+    assert held(db, book, 40, "第80章 x", body(90), 10)            # through the book's offset
+    assert not held(db, book, 40, "第5章 二卷", body(405), 0)      # volume restart: number taken, text new
+    assert not held(db, book, 40, "第5章 x", "嗯。\n好。", 0)       # nothing to compare
+
+
+def test_undrifted_leaves_what_it_cannot_settle():
+    toc = [{"title": f"第{n}章 a"} for n in (1, 2, 4, 5, 5, 6)] + [{"title": "第7 b", "number": None}]
+    fix = gap_repair._undrifted
+    assert fix(toc, 2, 2, 0) == 1 and fix(toc, 1, 2, 0) == 1
+    assert fix(toc, 6, 6, 0) == 5                                # the map's entry has no number
+    assert fix(toc, 2, 5, 0) == 2                                # two entries numbered 5
+    assert fix(toc, 2, 2, 4) == 2                                # an offset may hold for part of the book
+    far = [{"title": f"第{n}章 a"} for n in range(1, 40)]
+    assert fix(far, 30, 2, 0) == 30                              # not a small drift
+    assert fix(toc, None, 2, 0) is None
