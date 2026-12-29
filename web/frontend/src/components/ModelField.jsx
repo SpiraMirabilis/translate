@@ -1,7 +1,8 @@
 import ComboBox from './ComboBox'
 
 export function baseModel(value) {
-  return value.split('#effort=')[0]
+  // A saved browser override can be null even when the hook defaults to ''.
+  return typeof value === 'string' ? value.split('#effort=')[0] : ''
 }
 
 export function EffortSelect({ providers, value, onChange, label }) {

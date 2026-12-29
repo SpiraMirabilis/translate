@@ -6,6 +6,12 @@ import ModelField from './ModelField'
 
 afterEach(cleanup)
 
+it.each([null, undefined, false, {}])('renders a non-string saved override as an empty model (%j)', value => {
+  render(<ModelField providers={[]} label="Translation" value={value} options={[]} onChange={() => {}} />)
+  expect(screen.getByRole('textbox').value).toBe('')
+  expect(screen.queryByLabelText('Translation reasoning effort')).toBeNull()
+})
+
 it('preserves effort on outside clicks and clears it on default or model change', () => {
   const providers = [{ name: 'codex', effort_rules: [['^gpt', ['low', 'high']]] }]
   function Form() {
