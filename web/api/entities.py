@@ -135,6 +135,8 @@ def list_entities(
         if category:
             where += " AND category = ?"
             params.append(category)
+        order_prefix = ""
+        order_params = []
         if search:
             # Escape LIKE wildcards so a literal % / _ in the search term
             # doesn't act as a pattern. '!' as the escape char parses the same
@@ -142,6 +144,17 @@ def list_entities(
             esc = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
             where += " AND (untranslated LIKE ? ESCAPE '!' OR translation LIKE ? ESCAPE '!' OR note LIKE ? ESCAPE '!')"
             params.extend([f"%{esc}%"] * 3)
+            # Prioritize name matches (untranslated / translation) ahead of
+            # note-only matches so filtering by an entity's name isn't buried
+            # by other entities whose notes mention it.
+            order_prefix = (
+                "CASE "
+                "WHEN untranslated LIKE ? ESCAPE '!' OR translation LIKE ? ESCAPE '!' THEN 0 "
+                "WHEN untranslated LIKE ? ESCAPE '!' OR translation LIKE ? ESCAPE '!' THEN 1 "
+                "WHEN untranslated LIKE ? ESCAPE '!' OR translation LIKE ? ESCAPE '!' THEN 2 "
+                "ELSE 3 END, "
+            )
+            order_params = [esc, esc, f"{esc}%", f"{esc}%", f"%{esc}%", f"%{esc}%"]
         if origin_chapter is not None:
             where += " AND origin_chapter = ?"
             params.append(origin_chapter)
@@ -164,7 +177,7 @@ def list_entities(
         direction = "DESC" if descending else "ASC"
         query = ("SELECT id, category, untranslated, translation, last_chapter, gender, "
                  "incorrect_translation, book_id, origin_chapter, note FROM entities"
-                 + where + f" ORDER BY {sort} {direction}, untranslated, id")
+                 + where + f" ORDER BY {order_prefix}{sort} {direction}, untranslated, id")
 
         out = {}
         if facets:
@@ -174,6 +187,7 @@ def list_entities(
             groups = cursor.fetchall()
             out["categories"] = {r["category"]: r["n"] for r in groups}
             out["noted"] = sum(int(r["noted"]) for r in groups)
+        query_params = params + order_params
         if limit is not None:
             # Paginated mode: include the unpaginated total so clients can page.
             # Alias the count: dict-row cursors (MySQL) key by column name,
@@ -181,9 +195,9 @@ def list_entities(
             cursor.execute("SELECT COUNT(*) AS n FROM entities" + where, params)
             out["total"] = cursor.fetchone()["n"]
             query += " LIMIT ? OFFSET ?"
-            params = params + [limit, offset]
+            query_params = query_params + [limit, offset]
 
-        cursor.execute(query, params)
+        cursor.execute(query, query_params)
         out["entities"] = [dict(r) for r in cursor.fetchall()]
     return out
 

@@ -142,6 +142,62 @@ def test_glossary_scope_paging_and_book_sort(web_app, admin_client):
     assert admin_client.get(url + "?global_only=true").json()["entities"][0]["book_id"] is None
 
 
+def test_glossary_search_prioritizes_name_over_notes(web_app, admin_client):
+    db = web_app.state._t9_ctx["entity_manager"]
+    book = db.create_book("Search Rank")
+    # Alphabetically earlier category ("abilities") that only mentions "Lin" in its note
+    # must still sort after name matches in later categories ("characters", "items", "places").
+    db.add_entity("abilities", "九天剑", "Nine Heavens Sword", book_id=book, note="Lin's signature technique")
+    db.add_entity("items", "老林剑", "Old Lin Blade", book_id=book, note="Belonged to Lin")
+    db.add_entity("places", "林谷", "Lin Valley", book_id=book)
+    db.add_entity("characters", "林", "Lin", book_id=book, note="Protagonist")
+    db.add_entity("characters", "林风", "Lin Feng", book_id=book)
+    db.add_entity("abilities", "林风诀", "Azure Art", book_id=book, note="Created by 林风")
+
+    url = "/api/entities"
+    # English search: exact -> prefix (sorted by category) -> substring -> note-only
+    res = admin_client.get(
+        url, params={"book_id": book, "search": "lin", "facets": True, "limit": 10, "offset": 0}
+    ).json()
+    assert res["total"] == 5
+    assert [e["translation"] for e in res["entities"]] == [
+        "Lin",                 # exact translation match
+        "Lin Feng",            # prefix (characters)
+        "Lin Valley",          # prefix (places)
+        "Old Lin Blade",       # substring translation match
+        "Nine Heavens Sword",  # note-only match
+    ]
+
+    # Paginated slice preserves the priority ordering
+    page1 = admin_client.get(url, params={"book_id": book, "search": "lin", "limit": 2, "offset": 0}).json()
+    page2 = admin_client.get(url, params={"book_id": book, "search": "lin", "limit": 2, "offset": 2}).json()
+    assert [e["translation"] for e in page1["entities"]] == ["Lin", "Lin Feng"]
+    assert [e["translation"] for e in page2["entities"]] == ["Lin Valley", "Old Lin Blade"]
+
+    # Untranslated (Chinese) search: exact -> prefix -> substring -> note-only
+    zh = admin_client.get(url, params={"book_id": book, "search": "林风"}).json()
+    assert [e["untranslated"] for e in zh["entities"]] == [
+        "林风",   # exact untranslated match
+        "林风诀", # prefix untranslated match
+    ]
+    # Add a note-only Chinese mention in an earlier category to verify untranslated > note
+    db.add_entity("abilities", "无名", "Nameless", book_id=book, note="Mentions 林风 only")
+    zh2 = admin_client.get(url, params={"book_id": book, "search": "林风"}).json()
+    assert [e["untranslated"] for e in zh2["entities"]] == ["林风", "林风诀", "无名"]
+
+    # Explicit sort column still orders ties within each match tier
+    desc = admin_client.get(
+        url, params={"book_id": book, "search": "lin", "sort": "translation", "descending": True}
+    ).json()
+    assert [e["translation"] for e in desc["entities"]] == [
+        "Lin",                 # exact
+        "Lin Valley",          # prefix (desc)
+        "Lin Feng",            # prefix (desc)
+        "Old Lin Blade",       # substring
+        "Nine Heavens Sword",  # note-only
+    ]
+
+
 def test_release_evidence(web_app, admin_client, monkeypatch):
     db = web_app.state._t9_ctx["entity_manager"]
     b = db.create_book("Book")
