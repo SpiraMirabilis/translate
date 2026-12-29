@@ -6,6 +6,7 @@ through the official google-genai SDK (the replacement for the deprecated
 google-generativeai package).
 """
 from typing import Dict, List, Optional, Any, Union
+from .effort import split_effort
 from .base import ModelProvider, StreamingResponse
 
 try:
@@ -273,7 +274,7 @@ class GeminiProvider(ModelProvider):
         max_tokens: Optional[int] = None,
         response_format: Optional[Dict[str, str]] = None,
         stream: bool = False,
-        thinking_effort: Optional[str] = None,  # absorbed; see base (no-op here)
+        thinking_effort: Optional[str] = None,
         **kwargs,
     ) -> Union[Dict[str, Any], StreamingResponse]:
         """
@@ -286,6 +287,13 @@ class GeminiProvider(ModelProvider):
             "top_p": top_p,
             "safety_settings": self._build_safety_settings(),
         }
+
+        model, effort = split_effort("google", model, thinking_effort)
+        if effort:
+            config_kwargs["thinking_config"] = (
+                {"thinking_budget": int(effort)} if effort.isdigit()
+                else {"thinking_level": effort.upper()}
+            )
 
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction

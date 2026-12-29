@@ -30,6 +30,7 @@ import time
 from collections import deque
 from typing import Dict, List, Optional, Any, Union
 
+from .effort import split_effort
 from .base import (
     resolve_cli,
     ModelProvider,
@@ -173,7 +174,7 @@ class ClaudeCodeProvider(ModelProvider):
         max_tokens: int = 8192,
         response_format: Optional[Dict[str, str]] = None,
         stream: bool = False,
-        thinking_effort: Optional[str] = None,  # absorbed; see base (no-op here)
+        thinking_effort: Optional[str] = None,
         **kwargs,
     ) -> Union[Dict[str, Any], StreamingResponse]:
         json_mode = bool(response_format and response_format.get("type") == "json_object")
@@ -201,12 +202,8 @@ class ClaudeCodeProvider(ModelProvider):
                 "Do not wrap the JSON in markdown code fences."
             )
 
-        # Translation is a straightforward task — extended thinking would
-        # burn minutes of latency for no quality gain, and our streaming
-        # only forwards text_delta events (not thinking_delta), so a
-        # high-effort run looks like an indefinite hang to the user.
-        # Honors CLAUDE_CODE_EFFORT to override (low|medium|high|xhigh|max).
-        effort = os.environ.get("CLAUDE_CODE_EFFORT", "medium")
+        model, thinking_effort = split_effort("claudecode", model, thinking_effort)
+        effort = thinking_effort or os.environ.get("CLAUDE_CODE_EFFORT", "medium")
 
         cmd = [
             self.bin_path, "-p",

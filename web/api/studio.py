@@ -289,12 +289,23 @@ def start_trial(book: int, req: ChapterTrial, tasks: BackgroundTasks):
 
     deps.get_book_or_404(book)
     factory = get_factory()
+    from providers.effort import split_effort
+
+    def base_spec(spec):
+        provider, _, model = spec.partition(":")
+        try:
+            name, _ = split_effort(provider, model)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return f"{provider}:{name}"
+
+    reviewers = {base_spec(spec) for spec in req.reviewers}
     if (len(set(req.models)) != len(req.models)
-            or len(set(req.reviewers)) != len(req.reviewers)
-            or not set(req.reviewers).issubset(chapter_comparison.REVIEWERS)):
+            or len(reviewers) != len(req.reviewers)
+            or not reviewers.issubset(chapter_comparison.REVIEWERS)):
         raise HTTPException(422, "Choose distinct translators and supported reviewers.")
     for spec in req.models:
-        provider, _, model = spec.partition(":")
+        provider, _, model = base_spec(spec).partition(":")
         if provider not in factory.config["providers"] or model not in factory.get_supported_models(provider):
             raise HTTPException(422, "Choose translation models from the provider list.")
     from web.api.harnesses import require_models

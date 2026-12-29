@@ -5,6 +5,7 @@ This provider supports Claude models (Claude 3.5 Sonnet, Claude 3 Opus, etc.)
 through the official Anthropic API.
 """
 from typing import Dict, List, Optional, Any, Union
+from .effort import split_effort
 from .base import ModelProvider, StreamingResponse, OverloadedError
 from prompt_contract import DYNAMIC_SECTION_BOUNDARY
 
@@ -121,6 +122,8 @@ class ClaudeProvider(ModelProvider):
         - JSON mode is implemented via prompt instructions
         - Different parameter names and ranges
         """
+        model, selected = split_effort("anthropic", model)
+        thinking_effort = selected or thinking_effort
         # Convert OpenAI-style messages to Claude format
         system_message = None
         claude_messages = []
@@ -216,7 +219,7 @@ class ClaudeProvider(ModelProvider):
         # unset (the API rejects any explicit temperature, including 0), so we
         # drop it here and restore it in the fallback if effort is unsupported.
         effort_active = bool(thinking_effort) and model not in _MODELS_REJECTING_EFFORT
-        if effort_active:
+        if selected or effort_active:
             request_params["thinking"] = {"type": "adaptive"}
             request_params["output_config"] = {"effort": thinking_effort}
             request_params.pop("temperature", None)
@@ -248,7 +251,7 @@ class ClaudeProvider(ModelProvider):
                 # implicates the effort params — an unrelated 400 (bad content,
                 # too many tokens, …) must not memoize the model as
                 # effort-rejecting and silently downgrade every later call.
-                if "output_config" in request_params and (
+                if not selected and "output_config" in request_params and (
                         "output_config" in msg or "thinking" in msg or "effort" in msg):
                     _MODELS_REJECTING_EFFORT.add(model)
                     request_params.pop("output_config", None)

@@ -66,3 +66,21 @@ it('edits a unit without losing custom fields or other language groups', async (
   expect(updated.zh.li).toMatchObject({ ...rule, value: 490 })
   expect(updated.ja).toEqual(data.ja)
 })
+
+it('saves effort with its model and hides unsupported controls', async () => {
+  api.listProviders.mockResolvedValueOnce({ providers: [
+    { name: 'codex', aliases: ['cx'], effort_rules: [['^gpt-6', ['low', 'medium', 'high', 'persistent']]] },
+  ] })
+  api.getSettings.mockResolvedValueOnce({ translation_model: 'cx:gpt-6.3-astra#effort=high' })
+  mount('models')
+  const effort = await screen.findByLabelText('Translation reasoning effort')
+  expect(effort.value).toBe('high')
+  const model = screen.getByLabelText('Translation model')
+  expect(model.value).toBe('cx:gpt-6.3-astra')
+  fireEvent.change(effort, { target: { value: 'persistent' } })
+  fireEvent.click(screen.getByText('Save changes'))
+  await screen.findByText('Changes saved')
+  expect(api.updateSettings).toHaveBeenCalledWith({ translation_model: 'cx:gpt-6.3-astra#effort=persistent' })
+  fireEvent.change(model, { target: { value: 'openai:gpt-4.1' } })
+  expect(screen.queryByLabelText('Translation reasoning effort')).toBeNull()
+})

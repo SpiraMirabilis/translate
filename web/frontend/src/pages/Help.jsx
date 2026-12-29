@@ -330,7 +330,9 @@ export default function Help() {
           <p className="text-slate-400">
             Set the default translation and advice models here. Format is <span className="font-mono text-slate-300">provider:model</span>,
             e.g. <span className="font-mono text-slate-300">claude:claude-sonnet-4-6</span> or <span className="font-mono text-slate-300">gemini:gemini-2.5-flash</span>.
-            These defaults can be overridden per-translation on the Dashboard or Queue pages.
+            For supported models, choose reasoning effort below the model name. Higher levels can take
+            longer and use more tokens. Default keeps the existing behavior. You can override both
+            the model and effort on the Dashboard or Queue pages.
           </p>
         </div>
 

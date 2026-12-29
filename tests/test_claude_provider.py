@@ -139,3 +139,15 @@ def test_usage_counts_cached_tokens_in_prompt():
     assert u["prompt_tokens"] == 1000
     assert u["total_tokens"] == 1005
     assert u["cache_read_input_tokens"] == 900
+
+
+def test_explicit_effort_overrides_task_hint_and_surfaces_rejection():
+    p = make_provider(["unsupported effort"])
+    with pytest.raises(FakeBadRequest):
+        p.chat_completion([{"role": "user", "content": "hi"}],
+                          model="claude-sonnet-5-5#effort=xhigh", thinking_effort="low")
+    sent, = p.client.messages.calls
+    assert sent["model"] == "claude-sonnet-5-5"
+    assert sent["output_config"] == {"effort": "xhigh"}
+    assert "temperature" not in sent
+    assert not cp._MODELS_REJECTING_EFFORT

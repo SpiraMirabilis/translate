@@ -40,6 +40,7 @@ _SHUTDOWN_WAIT_SECONDS = 5
 from collections import deque
 from typing import Any, Dict, List, Optional, Union
 
+from .effort import split_effort
 from .base import (
     resolve_cli,
     ModelProvider,
@@ -166,11 +167,8 @@ class CodexProvider(ModelProvider):
         return "\n\n".join(sys_parts), "\n\n".join(user_parts)
 
     def _build_cmd(self, model: str, sys_path: Optional[str], mcp_tools=None,
-                   web_search=None) -> List[str]:
-        # Translation gains nothing from deep reasoning, and the response only
-        # arrives at the end of the turn, so long thinking looks like a hang.
-        # CODEX_EFFORT overrides (low|medium|high|xhigh|max).
-        effort = os.environ.get("CODEX_EFFORT", "medium")
+                   web_search=None, thinking_effort=None) -> List[str]:
+        effort = thinking_effort or os.environ.get("CODEX_EFFORT", "medium")
         cmd = [
             self.bin_path, "exec", "--json",
             "--ephemeral",
@@ -218,9 +216,10 @@ class CodexProvider(ModelProvider):
         max_tokens: int = 8192,
         response_format: Optional[Dict[str, str]] = None,
         stream: bool = False,
-        thinking_effort: Optional[str] = None,  # absorbed; see CODEX_EFFORT
+        thinking_effort: Optional[str] = None,
         **kwargs,
     ) -> Union[Dict[str, Any], StreamingResponse]:
+        model, thinking_effort = split_effort("codex", model, thinking_effort)
         json_mode = bool(response_format and response_format.get("type") == "json_object")
         mcp_tools = kwargs.pop("mcp_tools", None)
         # Opt-in web research (backfill_original_urls.py): Codex's live web
@@ -269,7 +268,8 @@ class CodexProvider(ModelProvider):
 
         call_workdir = tempfile.mkdtemp(prefix="t9-codex-")
         self.workdir = call_workdir
-        cmd = self._build_cmd(model, sys_path, mcp_tools, web_search=web_search)
+        cmd = self._build_cmd(model, sys_path, mcp_tools, web_search=web_search,
+                              thinking_effort=thinking_effort)
         logger.info(
             "codex CLI call: model=%s stream=%s json_mode=%s sys_chars=%d user_chars=%d timeout=%ss mcp=%s",
             model, stream, json_mode, len(system_prompt), len(user_prompt), self.timeout, bool(mcp_tools),

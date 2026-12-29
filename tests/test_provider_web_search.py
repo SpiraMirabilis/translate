@@ -105,3 +105,11 @@ def test_claude_code_failure_with_empty_stderr_names_the_result(monkeypatch):
                                                     "is_error": False, "result": ""})))
     with pytest.raises(RuntimeError, match="error_max_turns"):
         provider.chat_completion([{"role": "user", "content": "x"}], model="sonnet", web_search=2)
+
+
+def test_claude_code_effort_overrides_environment_per_call(cc, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_EFFORT", "low")
+    for model, expected in [("sonnet#effort=max", "max"), ("sonnet", "low")]:
+        cc.chat_completion([{"role": "user", "content": "hi"}], model=model)
+        assert _arg(cc.calls[-1], "--model") == "sonnet"
+        assert _arg(cc.calls[-1], "--effort") == expected

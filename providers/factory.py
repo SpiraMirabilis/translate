@@ -102,7 +102,10 @@ class ProviderFactory:
         init_kwargs.update(kwargs)
         
         # Create and return provider instance
-        return provider_class(api_key, **init_kwargs)
+        instance = provider_class(api_key, **init_kwargs)
+        if class_name == "OpenAIProvider":
+            instance.effort_provider = resolved_name
+        return instance
     
     def _resolve_provider_name(self, name: str) -> str:
         """Resolve provider name using aliases."""

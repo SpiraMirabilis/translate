@@ -1,7 +1,7 @@
 import { EditorDialog } from './EditorTools'
 import { useState } from 'react'
 import { api } from '../../services/api'
-import ComboBox from '../ComboBox'
+import ModelField from '../ModelField'
 import { useLocalStorage } from '../../hooks/useLocalStorage'
 import { Languages, Loader2, X } from 'lucide-react'
 
@@ -78,7 +78,7 @@ export default function RetranslateModal({ chineseText, lineIndex, allLines, boo
           </div>
           <div>
             <label className="text-xs text-slate-600 uppercase tracking-wider block mb-1">Model</label>
-            <ComboBox
+            <ModelField providers={providers} label="Translation"
               value={model}
               onChange={setModel}
               options={modelOptions}

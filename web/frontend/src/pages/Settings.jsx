@@ -1,3 +1,4 @@
+import ModelField from '../components/ModelField'
 import { ManageHarnesses } from '../components/HarnessDialog'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
@@ -16,7 +17,7 @@ const groups = [
     ['comments', 'Comments', 'moderation spam abuse Jev confidence'],
   ]],
   ['Translation', Languages, [
-    ['models', 'Default models', 'pronoun repair advice concurrent jobs JSON timeout'],
+    ['models', 'Default models', 'pronoun repair advice concurrent jobs JSON timeout reasoning effort'],
     ['rules', 'Safeguards & tools', 'entity notes gender footnotes repetition JSON repair conflict research MCP'],
     ['grammar', 'Grammar & polish', 'LanguageTool spelling English error report auto-fix research editor'],
     ['jev', 'Jev classification', 'TypeSafe OpenAI Decisions key conflicts unit filter confidence'],
@@ -188,7 +189,7 @@ export default function Settings() {
       {!original && !error && <p>Loading settings…</p>}
       {original && Panel && (
         <fieldset disabled={saving === active} className="min-w-0 space-y-5">
-          <Panel settings={{ ...original, ...drafts[active] }} edit={edit} setOriginal={setOriginal} />
+          <Panel providers={providers} settings={{ ...original, ...drafts[active] }} edit={edit} setOriginal={setOriginal} />
         </fieldset>
       )}
       {active === 'developer' && <DeveloperSection />}
@@ -419,7 +420,7 @@ function EmailPanel({ settings, edit }) {
   )
 }
 
-function CommentsPanel({ settings, edit }) {
+function CommentsPanel({ providers, settings, edit }) {
   return (
     <section className="card settings-panel">
       <h2>Comment moderation</h2>
@@ -434,10 +435,10 @@ function CommentsPanel({ settings, edit }) {
       </label>
       <div>
         <label className="label" htmlFor="comment_automod_model">Auto-moderation model</label>
-        <input id="comment_automod_model"
+        <ModelField providers={providers} label="Auto-moderation" id="comment_automod_model"
           className="input font-mono text-sm"
           value={settings.comment_automod_model || ''}
-          onChange={e => edit('comment_automod_model', e.target.value)}
+          onChange={v => edit('comment_automod_model', v)}
           placeholder="e.g. claude:claude-haiku-4-5, or jev"
         />
         <p className="text-xs text-slate-500 mt-1">
@@ -462,36 +463,36 @@ function CommentsPanel({ settings, edit }) {
   )
 }
 
-function ModelsPanel({ settings, edit }) {
+function ModelsPanel({ providers, settings, edit }) {
   return (
     <>
       <section className="card settings-panel">
         <h2>Default models</h2>
         <div>
           <label className="label" htmlFor="translation_model">Translation model</label>
-          <input id="translation_model"
+          <ModelField providers={providers} label="Translation" id="translation_model"
             className="input font-mono text-sm"
             value={settings.translation_model || ''}
-            onChange={e => edit('translation_model', e.target.value)}
+            onChange={v => edit('translation_model', v)}
             placeholder="e.g. claude:claude-sonnet-4-6"
           />
           <p className="text-xs text-slate-500 mt-1">Format: provider:model-name</p>
         </div>
         <div>
           <label className="label" htmlFor="advice_model">Advice model</label>
-          <input id="advice_model"
+          <ModelField providers={providers} label="Advice" id="advice_model"
             className="input font-mono text-sm"
             value={settings.advice_model || ''}
-            onChange={e => edit('advice_model', e.target.value)}
+            onChange={v => edit('advice_model', v)}
             placeholder="e.g. oai:o3-mini"
           />
         </div>
         <div>
           <label className="label" htmlFor="pronoun_repair_model">Pronoun repair model</label>
-          <input id="pronoun_repair_model"
+          <ModelField providers={providers} label="Pronoun repair" id="pronoun_repair_model"
             className="input font-mono text-sm"
             value={settings.pronoun_repair_model || ''}
-            onChange={e => edit('pronoun_repair_model', e.target.value)}
+            onChange={v => edit('pronoun_repair_model', v)}
             placeholder="e.g. claude:claude-haiku-4-5"
           />
           <p className="text-xs text-slate-500 mt-1">Small classifier used to fix wrong-gender pronouns after entity gender changes. A fast/cheap model is recommended (default: claude:claude-haiku-4-5).</p>
@@ -595,7 +596,7 @@ function RulesPanel({ settings, edit }) {
   )
 }
 
-function GrammarPanel({ settings, edit }) {
+function GrammarPanel({ providers, settings, edit }) {
   return (
     <>
       <section className="card settings-panel">
@@ -639,20 +640,20 @@ function GrammarPanel({ settings, edit }) {
         <h2>Polish & error reports</h2>
         <div>
           <label className="label" htmlFor="polish_model">Polish model</label>
-          <input id="polish_model"
+          <ModelField providers={providers} label="Polish" id="polish_model"
             className="input font-mono text-sm"
             value={settings.polish_model || ''}
-            onChange={e => edit('polish_model', e.target.value)}
+            onChange={v => edit('polish_model', v)}
             placeholder="e.g. claude:claude-sonnet-4-6"
           />
           <p className="text-xs text-slate-500 mt-1">Used by the ✦ polish button for the LLM line-editing pass. A strong model (Sonnet/Opus) is worth it here.</p>
         </div>
         <div>
           <label className="label" htmlFor="error_report_fix_model">Error report auto-fix model</label>
-          <input id="error_report_fix_model"
+          <ModelField providers={providers} label="Auto-fix" id="error_report_fix_model"
             className="input font-mono text-sm"
             value={settings.error_report_fix_model || ''}
-            onChange={e => edit('error_report_fix_model', e.target.value)}
+            onChange={v => edit('error_report_fix_model', v)}
             placeholder="e.g. claudecode:claude-opus-5-5"
           />
           <p className="text-xs text-slate-500 mt-1">Used by Auto-fix on the Error Reports page. It reads the whole chapter (source and translation) and proposes edits and footnotes for you to review — use the strongest model you have.</p>
@@ -747,7 +748,7 @@ function JevPanel({ settings, edit, setOriginal }) {
   )
 }
 
-function ScrapingPanel({ settings, edit, setOriginal }) {
+function ScrapingPanel({ providers, settings, edit, setOriginal }) {
   return (
     <>
       <section className="card settings-panel">
@@ -847,10 +848,10 @@ function ScrapingPanel({ settings, edit, setOriginal }) {
           </div>
           <div>
             <label className="label" htmlFor="scrape_translation_model">Auto-translate model</label>
-            <input id="scrape_translation_model"
+            <ModelField providers={providers} label="Auto-translate" id="scrape_translation_model"
               className="input font-mono text-sm"
               value={settings.scrape_translation_model || ''}
-              onChange={e => edit('scrape_translation_model', e.target.value)}
+              onChange={v => edit('scrape_translation_model', v)}
               placeholder="claudecode:claude-opus-5-5"
             />
             <p className="text-xs text-slate-500 mt-1">What auto-translate starts use, unless a book overrides it in Source Scraping.</p>

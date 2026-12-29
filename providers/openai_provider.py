@@ -7,6 +7,7 @@ by using different base URLs.
 from typing import Dict, List, Optional, Any, Union
 import httpx
 from openai import OpenAI
+from .effort import split_effort
 from .base import ModelProvider, StreamingResponse
 
 
@@ -64,6 +65,8 @@ class OpenAIProvider(ModelProvider):
 
         self.client = OpenAI(**client_kwargs)
 
+    effort_provider = "openai"
+
     def _is_reasoning_model(self, model: str) -> bool:
         """
         OpenAI reasoning-tier models (o-series, gpt-5+) require
@@ -82,12 +85,13 @@ class OpenAIProvider(ModelProvider):
         max_tokens: Optional[int] = None,
         response_format: Optional[Dict[str, str]] = None,
         stream: bool = False,
-        thinking_effort: Optional[str] = None,  # absorbed; see base (no-op here)
+        thinking_effort: Optional[str] = None,
         **kwargs
     ) -> Union[Dict[str, Any], StreamingResponse]:
         """
         Perform OpenAI chat completion.
         """
+        model, effort = split_effort(self.effort_provider, model, thinking_effort)
         # Determine which token parameter to use based on model
         reasoning = self._is_reasoning_model(model)
         token_param_name = "max_completion_tokens" if reasoning else "max_tokens"
@@ -100,6 +104,14 @@ class OpenAIProvider(ModelProvider):
             token_param_name: self.max_output_tokens if max_tokens is None else min(max_tokens, self.max_output_tokens),
             **kwargs  # Allow additional parameters
         }
+
+        if effort:
+            if self.effort_provider == "openrouter":
+                request_params["extra_body"] = {
+                    **(request_params.get("extra_body") or {}), "reasoning": {"effort": effort},
+                }
+            else:
+                request_params["reasoning_effort"] = effort
 
         # Reasoning models (o-series, gpt-5+) reject sampling parameters;
         # everything else gets them unless it complained on a previous call.

@@ -386,7 +386,7 @@ class ModelProvider(ABC):
             max_tokens: Maximum tokens to generate
             response_format: Optional response format specification
             stream: Whether to stream the response
-            thinking_effort: Reasoning effort — "low" | "medium" | "high", or
+            thinking_effort: Task-level reasoning hint, overridden by #effort= in model, or
                 None for the model's default. Models that reason by default
                 (e.g. claude-sonnet-5) spend their whole output budget thinking
                 at the default effort on large inputs; "low" bounds it for

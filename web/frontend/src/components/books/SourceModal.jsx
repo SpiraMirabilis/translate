@@ -4,7 +4,7 @@ import {
   X, Loader2, RefreshCw, Link2, Download, AlertTriangle, ExternalLink, Ban, RotateCcw, Search, FileSearch,
 } from 'lucide-react'
 import { api } from '../../services/api'
-import ComboBox from '../ComboBox'
+import ModelField from '../ModelField'
 import GapsModal from './GapsModal'
 import { relativeTime } from '../../lib/relativeTime'
 import { MODES, TASK_STATUS_CHIP, taskLabel, taskSummary, OPEN_TASK_STATES } from '../../lib/scrape'
@@ -245,7 +245,7 @@ export default function SourceModal({ bookId, onClose }) {
                 </div>
                 <div>
                   <label className="label">Auto-translate model</label>
-                  <ComboBox value={form.translation_model} options={modelOptions}
+                  <ModelField providers={providersQuery.data?.providers} label="Translation" value={form.translation_model} options={modelOptions}
                             placeholder={`default ${data.default_model}`}
                             onChange={v => setForm(f => ({ ...f, translation_model: v }))} />
                 </div>

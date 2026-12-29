@@ -1,3 +1,4 @@
+import ModelField from '../components/ModelField'
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -326,8 +327,11 @@ function Releases({ data, act, book }) {
 }
 
 function Compare({ data, act, book }) {
+  const [selection, setSelection] = useState(null)
+  const providers = useQuery({ queryKey: ['providers'], queryFn: () => api.listProviders() })
   const [chosen, setChosen] = useState(null)
   const sample = data.find((c) => c.id === chosen) || data[0]
+  const model = selection && selection.id === sample?.id ? selection.model : ''
   return (
     <>
       <details className="card p-4" open={!data.length || undefined}>
@@ -400,6 +404,7 @@ function Compare({ data, act, book }) {
           </details>
           <form
             key={sample.id}
+            onReset={() => setSelection(null)}
             className="card p-4 space-y-3"
             onSubmit={async (e) => {
               e.preventDefault()
@@ -445,7 +450,10 @@ function Compare({ data, act, book }) {
             </div>
             <details>
               <summary>Optional paid model call</summary>
-              <input name="model" className="input" placeholder="provider:model · leave recorded output blank" />
+              <ModelField label="Passage" providers={providers.data?.providers} value={model}
+                onChange={v => setSelection({ id: sample.id, model: v })}
+                className="input" placeholder="provider:model · leave recorded output blank" />
+              <input type="hidden" name="model" value={model} />
             </details>
             <button className="btn-primary">Compare variant</button>
           </form>

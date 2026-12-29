@@ -8,7 +8,7 @@ import {
   NotebookPen,
 } from 'lucide-react'
 import JobList from '../components/jobs/JobList'
-import ComboBox from '../components/ComboBox'
+import ModelField from '../components/ModelField'
 import BookPicker from '../components/BookPicker'
 
 export default function Queue() {
@@ -251,7 +251,7 @@ export default function Queue() {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="label">Translation model</label>
-            <ComboBox
+            <ModelField providers={providers} label="Translation"
               value={translationModel}
               onChange={setTranslationModel}
               options={modelOptions}
@@ -268,7 +268,7 @@ export default function Queue() {
                 </span>
               </span>
             </label>
-            <ComboBox
+            <ModelField providers={providers} label="Advice"
               value={adviceModel}
               onChange={setAdviceModel}
               options={modelOptions}
@@ -285,7 +285,7 @@ export default function Queue() {
                 </span>
               </span>
             </label>
-            <ComboBox
+            <ModelField providers={providers} label="Cleaning"
               value={cleaningModel}
               onChange={setCleaningModel}
               options={modelOptions}

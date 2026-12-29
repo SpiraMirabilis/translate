@@ -28,6 +28,9 @@ def test_blind_chapter_trial(web_app, admin_client, monkeypatch, queued):
     assert options["reviewers"] == list(REVIEWERS)
     models = ["claudecode:sonnet", "codex:gpt-6.2-sol"]
     reviewers = list(REVIEWERS) if queued else [REVIEWERS[1]]
+    if not queued:
+        models = ["codex:gpt-6.2-sol#effort=low", "codex:gpt-6.2-sol#effort=high"]
+        reviewers = [REVIEWERS[1] + "#effort=max"]
     body = dict(source_type=kind, source_id=options[kind][0]["id"], models=models,
                 reviewers=reviewers, approve_charge=True)
     calls = []
@@ -57,7 +60,8 @@ def test_blind_chapter_trial(web_app, admin_client, monkeypatch, queued):
     other = db.create_book("Other")
     assert admin_client.post(f"/api/studio/{other}/trials", json=body).status_code == 422
     for invalid in [dict(approve_charge=False), dict(reviewers=[]), dict(reviewers=models),
-                    dict(models=models[:1]), dict(models=models[:1]*2)]:
+                    dict(models=models[:1]), dict(models=models[:1]*2),
+                    dict(models=[models[0], "codex:gpt-6.2-sol#effort=bogus"])]:
         assert admin_client.post(url, json=body | invalid).status_code == 422
     assert not calls
     response = admin_client.post(url, json=body)
@@ -69,7 +73,7 @@ def test_blind_chapter_trial(web_app, admin_client, monkeypatch, queued):
     assert [m for m, _ in calls] == models + reviewers * 2
     for model in models:
         assert data["translations"][model]["previous"]["王子"]["gender"] == "male"
-        assert data["reviews"][model][REVIEWERS[1]]["entities"] == 92
+        assert data["reviews"][model][reviewers[-1]]["entities"] == 92
         if queued:
             assert "error" in data["reviews"][model][REVIEWERS[0]]
     for spec, messages in calls:

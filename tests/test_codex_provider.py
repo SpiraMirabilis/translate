@@ -115,12 +115,12 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
     provider = CodexProvider(bin_path=str(path))
 
-    def call(mode="ok", stream=False, json_mode=True, consume=True, **kwargs):
+    def call(mode="ok", stream=False, json_mode=True, consume=True, model="gpt-6-luna", **kwargs):
         monkeypatch.setenv("FAKE_CODEX_MODE", mode)
         messages = [{"role": "system", "content": "SYSTEM: translate zh->en"},
                     {"role": "user", "content": "第一章\n张三走进了城门。"}]
         rf = {"type": "json_object"} if json_mode else None
-        resp = provider.chat_completion(messages, model="gpt-6-luna", stream=stream, response_format=rf, **kwargs)
+        resp = provider.chat_completion(messages, model=model, stream=stream, response_format=rf, **kwargs)
         if not consume:
             return resp
         if stream:
@@ -406,3 +406,13 @@ def test_web_search_budget_is_twice_the_searches_asked_for(fake):
 def test_search_events_are_ignored_without_web_search(fake):
     text, resp = fake("websearch", json_mode=False)
     assert "web_searches" not in resp["usage"] and "searches" not in resp
+
+
+def test_effort_is_per_call(fake, monkeypatch):
+    monkeypatch.setenv("CODEX_EFFORT", "low")
+    fake(model="gpt-6.3-astra#effort=persistent", stream=True)
+    argv = fake.log()["argv"]
+    assert argv[argv.index("-m") + 1] == "gpt-6.3-astra"
+    assert _override(argv, "model_reasoning_effort") == ['model_reasoning_effort="persistent"']
+    fake()
+    assert _override(fake.log()["argv"], "model_reasoning_effort") == ['model_reasoning_effort="low"']

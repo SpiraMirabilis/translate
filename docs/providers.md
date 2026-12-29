@@ -16,6 +16,19 @@ The provider system is configured via `providers/models.json`:
 - **max_chars**: Per-provider chunk sizes optimized for each model's capabilities
 - **Extensible**: Add custom providers by editing the JSON file
 
+## Reasoning effort
+
+Choose effort below a supported model in Settings or on an individual job.
+T9 keeps the selection with the model, for example `codex:gpt-6.3-astra#effort=high`.
+The adapter removes the suffix before calling the provider. Choosing Default clears
+the override. Task hints then apply, followed by the CLI environment setting
+(`CODEX_EFFORT` or `CLAUDE_CODE_EFFORT`, both default to medium) or API defaults.
+Gemini 2.5 uses a thinking-token budget. Antigravity uses the model ID itself.
+OpenRouter forwards effort to the selected route, whose support varies.
+
+Update `providers/effort.py` when a model gains new levels. The admin UI reads
+the same ordered rules from `/api/settings/providers` that the adapters validate.
+
 ## Supported Providers
 - **OpenAI**: GPT-4, GPT-3.5-turbo, etc. (max_chars: 5000)
 - **DeepSeek**: deepseek-chat (via OpenAI-compatible API) (max_chars: 5000)

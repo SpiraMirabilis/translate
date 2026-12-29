@@ -9,6 +9,7 @@ from typing import Optional, Dict
 import settings_store
 from settings_store import persist_env
 from providers import get_factory
+from providers.effort import RULES, split_effort
 
 router = APIRouter(prefix="/api/settings")
 
@@ -36,6 +37,8 @@ def list_providers():
         has_key = bool(os.getenv(env_var)) if env_var else False
         providers.append({
             "name": name,
+            "aliases": [a for a, target in factory.config["aliases"].items() if target == name],
+            "effort_rules": RULES.get(name, []),
             "default_model": cfg.get("default_model", ""),
             "api_key_env": env_var,
             "has_key": has_key,
@@ -357,6 +360,17 @@ def update_settings(req: SettingsUpdate):
     # Only forward keys the caller actually set, and only those known to the
     # store. settings_store.update() handles JSON persistence + os.environ sync.
     updates = {k: v for k, v in req.model_dump(exclude_unset=True).items() if v is not None}
+    for key, value in updates.items():
+        if key.endswith("_model") and "#effort=" in value:
+            updates[key] = value.strip()
+            provider, sep, model = updates[key].partition(":")
+            if not sep:
+                provider, model = "openai", provider
+            try:
+                split_effort(get_factory()._resolve_provider_name(provider), model)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     if "jev_chapter_conflict" in updates and updates["jev_chapter_conflict"] not in ("off", "suggest", "auto"):
         raise HTTPException(status_code=400, detail="jev_chapter_conflict must be off, suggest or auto")
     for key in ("jev_conflict_confidence", "comment_automod_jev_confidence", "jev_unit_confidence"):

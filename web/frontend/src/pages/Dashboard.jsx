@@ -15,7 +15,7 @@ import { api } from '../services/api'
 import { useWsEvent } from '../hooks/useWsEvent'
 import ErrorState from '../components/ErrorState'
 import JobList from '../components/jobs/JobList'
-import ComboBox from '../components/ComboBox'
+import ModelField from '../components/ModelField'
 import { useJobs } from '../hooks/useJobs'
 import { useLocalStorage } from '../hooks/useLocalStorage'
 import BookPicker from '../components/BookPicker'
@@ -279,7 +279,7 @@ export default function Dashboard() {
             {/* Model overrides */}
             <div>
               <label className="label">Translation model</label>
-              <ComboBox
+              <ModelField providers={providers} label="Translation"
                 value={modelOverride}
                 onChange={setModelOverride}
                 options={modelOptions}
@@ -297,7 +297,7 @@ export default function Dashboard() {
                     </span>
                   </span>
                 </label>
-                <ComboBox
+                <ModelField providers={providers} label="Advice"
                   value={adviceModel}
                   onChange={setAdviceModel}
                   options={modelOptions}
@@ -314,7 +314,7 @@ export default function Dashboard() {
                     </span>
                   </span>
                 </label>
-                <ComboBox
+                <ModelField providers={providers} label="Cleaning"
                   value={cleaningModel}
                   onChange={setCleaningModel}
                   options={modelOptions}

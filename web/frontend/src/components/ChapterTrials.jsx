@@ -1,3 +1,4 @@
+import { baseModel, EffortSelect } from './ModelField'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../services/api'
@@ -120,6 +121,7 @@ function Results({ run }) {
 export default function ChapterTrials({ book, data, act }) {
   const qc = useQueryClient()
   const [kind, setKind] = useState(data.queue.length ? 'queue' : 'chapter')
+  const providers = useQuery({ queryKey: ['providers'], queryFn: () => api.listProviders() })
   const [models, setModels] = useState(['', ''])
   const [panel, setPanel] = useState([data.reviewers[0]])
   const [chosen, setChosen] = useState('')
@@ -171,13 +173,17 @@ export default function ChapterTrials({ book, data, act }) {
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           {models.map((model, i) => (
-            <label key={i}>Translator {i + 1}
-              <select className="input w-full" required value={model}
-                onChange={(e) => setModels(models.map((m, j) => i === j ? e.target.value : m))}>
-                <option value="">Choose a model</option>
-                {data.models.map((m) => <option key={m} disabled={m !== model && models.includes(m)}>{m}</option>)}
-              </select>
-            </label>
+            <div key={i}>
+              <label>Translator {i + 1}
+                <select className="input w-full" required value={baseModel(model)}
+                  onChange={(e) => setModels(models.map((m, j) => i === j ? e.target.value : m))}>
+                  <option value="">Choose a model</option>
+                  {data.models.map((m) => <option key={m}>{m}</option>)}
+                </select>
+              </label>
+              <EffortSelect providers={providers.data?.providers} value={model} label={'Translator ' + (i + 1)}
+                onChange={v => setModels(models.map((m, j) => i === j ? v : m))} />
+            </div>
           ))}
         </div>
         <div className="flex gap-2">
@@ -187,16 +193,23 @@ export default function ChapterTrials({ book, data, act }) {
         <fieldset className="flex flex-wrap gap-4">
           <legend className="mb-2">Reviewers · choose one or both</legend>
           {data.reviewers.map((r) => (
-            <label key={r} className="flex gap-2 items-center">
-              <input type="checkbox" checked={panel.includes(r)}
-                onChange={(e) => setPanel(e.target.checked ? [...panel, r] : panel.filter((v) => v !== r))} />
-              {r}
-            </label>
+            <div key={r}>
+              <label className="flex gap-2 items-center">
+                <input type="checkbox" checked={panel.some(v => baseModel(v) === r)}
+                  onChange={(e) => setPanel(e.target.checked ? [...panel, r] : panel.filter(v => baseModel(v) !== r))} />
+                {r}
+              </label>
+              <EffortSelect providers={providers.data?.providers} value={panel.find(v => baseModel(v) === r) || ''}
+                label={r} onChange={v => setPanel(panel.map(m => baseModel(m) === r ? v : m))} />
+            </div>
           ))}
         </fieldset>
         <p>Runs {models.length} translations and up to {models.length * panel.length} independent reviews.
           Chapters, entities and the queue stay unchanged. Long chapters and retries can require extra calls.</p>
-        <button className="btn-primary" disabled={active || !panel.length || !data[kind].length}>
+        {models.every(Boolean) && new Set(models).size !== models.length && (
+          <p>Choose a different model or effort for each translator.</p>
+        )}
+        <button className="btn-primary" disabled={new Set(models).size !== models.length || active || !panel.length || !data[kind].length}>
           {active ? 'Comparison running…' : 'Approve paid calls and compare'}
         </button>
       </form>
