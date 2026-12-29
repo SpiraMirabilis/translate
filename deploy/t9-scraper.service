@@ -1,6 +1,6 @@
 # T9 Scraper worker — systemd USER service
 #
-# Feeds the home-server scraper one job at a time (scrape_tasks), runs the
+# Feeds the home-server scraper up to three jobs at a time (scrape_tasks), runs the
 # daily TOC sweep, ingests scraped chapters into the queue and auto-starts
 # translations for books in auto mode. See scrape_sync.py.
 #

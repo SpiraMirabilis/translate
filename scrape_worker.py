@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The scraper lane worker — runs as t9-scraper.service.
 
-Keeps at most one job on the scraper (see scrape_sync.py for the rules), runs
+Keeps up to three jobs on the scraper (see scrape_sync.py for the rules), runs
 the TOC sweeps at scrape_sweep_hours, and starts translations for books in
 auto mode. It also ticks the NovelUpdates lane (nu_sync.py), which keeps its
 own single job on the scraper and has its own kill switch (nu_enabled). A standalone process rather than a thread in the admin app, so the
@@ -59,11 +59,11 @@ def build_db():
 
 
 def print_status(db):
-    lane = db.lane_task()
-    if lane:
-        print(f"lane: task {lane['id']} {lane['kind']} book {lane['book_id']} ({lane['status']})")
-    else:
+    lanes = db.lane_tasks()
+    if not lanes:
         print("lane: idle")
+    for lane in lanes:
+        print(f"lane: task {lane['id']} {lane['kind']} book {lane['book_id']} ({lane['status']})")
     for t in db.list_scrape_tasks(statuses=("queued",), order="t.priority, t.id", limit=30):
         print(f"  queued  #{t['id']:<6} p{t['priority']:<3} {t['kind']:<9} book {t['book_id']:<4} "
               f"{t.get('reason') or ''} {('after ' + t['not_before']) if t.get('not_before') else ''}")
@@ -116,19 +116,20 @@ def main(argv=None):
         except Exception:
             log.exception("NovelUpdates tick failed")
             nu_state = "error"
-        lane = nu_lane = None
+        lane_ids = []
+        nu_lane = None
         try:
-            lane = db.lane_task()
+            lane_ids = [t["id"] for t in db.lane_tasks()]
             nu_lane = db.nu_lane_task()
         except Exception:
             pass
         write_heartbeat({"at": time.time(), "pid": os.getpid(), "state": state,
-                         "lane_task_id": lane["id"] if lane else None,
+                         "lane_task_ids": lane_ids, "lane_task_id": lane_ids[0] if lane_ids else None,
                          "nu_state": nu_state, "nu_task_id": nu_lane["id"] if nu_lane else None})
         if args.once:
             break
         # A finished job means the next can be submitted right away.
-        delay = BUSY_SLEEP if state == "busy" and lane else IDLE_SLEEP
+        delay = BUSY_SLEEP if state == "busy" and lane_ids else IDLE_SLEEP
         if nu_state in ("busy", "idle"):
             if nu_lane:
                 delay = min(delay, NU_BUSY_SLEEP)

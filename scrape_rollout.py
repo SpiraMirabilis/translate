@@ -7,7 +7,7 @@
 
 `check` queues a read-only TOC check for every candidate (books on a site
 the scraper's /supported_sites lists, not completed/dropped, not --skip'ed); t9-scraper.service runs
-them one at a time. A book whose recent source titles match its TOC links
+up to three at once on distinct sites. A book whose recent source titles match its TOC links
 itself on that read — nothing else changes, every mode stays as it was.
 
 `report` prints each book's TOC, our heads, the link (or the suggested one)

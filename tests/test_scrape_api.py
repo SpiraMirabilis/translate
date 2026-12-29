@@ -192,7 +192,16 @@ def test_pause_and_resume(admin_client, db):
     task_id = db.create_scrape_task(book_id, "toc", reason="manual")
     db.update_scrape_task(task_id, status="running", scraper_job_id="j1")
 
+    second = db.create_book("Second")
+    db.update_book(second, source_url="https://ixdzs.tw/read/5/")
+    other = db.create_scrape_task(second, "toc")
+    db.update_scrape_task(other, status="blocked", scraper_job_id="j2")
+    overview = admin_client.get("/api/scrape/overview").json()
+    assert [t["id"] for t in overview["lanes"]] == [task_id, other]
+    assert overview["lane"] == overview["lanes"][0]
+
     r = admin_client.post("/api/scrape/pause")
+    assert [t["status"] for t in r.json()["lanes"]] == ["suspending", "suspending"]
     assert r.status_code == 200 and r.json()["paused"]["paused_at"]
     assert db.get_scrape_task(task_id)["status"] == "suspending"
     assert admin_client.get("/api/scrape/overview").json()["paused"]

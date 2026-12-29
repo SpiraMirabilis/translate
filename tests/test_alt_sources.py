@@ -2,8 +2,8 @@
 
 The scenario is book 136's: the primary (uukanshu) serves the author's leave
 notice under 第12章's real title, another site (twkan) has the chapter. The
-fake scraper serves both sites and a title search; the lane must still run
-one job at a time."""
+fake scraper serves both sites and a title search; tasks for one book still run
+one at a time."""
 
 import random
 import datetime

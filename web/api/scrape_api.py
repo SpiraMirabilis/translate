@@ -42,7 +42,7 @@ def _worker_status():
         return {"running": False, "age_seconds": None}
     age = time.time() - float(hb.get("at") or 0)
     return {"running": age < HEARTBEAT_STALE_SECONDS, "age_seconds": int(age),
-            "state": hb.get("state"), "lane_task_id": hb.get("lane_task_id")}
+            "state": hb.get("state"), "lane_task_ids": hb.get("lane_task_ids"), "lane_task_id": hb.get("lane_task_id")}
 
 
 def _book_or_404(book_id):
@@ -50,6 +50,11 @@ def _book_or_404(book_id):
     if not book:
         raise HTTPException(status_code=404, detail="Book not found")
     return book
+
+
+def _lane_status():
+    lanes = _db.lane_tasks()
+    return {"lanes": lanes, "lane": lanes[0] if lanes else None}
 
 
 @router.get("/api/scrape/overview")
@@ -77,7 +82,7 @@ def overview():
         "worker": _worker_status(),
         "paused": scrape_sync.load_pause(),
         "supported_sites": known,
-        "lane": _db.lane_task(),
+        **_lane_status(),
         "queued": _db.list_scrape_tasks(statuses=("queued",), order="t.priority, t.id", limit=200),
         "recent": _db.list_scrape_tasks(
             statuses=("done", "failed", "cancelled", "skipped"), limit=40,
@@ -96,14 +101,12 @@ def pause():
     state = scrape_sync.set_paused(True)
     # The worker does this too on its next tick; doing it here makes the
     # page show "suspending" at once.
-    lane = _db.lane_task()
-    if lane and lane["status"] in ("running", "blocked"):
-        _db.update_scrape_task(lane["id"], status="suspending")
+    for lane in _db.lane_tasks():
+        if lane["status"] in ("running", "blocked"):
+            _db.update_scrape_task(lane["id"], status="suspending")
     if not already:
-        _db.add_activity_log("scrape", "Scrape: paused"
-                             + (f" — suspending {lane.get('book_title') or 'book ' + str(lane['book_id'])}'s job"
-                                if lane else ""))
-    return {"paused": state, "lane": _db.lane_task()}
+        _db.add_activity_log("scrape", "Scrape: paused")
+    return {"paused": state, **_lane_status()}
 
 
 @router.post("/api/scrape/resume")
@@ -112,7 +115,7 @@ def resume():
     scrape_sync.set_paused(False)
     if was:
         _db.add_activity_log("scrape", "Scrape: resumed")
-    return {"paused": None, "lane": _db.lane_task()}
+    return {"paused": None, **_lane_status()}
 
 
 @router.post("/api/scrape/sites/refresh")

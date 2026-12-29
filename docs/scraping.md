@@ -5,8 +5,12 @@ Moved out of CLAUDE.md (2026-12-09); CLAUDE.md keeps a summary and the load-bear
 ## Automated source scraping (`scrape_sync.py`, `scrape_worker.py`, added 2026-10-26)
 Raw chapters are scraped by a separate service on a residential IP (a home server —
 data-center IPs get endless Cloudflare challenges; code in `~/scraper/`, client
-`scraper_client.py`, copied verbatim from `~/scraper/client/`). The scraper runs **one
-job at a time**, so t9 owns the lane:
+`scraper_client.py`, copied verbatim from `~/scraper/client/`). The worker can keep **three jobs** in flight.
+It polls all active jobs, then scans due tasks by priority and age, skipping busy
+sites and books. A title search reserves every adapter. The provider
+enforces its own site locks, including aliases. Keep `SITE_ALIASES`
+in sync with its multi-domain adapters. Extension jobs use only lane 1,
+which also handles NovelUpdates.
 
 - **Docker** (`compose.yaml`): `--profile scraper` adds the scraper itself
   (`ghcr.io/spiramirabilis/t9-scraper`, state in `data/scraper/`, noVNC on
@@ -16,12 +20,11 @@ job at a time**, so t9 owns the lane:
   `http://scraper:8787` (else `http://127.0.0.1:8787`; `settings_store.DEFAULT_SCRAPER_URL`).
   Tests: `tests/test_docker_scraper.py`.
 - **`t9-scraper.service`** (`deploy/`, user unit) runs `scrape_worker.py`: a loop that
-  keeps **at most one** toc/chapters job on the scraper, persisting the scraper job id
-  on submit (a restart resumes polling, never resubmits). It also runs the daily sweep
+  persists each scraper job id on submit (a restart resumes polling, never resubmits). It also runs the daily sweep
   at each of `scrape_sweep_hours` (05/13/21 server time = UTC) and translation auto-starts. A
   sweep queues **one book every `scrape_toc_spacing_seconds`** (150, across all sites;
   0 = all at once), longest-unswept first, and may run past midnight or into the next slot. Standalone, not a thread in the
-  admin app, so admin restarts never interrupt a backfill. `--status` prints the lane;
+  admin app, so admin restarts never interrupt a backfill. `--status` prints all active jobs;
   the admin UI reads its heartbeat from `logs/scrape_worker.json`.
 - **Tables** (migration 26): `book_scrape` (per book: `mode` off|queue|auto, `auto_gap`,
   `number_offset`, the cursor, the last TOC read, hold/failure state, `run_options`) and
@@ -124,7 +127,7 @@ job at a time**, so t9 owns the lane:
   a failed job's partial result is ingested first), then the book's
   `consecutive_failures` climbs; at 3 the sweep skips it until a manual check.
   An HTTP error on submit (unsupported site) fails at once. A job **blocked** on a
-  challenge holds the lane; the scraper itself pings (ntfy) with the noVNC link, the
+  challenge holds its lane and reserved sites; the scraper itself pings (ntfy) with the noVNC link, the
   Scraping page shows it.
 - **Blocked-job callback**: every job is submitted with `notify_url` =
   `scrape_notify_url` (this admin site's `POST /api/scraper-notify`),

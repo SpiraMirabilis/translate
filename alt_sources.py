@@ -1,8 +1,8 @@
 """Alternate sources: find other sites carrying a book, verify they are the
 same book, and fetch a chapter from them when ours is missing or a placeholder.
 
-Three scraper-lane task kinds (scrape_tasks, run by ScrapeEngine one job at a
-time like every other scraper job, after backfills at PRIORITY_GAP):
+Three scraper-lane task kinds (scrape_tasks, run by ScrapeEngine after
+backfills at PRIORITY_GAP):
 
   search        POST /search with the book's original title (and author).
                 Exact-title hits on other sites become `candidate` rows in

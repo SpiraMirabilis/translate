@@ -28,7 +28,7 @@ _TASK_FIELDS = {
 }
 _TASK_JSON = {"options", "progress", "result_summary"}
 
-# A task in one of these states occupies the scraper lane. "suspending" =
+# A task in one of these states occupies a scraper lane. "suspending" =
 # being cancelled for a pause, to be requeued (not finished) once it stops.
 LANE_STATES = ("running", "blocked", "cancelling", "suspending")
 # Task kinds that run a job on the scraper (autostart never does). search,
@@ -66,7 +66,7 @@ def _decode(row, json_fields):
 
 class ScrapeRepo:
     """Automated source scraping: per-book config/state (book_scrape) and the
-    single scraper lane (scrape_tasks). The worker is scrape_worker.py; the
+    scraper queue (scrape_tasks). The worker is scrape_worker.py; the
     admin API (web/api/scrape_api.py) only writes rows for it to pick up."""
 
     # -- book_scrape ---------------------------------------------------------
@@ -320,7 +320,7 @@ class ScrapeRepo:
                            list(vals.values()) + [task_id])
 
     def _select_tasks(self, where: str, params, order: str = "t.id DESC", limit: int = None):
-        sql = (f"SELECT t.*, b.title AS book_title FROM scrape_tasks t "
+        sql = (f"SELECT t.*, b.title AS book_title, b.source_url FROM scrape_tasks t "
                f"LEFT JOIN books b ON b.id = t.book_id WHERE {where} ORDER BY {order}")
         if limit:
             sql += f" LIMIT {int(limit)}"
@@ -351,19 +351,23 @@ class ScrapeRepo:
             params.append(book_id)
         return self._select_tasks(" AND ".join(where), params, order=order, limit=limit)
 
-    def lane_task(self):
-        """The task currently on the scraper (at most one, by construction)."""
-        rows = self._select_tasks(
+    def lane_tasks(self):
+        return self._select_tasks(
             f"t.kind IN ({_LANE_KINDS_SQL}) AND t.status IN ({', '.join('?' * len(LANE_STATES))})",
-            LANE_STATES, order="t.id", limit=1)
+            LANE_STATES, order="t.id")
+
+    def lane_task(self):
+        rows = self.lane_tasks()
         return rows[0] if rows else None
 
-    def next_scrape_task(self, now: str):
-        """Next queued scraper task that is due: lowest priority, then oldest."""
-        rows = self._select_tasks(
+    def due_scrape_tasks(self, now: str, limit=None):
+        return self._select_tasks(
             f"t.kind IN ({_LANE_KINDS_SQL}) AND t.status = 'queued' "
             "AND (t.not_before IS NULL OR t.not_before <= ?)",
-            (now,), order="t.priority, t.id", limit=1)
+            (now,), order="t.priority, t.id", limit=limit)
+
+    def next_scrape_task(self, now: str):
+        rows = self.due_scrape_tasks(now, limit=1)
         return rows[0] if rows else None
 
     def due_autostart_tasks(self, now: str) -> list:

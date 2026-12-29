@@ -109,7 +109,7 @@ underline and color use `⟦…⟧` sentinels mirrored in `chapterMarkdown.js`,
 `output_formatter.py` and `bbcode.js`.
 
 ### Scraping → `docs/scraping.md`
-`scrape_worker.py` (`t9-scraper.service`) keeps one job on the residential-IP scraper.
+`scrape_worker.py` (`t9-scraper.service`) keeps up to three independent jobs on the residential-IP scraper.
 ⚠️ The cursor is a **URL**, never a count; batches that go backwards are rejected and hold the
 book; links are verified by content before anything is skipped; everything the source lists
 is queued in source order (anomalies raise warnings, not holds). Auto-translate uses the

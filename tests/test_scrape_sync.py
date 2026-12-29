@@ -1,8 +1,7 @@
 """Automated scraping (scrape_sync.py) against a fake scraper — no network.
 
-The fake scraper enforces the invariant the whole design rests on: at most one
-job in flight. Jobs finish on their first status poll, so a test drives the
-engine with tick() until the lane is idle.
+The fake scraper accepts three jobs on distinct sites. Jobs normally finish
+on their first status poll. Tests drive tick() until all lanes are idle.
 """
 import datetime
 
@@ -40,7 +39,9 @@ class FakeScraper:
         return [j for j in self.jobs.values() if j["status"] not in ("done", "failed", "cancelled")]
 
     def _new(self, kind, **params):
-        assert not self._active(), "more than one job on the scraper"
+        assert len(self._active()) < 3
+        assert all(scrape_sync.site_of(j["params"]["url"]) != scrape_sync.site_of(params["url"])
+                   for j in self._active())
         self._n += 1
         job = {"id": f"j{self._n}", "kind": kind, "status": "running", "params": params}
         self.jobs[job["id"]] = job
@@ -56,7 +57,7 @@ class FakeScraper:
 
     def retry(self, job_id):
         job = self.jobs[job_id]
-        assert not self._active()
+        assert len(self._active()) < 3
         job["status"] = "running"
         self.calls.append(("retry", {"job_id": job_id}))
         return {"id": job_id, "status": "queued"}
@@ -312,8 +313,7 @@ def test_backfill_yields_to_toc_check_between_chunks(db, book):
     scrape_sync.enqueue_backfill(db, book, 0)
     engine.step_lane()   # submit chunk 1
     scrape_sync.enqueue_check(db, book)  # arrives mid-backfill
-    engine.step_lane()   # finish chunk 1 -> queues chunk 2
-    engine.step_lane()   # next pick must be the TOC check
+    engine.step_lane()   # finish chunk 1 and pick the TOC ahead of chunk 2
     assert scraper.calls[-1][0] == "toc"
     drain(engine)
     assert queued_numbers(db, book) == [1, 2, 3, 4, 5, 6]
@@ -1278,3 +1278,82 @@ def test_cursor_index_prefers_the_entry_matching_the_cursor_number():
     # A single listing never consults the number; a vanished cursor is None.
     assert scrape_sync.cursor_index({**state, "cursor_url": "https://s.example/3"}, toc) == 2
     assert scrape_sync.cursor_index({**state, "cursor_url": "https://s.example/9"}, toc) is None
+
+
+def test_three_lanes_skip_busy_sites_and_refill_after_restart(db):
+    scraper = FakeScraper([entry(1)])
+    engine = make_engine(db, scraper)
+    books = [_book_on(db, f"https://{host}/book/{i}") for i, host in enumerate(
+        ("ixdzs.tw", "www.ixdzs8.com", "twkan.com", "wfxs.tw", "novel543.com"))]
+    ids = [scrape_sync.enqueue_check(db, b) for b in books]
+    engine.step_lane()
+    assert [t["id"] for t in db.lane_tasks()] == [ids[0], ids[2], ids[3]]
+    scraper.jobs["j1"]["status"] = "blocked"
+
+    # A blocked job retains its site, but other jobs finish and free lanes.
+    restarted = scrape_sync.ScrapeEngine(db, client_factory=lambda: scraper, clock=Clock())
+    restarted.step_lane()
+    assert [(t["id"], t["status"]) for t in db.lane_tasks()] == [
+        (ids[0], "blocked"), (ids[4], "running")]
+    assert len(scraper.calls) == 4
+    scraper.jobs["j1"]["status"] = "done"
+    restarted.step_lane()
+    assert [t["id"] for t in db.lane_tasks()] == [ids[1]]
+    restarted.step_lane()
+    assert all(db.get_scrape_task(t)["status"] == "done" for t in ids)
+
+
+def test_pause_and_retry_all_lanes(db):
+    scraper = FakeScraper([entry(1)])
+    engine = make_engine(db, scraper)
+    for site in ("twkan.com", "wfxs.tw", "ixdzs.tw"):
+        scrape_sync.enqueue_check(db, _book_on(db, f"https://{site}/book/1"))
+    engine.step_lane()
+    scrape_sync.set_paused(True)
+    assert engine.tick() == "paused"
+    assert not db.lane_tasks() and not scraper._active()
+    scrape_sync.set_paused(False)
+    engine.step_lane()
+    assert [t["scraper_job_id"] for t in db.lane_tasks()] == ["j1", "j2", "j3"]
+    assert [kind for kind, _ in scraper.calls] == ["toc"] * 3 + ["retry"] * 3
+
+
+def test_search_reserves_every_adapter(db, book):
+    scraper = FakeScraper([])
+    engine = make_engine(db, scraper)
+    search = db.create_scrape_task(book, "search")
+    db.update_scrape_task(search, status="blocked", scraper_job_id="search")
+    scraper.jobs["search"] = {"id": "search", "kind": "search", "status": "blocked",
+                             "params": {"url": ""}}
+    other = _book_on(db, "https://uukanshu.cc/book/1/")
+    source = db.add_book_source(other, "https://ixdzs.hk/read/5/")
+    alt = db.create_scrape_task(other, "alt_toc", options={"source_id": source}, priority=1)
+    primary = scrape_sync.enqueue_check(db, other)
+    engine.step_lane()
+    assert db.get_scrape_task(alt)["status"] == "queued"
+    assert db.get_scrape_task(primary)["status"] == "queued"
+    assert not scraper.calls
+
+
+def test_alternate_job_reserves_its_source_instead_of_primary(db, book):
+    scraper = FakeScraper([])
+    engine = make_engine(db, scraper)
+    source = db.add_book_source(book, "https://ixdzs.hk/read/5/")
+    alt = db.create_scrape_task(book, "alt_toc", options={"source_id": source}, priority=1)
+    conflict = scrape_sync.enqueue_check(db, _book_on(db, "https://ixdzs.tw/read/6/"))
+    independent = scrape_sync.enqueue_check(db, _book_on(db, "https://twkan.com/book/7.html"))
+    engine.step_lane()
+    assert [t["id"] for t in db.lane_tasks()] == [alt, independent]
+    assert db.get_scrape_task(conflict)["status"] == "queued"
+
+
+def test_extension_uses_only_first_lane(db, book, monkeypatch):
+    monkeypatch.setitem(SETTINGS, "scrape_engine", "extension")
+    scraper = FakeScraper([])
+    engine = make_engine(db, scraper)
+    scrape_sync.enqueue_check(db, book)
+    scrape_sync.enqueue_check(db, _book_on(db, "https://wfxs.tw/book/2"))
+    engine.step_lane()
+    assert len(scraper.calls) == 1
+    engine.step_lane()
+    assert len(scraper.calls) == 2

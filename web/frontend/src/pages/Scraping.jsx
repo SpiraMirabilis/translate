@@ -37,7 +37,7 @@ export default function Scraping() {
     return <div className="flex justify-center py-16"><Loader2 size={28} className="animate-spin text-indigo-400" /></div>
   }
 
-  const { settings, worker, paused, lane, queued = [], recent = [], books = [] } = data || {}
+  const { settings, worker, paused, lanes = data?.lane ? [data.lane] : [], queued = [], recent = [], books = [] } = data || {}
 
   const togglePause = async () => {
     setPausing(true)
@@ -86,8 +86,8 @@ export default function Scraping() {
         <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-700/50 text-sm text-amber-200">
           Paused {paused.paused_at ? relativeTime(paused.paused_at) : ''} — nothing new goes to the scraper and no
           translations auto-start; queued work waits.{' '}
-          {lane
-            ? <>Suspending the job on the scraper… (it resumes from its last page on Resume)</>
+          {lanes.length
+            ? <>Suspending active jobs… Each will resume from its last saved page.</>
             : <>Nothing is on the scraper: it&apos;s safe to restart <code className="text-amber-100">t9-scraper.service</code> or the scraper.</>}
         </div>
       )}
@@ -105,14 +105,17 @@ export default function Scraping() {
       {/* The lane */}
       <section>
         <h2 className="text-sm font-semibold text-slate-300 mb-2">On the scraper</h2>
-        {lane ? (
-          <div className={`card p-4 border ${lane.status === 'blocked' ? 'border-amber-600/60' : 'border-slate-700'}`}>
+        {lanes.length ? lanes.map(lane => (
+          <div key={lane.id} className={`card mb-2 p-4 border ${lane.status === 'blocked' ? 'border-amber-600/60' : 'border-slate-700'}`}>
             <div className="flex items-center gap-3 flex-wrap">
               <button className="font-semibold text-slate-100 hover:text-indigo-300" onClick={() => setOpenBook(lane.book_id)}>
                 {lane.book_title || `Book ${lane.book_id}`}
               </button>
               <span className="text-sm text-slate-400">
-                {lane.kind === 'toc' ? 'reading the TOC' : `${lane.reason === 'backfill' ? 'backfilling' : 'scraping new chapters'}`}
+                {lane.kind === 'search' ? 'searching for sources'
+                  : lane.kind === 'alt_toc' ? 'reading an alternate TOC'
+                  : lane.kind === 'alt_chapters' ? 'fetching alternate chapters'
+                  : lane.kind === 'toc' ? 'reading the TOC' : `${lane.reason === 'backfill' ? 'backfilling' : 'scraping new chapters'}`}
               </span>
               <span className="text-xs text-slate-500">started {relativeTime(lane.started_at)}</span>
               {lane.status === 'suspending' && <span className="text-xs text-amber-300">suspending for the pause…</span>}
@@ -132,7 +135,7 @@ export default function Scraping() {
             {lane.status === 'blocked' && (
               <div className="mt-3 flex items-center gap-2 text-sm text-amber-200">
                 <AlertTriangle size={15} />
-                Waiting on a human to solve a challenge — everything else waits behind it.
+                Waiting for someone to solve a challenge on this site.
                 {lane.vnc_url && (
                   <a href={lane.vnc_url} target="_blank" rel="noreferrer"
                      className="btn btn-primary text-xs inline-flex items-center gap-1 ml-2">
@@ -142,7 +145,7 @@ export default function Scraping() {
               </div>
             )}
           </div>
-        ) : (
+        )) : (
           <div className="text-sm text-slate-500">Idle.</div>
         )}
       </section>

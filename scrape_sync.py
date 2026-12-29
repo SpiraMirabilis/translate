@@ -1,9 +1,7 @@
 """Automated source scraping — the logic scrape_worker.py runs.
 
-The scraper (a separate service on a residential connection, see
-scraper_client.py) runs one job at a time. t9 owns the lane: scrape_tasks is
-the queue, and ScrapeEngine.tick() keeps at most one toc/chapters job on the
-scraper, submitting the next only after the last one is ingested. The order is
+The scraper runs up to three jobs on distinct sites. Each tick polls all
+active jobs, then fills free lanes from scrape_tasks in order of
 priority, then age: TOC checks first (cheap, and they discover the work), then
 catch-ups for auto-translate books, then catch-ups for queue-only books, then
 backfills. Every chapters task is a chunk of at most scrape_chunk_size, so a
@@ -37,6 +35,10 @@ from scraper_client import ScraperClient, ScraperError
 from settings_store import DEFAULT_SCRAPER_URL
 
 MODES = ("off", "queue", "auto")
+
+SCRAPE_LANES = 3
+# /supported_sites lists domains without grouping them by adapter.
+SITE_ALIASES = {"ixdzs.tw": "ixdzs8.com", "ixdzs.hk": "ixdzs8.com"}
 
 PRIORITY_TOC = 10
 PRIORITY_CATCHUP_AUTO = 20
@@ -1101,27 +1103,68 @@ class ScrapeEngine:
         put back in the queue with its job id, so after Resume submit()
         retries it and the scraper carries on after the last page it stored.
         'busy' until the lane is clear, then 'paused'."""
-        task = self.db.lane_task()
-        if task is None:
-            return "paused"
-        if not task.get("scraper_job_id"):
-            self.db.update_scrape_task(task["id"], status="queued")
-            return "paused"
-        if task["status"] in ("running", "blocked"):
-            self.db.update_scrape_task(task["id"], status="suspending")
-            task["status"] = "suspending"
-        self.poll(task)
-        return "busy" if self.db.lane_task() else "paused"
+        for task in self.db.lane_tasks():
+            if not task.get("scraper_job_id"):
+                self.db.update_scrape_task(task["id"], status="queued")
+                continue
+            if task["status"] in ("running", "blocked"):
+                self.db.update_scrape_task(task["id"], status="suspending")
+                task["status"] = "suspending"
+            self.poll(task)
+        return "busy" if self.db.lane_tasks() else "paused"
+
+    def _task_site(self, task, domains):
+        # T9 sends no sites filter, so POST /search reserves every adapter.
+        if task["kind"] == "search":
+            return "*"
+        opts = task.get("options") or {}
+        url = task["source_url"]
+        if task["kind"] in ALT_KINDS:
+            url = opts.get("site") or (self.db.get_book_source(opts.get("source_id")) or {}).get("url")
+        host = site_of(url).rstrip(".")
+        domain = max((d for d in domains if host == d or host.endswith("." + d)), key=len, default=host)
+        return SITE_ALIASES.get(domain, domain)
 
     def step_lane(self):
-        task = self.db.lane_task()
-        if task is None:
-            task = self.db.next_scrape_task(self._now())
-            if task is None:
-                return "idle"
-            self.submit(task)
+        pending = self.db.lane_tasks()
+        for task in pending:
+            self.poll(task)
+
+        active = self.db.lane_tasks()
+        # The provider's extension shares a single browser on lane 1.
+        capacity = 1 if setting("scrape_engine") == "extension" else SCRAPE_LANES
+        free = capacity - len(active)
+        if free <= 0:
             return "busy"
-        self.poll(task)
+        due = self.db.due_scrape_tasks(self._now())
+        if not due:
+            return "busy" if pending or active else "idle"
+
+        domains = set((load_supported_sites() or {}).get("sites", []))
+        domains.update(SITE_ALIASES)
+        sites = {self._task_site(t, domains) for t in active}
+        # Keep updates to a book's cursor and gap plan in order.
+        books = {t["book_id"] for t in active}
+        for task in due:
+            if "*" in sites:
+                break
+            if task["book_id"] in books:
+                continue
+            site = self._task_site(task, domains)
+            if site in sites or (site == "*" and sites):
+                continue
+            # Earlier submissions can take time. Respect a pause or cancellation
+            # that arrived since we read the queue.
+            if load_pause():
+                break
+            if (self.db.get_scrape_task(task["id"]) or {}).get("status") != "queued":
+                continue
+            self.submit(task)
+            sites.add(site)
+            books.add(task["book_id"])
+            free -= 1
+            if not free:
+                break
         return "busy"
 
     def submit(self, task):
