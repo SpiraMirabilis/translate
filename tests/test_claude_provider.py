@@ -151,3 +151,18 @@ def test_explicit_effort_overrides_task_hint_and_surfaces_rejection():
     assert sent["output_config"] == {"effort": "xhigh"}
     assert "temperature" not in sent
     assert not cp._MODELS_REJECTING_EFFORT
+
+
+@pytest.mark.parametrize("level", [None, "low", "medium", "high", "xhigh", "max"])
+def test_opus_56_effort_without_sampling(level):
+    from providers import get_factory
+    model = "claude-opus-5-6"
+    for provider in ("anthropic", "claudecode"):
+        assert model in get_factory().get_supported_models(provider)
+    p = make_provider([])
+    spec = model + ("#effort=" + level if level else "")
+    p.chat_completion([{"role": "user", "content": "hi"}], model=spec, temperature=0)
+    sent, = p.client.messages.calls
+    assert sent["model"] == model
+    assert "temperature" not in sent and "top_p" not in sent
+    assert sent.get("output_config", {}).get("effort") == level

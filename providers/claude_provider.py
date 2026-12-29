@@ -181,8 +181,9 @@ class ClaudeProvider(ModelProvider):
             # and any shared prefix are read back at ~0.1x on the next chunk.
             "cache_control": {"type": "ephemeral"},
         }
-        # Only send temperature if this model is not known to reject it.
-        if model not in _MODELS_REJECTING_TEMPERATURE:
+        # Opus 5.6 always thinks adaptively, including at default effort.
+        allow_temperature = model != "claude-opus-5-6" and model not in _MODELS_REJECTING_TEMPERATURE
+        if allow_temperature:
             request_params["temperature"] = temperature
 
         if system_message:
@@ -256,7 +257,7 @@ class ClaudeProvider(ModelProvider):
                     _MODELS_REJECTING_EFFORT.add(model)
                     request_params.pop("output_config", None)
                     request_params.pop("thinking", None)
-                    if model not in _MODELS_REJECTING_TEMPERATURE:
+                    if allow_temperature:
                         request_params["temperature"] = temperature
                     continue
                 # Some newer models (e.g. claude-opus-4-8) reject `temperature`
